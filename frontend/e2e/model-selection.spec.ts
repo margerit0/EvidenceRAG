@@ -66,11 +66,19 @@ for (const width of [1440, 390]) {
       ).toBeLessThan(3);
       await selector.click();
       await expect(page.getByRole('option', { name: 'GLM 5.3', exact: true })).toBeVisible();
-      const menu = await page.getByRole('listbox').boundingBox();
-      expect(menu).not.toBeNull();
-      expect(menu!.x).toBeGreaterThanOrEqual(0);
-      expect(menu!.x + menu!.width).toBeLessThanOrEqual(width);
-      expect(menu!.y + menu!.height).toBeLessThanOrEqual(modelBox!.y);
+      // Opening the portal can move the trigger; compare the current layout and
+      // allow one CSS pixel for fractional positioning rounded by the browser.
+      await expect(async () => {
+        const menu = await page.getByRole('listbox').boundingBox();
+        const trigger = await page
+          .getByRole('combobox', { name: '调查模型', includeHidden: true })
+          .boundingBox();
+        expect(menu).not.toBeNull();
+        expect(trigger).not.toBeNull();
+        expect(menu!.x).toBeGreaterThanOrEqual(0);
+        expect(menu!.x + menu!.width).toBeLessThanOrEqual(width);
+        expect(menu!.y + menu!.height).toBeLessThanOrEqual(trigger!.y + 1);
+      }).toPass({ timeout: 5_000 });
       await page.screenshot({ path: info.outputPath('model-menu.png') });
       await page.getByRole('option', { name: 'GLM 5.3', exact: true }).click();
       await expect(selector).toBeFocused();
