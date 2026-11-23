@@ -202,6 +202,7 @@ class OnlineRetriever:
     reranker: PassageReranker
     clock: Callable[[], float] = time.perf_counter
     configuration_fingerprint: str = ""
+    published_chunk_count: int | None = None
 
     def __post_init__(self) -> None:
         if self.store.dense_dimensions != self.settings.dense_dimensions:
@@ -209,6 +210,8 @@ class OnlineRetriever:
                 "store dense dimensions do not match the online profile: "
                 f"{self.store.dense_dimensions} vs {self.settings.dense_dimensions}"
             )
+        if self.published_chunk_count is not None and self.published_chunk_count < 1:
+            raise ValueError("a published collection must contain chunks")
 
     def retrieve(self, query: str) -> OnlineRetrievalResult:
         """Run exact two-arm retrieval and fail closed on incomplete boundaries."""
@@ -257,12 +260,15 @@ class OnlineRetriever:
                 depth=self.settings.fusion_depth,
             ),
         )
-        if len(fused) < self.settings.rerank_request_depth:
+        request_depth = self.settings.rerank_request_depth
+        # Shared libraries can be smaller than the fixed evaluation profile.
+        if self.published_chunk_count is not None:
+            request_depth = min(request_depth, self.published_chunk_count)
+        if len(fused) < request_depth:
             raise RuntimeError(
-                f"fused run has only {len(fused)} candidates; "
-                f"the profile requires {self.settings.rerank_request_depth}"
+                f"fused run has only {len(fused)} candidates; the profile requires {request_depth}"
             )
-        request_ids = tuple(fused[: self.settings.rerank_request_depth])
+        request_ids = tuple(fused[:request_depth])
         check_access()
         fetched_raw, fetch_seconds = _timed(self.clock, lambda: self.store.fetch(request_ids))
         fetched = _passages_by_id(fetched_raw, request_ids)
@@ -278,7 +284,7 @@ class OnlineRetriever:
         reranked = rerank_prefix(
             fused,
             scores_by_id,
-            depth=self.settings.rerank_apply_depth,
+            depth=min(self.settings.rerank_apply_depth, request_depth),
         )
         selected = reranked[: self.settings.output_limit]
         fused_ranks = {doc_id: rank for rank, doc_id in enumerate(fused, start=1)}

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Sequence
+from dataclasses import replace
 from typing import Any, cast
 
 import pytest
@@ -228,6 +229,17 @@ class TestPipeline:
     def test_equal_rerank_scores_preserve_fused_order(self) -> None:
         result = retriever(reranker=FakeReranker((1.0, 1.0, 1.0, 999.0))).retrieve("q")
         assert [row.passage.doc_id for row in result.passages] == ["b", "a"]
+
+    def test_reranks_a_small_published_collection(self) -> None:
+        hits = (ArmHit("a", 1.0),)
+        store = FakeStore(dense_hits=hits, sparse_hits=hits)
+        reranker = FakeReranker((0.9,))
+        online = replace(retriever(store=store, reranker=reranker), published_chunk_count=1)
+        result = online.retrieve("q")
+        assert result.rerank_request == ("a",)
+        assert [row.passage.doc_id for row in result.passages] == ["a"]
+        assert online.settings.output_limit == 2
+        assert reranker.calls == [("q", ("text:a",))]
 
     def test_timings_are_non_overlapping_stage_durations(self) -> None:
         result = retriever(clock=StepClock(step=0.25)).retrieve("q")

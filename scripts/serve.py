@@ -449,15 +449,17 @@ def _verify_store(
     *,
     alias: str,
     state: IngestState,
-) -> None:
+) -> int:
     if store.dense_dimensions != DENSE_WIDTH:
         raise ValueError("store dense width does not match the service profile")
     target = store.alias_target(alias)
     if target != state.collection_name:
         raise ValueError("Milvus alias target does not match the published state")
     store.ensure_collection()
-    if store.count() != len(state.chunk_ids()):
+    count = store.count()
+    if count != len(state.chunk_ids()):
         raise ValueError("Milvus row count does not match the published state")
+    return count
 
 
 def _investigation_snapshot(state: IngestState) -> str:
@@ -495,7 +497,7 @@ def _build_retriever(
         SparseQueryAdapter,
     )
 
-    _verify_store(store, alias=args.alias, state=state)
+    published_chunk_count = _verify_store(store, alias=args.alias, state=state)
     cached_query = args.query_cache is not None
     client_contract: dict[str, Any] = {
         "contract": "retrieval-clients-v1",
@@ -581,6 +583,7 @@ def _build_retriever(
         store=store,
         reranker=reranker,
         configuration_fingerprint=fingerprint(client_contract),
+        published_chunk_count=published_chunk_count if args.libraries is not None else None,
     )
     return retriever, ServiceInfo(
         profile_name=settings.profile_name,

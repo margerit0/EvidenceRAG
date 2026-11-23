@@ -27,6 +27,14 @@ PILOT_CLAUSE = "琥珀-713"
 PILOT_ADMIN = "pilot-admin"
 PILOT_A = "pilot-a"
 PILOT_B = "pilot-b"
+PILOT_DOCUMENTS = (
+    (PUBLIC_LIBRARY, "备份概览", "星桥公开资料说明各团队维护自己的备份制度。"),
+    (
+        TEAM_LIBRARY,
+        "星桥团队备份制度",
+        f"星桥须于每周三 03:17 将增量备份写入 {PILOT_CLAUSE} 保留槽。",
+    ),
+)
 
 
 @dataclass
@@ -143,15 +151,7 @@ def create_pilot_app(
     capture = captured if captured is not None else CapturedInputs()
     generator = _Generator(capture)
     libraries = {}
-    documents = (
-        (PUBLIC_LIBRARY, "备份概览", "星桥公开资料说明各团队维护自己的备份制度。"),
-        (
-            TEAM_LIBRARY,
-            "星桥团队备份制度",
-            f"星桥须于每周三 03:17 将增量备份写入 {PILOT_CLAUSE} 保留槽。",
-        ),
-    )
-    for library_id, title, text in documents:
+    for library_id, title, text in PILOT_DOCUMENTS:
         doc_id = f"{library_id}-synthetic"
         passage = Passage(doc_id, text, doc_id, fingerprint(text), 0, {"heading_path": title})
         settings = OnlineSettings(library_id, "synthetic", "synthetic", 2, 1, 1, 10, 1, 1, 1)

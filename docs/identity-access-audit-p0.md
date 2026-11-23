@@ -4,6 +4,8 @@
 
 每个知识库配置独立的 Milvus 物理集合和稀疏索引目录。后端校验请求的 `library_id` 后再选择检索器。dense、sparse、段落读取和重排使用该库的检索器，模型只接收该请求按授权取得的证据。旧 `/api/investigate` 和 `/api/investigate/stream` 保留请求级语义，也要求登录和选库。共享模式的根页面打开已构建的工作台。
 
+共享模式按各库已发布的段落数量计算重排深度，单段落知识库也可完成搜索。固定的 TiDB 和 CRUD-RAG 评测深度继续适用于原有评测入口。
+
 ## 启动共享服务
 
 准备专用 PostgreSQL 数据库、已发布的知识库索引和供应商配置。在仓库根执行：
@@ -89,3 +91,26 @@ npm --prefix frontend run test:persistence
 交互式试点可运行 `.venv/Scripts/python.exe scripts/serve_identity_demo.py --schema zhrag_demo_identity`，打开 `http://127.0.0.1:8015/workbench/`。合成账号为 `pilot-a`、`pilot-b` 和 `pilot-admin`，一次性测试密码为 `synthetic-pilot-password`。两位用户询问“星桥的备份制度是什么？”，B 选择团队手册库后可以查看独有条款和引用。A 只看得到全员库。管理员撤销 B 的手册访问后，用相同 schema 重启复查。初始授权只在新 schema 创建时写入。
 
 自动化验收见 `tests/test_identity_p0.py` 和 `frontend/integration/identity.spec.ts`。已有恢复用例在 PostgreSQL 上验证并发抢占、控制命令幂等、流游标、子进程硬退出及结果未知时停止恢复。验收使用原创合成材料和离线模型替身。
+
+## 共享试点联合验收
+
+`test:pilot` 从空 PostgreSQL 数据库迁移并创建试点账号，然后用 `scripts/serve.py` 装载同一 Milvus Lite 实例中的两套物理集合和各自的稀疏索引。Chromium 通过回环 HTTPS 反向代理访问工作台和 API，确认登录 Cookie 带 `Secure`、`HttpOnly` 和 `SameSite=Strict`。试点配置在 Chromium 中接受当次生成的自签证书。正式试点入口应使用受客户端信任的证书。
+
+准备能创建数据库的测试账号。将 PostgreSQL 的 `pg_dump`、`pg_restore` 和 OpenSSL 加入 `PATH`。Windows 上可以用 `ZHRAG_PILOT_PG_BIN` 指定客户端工具目录，用 `ZHRAG_PILOT_OPENSSL` 指定 OpenSSL 可执行文件。以下命令在仓库根执行。
+
+```powershell
+uv sync --locked --extra dev --extra service --extra milvus --python 3.13
+uv pip install milvus-lite==3.2.0
+npm --prefix frontend ci
+npm --prefix frontend run build
+npm --prefix frontend exec -- playwright install chromium
+
+$env:ZHRAG_TEST_DATABASE_URL = 'postgresql://测试用户:密码@127.0.0.1:5432/postgres'
+npm --prefix frontend run test:pilot
+```
+
+可以设置 `ZHRAG_PILOT_RESTORE_DATABASE_URL` 指向另一个测试 PostgreSQL 实例，用独立账号演练恢复。默认在源实例创建独立的恢复数据库。
+
+试点只给服务提供指向回环替身的供应商配置。断言要求两位用户提交同一问题后，A 的重排文档与模型请求中受限条款出现次数为零，B 的两类请求都包含该条款并可打开引用。撤权时保持 SSE 连接，核对流结束与受限正文零交付。重启后复查搜索、调查详情、引用、事件回放、SSE 重连、恢复接口和撤权审计。
+
+恢复演练在一次模型调用已送达且尚未返回时终止服务。测试用 `pg_dump` 生成备份，向第二个空数据库执行 `pg_restore`，逐表核对迁移、身份、授权、会话、审计和调查数据。分别从源库和恢复库启动，确认受限内容仍不可访问，结果未知的调查禁止恢复且替身只收到原来的一次调用。测试结束后删除两个独立数据库。备份和索引使用合成数据，验收文件位于 `frontend/test-results/pilot/`。

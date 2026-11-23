@@ -13,7 +13,7 @@ export default defineConfig({
   outputDir: 'test-results/persistence',
   use: {
     viewport: { width: 1440, height: 1000 },
-    reducedMotion: 'reduce',
+    contextOptions: { reducedMotion: 'reduce' },
     trace: 'retain-on-failure',
   },
 });

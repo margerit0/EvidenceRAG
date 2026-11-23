@@ -3,20 +3,29 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
 import path from 'node:path';
 
-export function backend(request: APIRequestContext, script: string, args: string[], port: number) {
-  const root = path.resolve('..');
-  const python = path.join(
-    root,
-    '.venv',
-    process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python',
-  );
+export const repositoryRoot = path.resolve('..');
+export const testPython = path.join(
+  repositoryRoot,
+  '.venv',
+  process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python',
+);
+
+export function backend(
+  request: APIRequestContext,
+  script: string,
+  args: string[],
+  port: number,
+  env = process.env,
+) {
   const url = `http://127.0.0.1:${port}`;
   let processHandle: ChildProcess | undefined;
 
   async function start() {
     let logs = '';
-    processHandle = spawn(python, [script, '--port', String(port), ...args], {
-      cwd: root,
+    let launchError: Error | undefined;
+    processHandle = spawn(testPython, [script, '--port', String(port), ...args], {
+      cwd: repositoryRoot,
+      env,
       windowsHide: true,
       stdio: 'pipe',
     });
@@ -26,8 +35,12 @@ export function backend(request: APIRequestContext, script: string, args: string
     processHandle.stderr?.on('data', (data) => {
       logs += String(data);
     });
+    processHandle.once('error', (error) => {
+      launchError = error;
+    });
     await expect
       .poll(async () => {
+        if (launchError) throw launchError;
         if (processHandle?.exitCode !== null) throw new Error(logs);
         try {
           return (await request.get(`${url}/healthz`, { timeout: 500 })).status();
@@ -39,7 +52,7 @@ export function backend(request: APIRequestContext, script: string, args: string
   }
 
   async function stop() {
-    if (!processHandle || processHandle.exitCode !== null || processHandle.signalCode) return;
+    if (!processHandle?.pid || processHandle.exitCode !== null || processHandle.signalCode) return;
     const exit = once(processHandle, 'exit');
     processHandle.kill('SIGKILL');
     await exit;
