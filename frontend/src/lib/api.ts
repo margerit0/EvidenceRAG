@@ -3,6 +3,7 @@ import {
   capabilitiesSchema,
   progressSchema,
   resultSchema,
+  sourceSchema,
   durableRunSchema,
   type DurableRun,
   type Capabilities,
@@ -14,9 +15,18 @@ export class ApiError extends Error {
   constructor(
     public code: string,
     message: string,
+    public status?: number,
   ) {
     super(message);
   }
+}
+
+export function accessLost(error: unknown) {
+  return (
+    error instanceof ApiError &&
+    ([401, 403, 404].includes(error.status ?? 0) ||
+      ['authentication_required', 'access_denied'].includes(error.code))
+  );
 }
 
 async function runRequest(path: string, signal: AbortSignal, body?: unknown): Promise<unknown> {
@@ -29,7 +39,11 @@ async function runRequest(path: string, signal: AbortSignal, body?: unknown): Pr
   });
   const value = await response.json();
   if (!response.ok)
-    throw new ApiError(value.code ?? 'connection_lost', '调查操作未完成，请查看当前状态后重试。');
+    throw new ApiError(
+      value.code ?? 'connection_lost',
+      '调查操作未完成，请查看当前状态后重试。',
+      response.status,
+    );
   return value;
 }
 export async function createRun(
@@ -37,9 +51,10 @@ export async function createRun(
   model: string | undefined,
   requestId: string,
   signal: AbortSignal,
+  libraryId?: string,
 ) {
   return durableRunSchema.parse(
-    await runRequest('', signal, { query, model, request_id: requestId }),
+    await runRequest('', signal, { query, model, request_id: requestId, library_id: libraryId }),
   );
 }
 export async function getRun(id: string, signal: AbortSignal) {
@@ -47,10 +62,15 @@ export async function getRun(id: string, signal: AbortSignal) {
   if (run.run_id !== id) throw new ApiError('connection_lost', '调查编号不一致');
   return run;
 }
+export async function getCitation(run: string, id: number, signal: AbortSignal) {
+  return sourceSchema.parse(await runRequest(`/${run}/citations/${id}`, signal));
+}
+
 const runListSchema = z.object({
   runs: z.array(
     z.object({
       id: z.string(),
+      library_id: z.string().optional(),
       query: z.string(),
       model: z.string(),
       status: z.string(),
@@ -144,6 +164,7 @@ export async function watchRun(
   signal: AbortSignal,
   receive: (run: DurableRun) => void,
   connection: (reconnecting: boolean) => void,
+  denied?: () => void,
 ) {
   while (!signal.aborted) {
     const transport = new AbortController();
@@ -171,7 +192,7 @@ export async function watchRun(
         !response.body ||
         !response.headers.get('content-type')?.includes('text/event-stream')
       )
-        throw new ApiError('connection_lost', '进度连接中断');
+        throw new ApiError('connection_lost', '进度连接中断', response.status);
       const reader = response.body.getReader();
       const decoder = new TextDecoder('utf-8', { fatal: true });
       const parser = new SseDecoder();
@@ -184,6 +205,8 @@ export async function watchRun(
           );
           let changed = false;
           for (const frame of frames) {
+            if (frame.event === 'access_revoked')
+              throw new ApiError('access_denied', '访问权限已更新。');
             if (frame.event !== 'run_event') continue;
             const event = runEventSchema.parse(frame.data);
             if (event.run_id !== id) throw new ApiError('connection_lost', '调查编号不一致');
@@ -201,8 +224,12 @@ export async function watchRun(
         await reader.cancel().catch(() => {});
         reader.releaseLock();
       }
-    } catch {
+    } catch (error) {
       if (signal.aborted) return;
+      if (denied && accessLost(error)) {
+        denied();
+        return;
+      }
       connection(true);
       await new Promise<void>((resolve) => {
         const finish = () => {
@@ -255,6 +282,7 @@ export async function investigate(
   signal: AbortSignal,
   onProgress: (event: Progress) => void,
   model?: string,
+  libraryId?: string,
 ): Promise<Result> {
   const checkedResult = (result: Result) => {
     if (model && result.model !== model)
@@ -267,7 +295,7 @@ export async function investigate(
       'Content-Type': 'application/json',
       Accept: streaming ? 'text/event-stream' : 'application/json',
     },
-    body: JSON.stringify({ query, ...(model ? { model } : {}) }),
+    body: JSON.stringify({ query, model, library_id: libraryId }),
     signal,
     cache: 'no-store',
   });
@@ -278,6 +306,7 @@ export async function investigate(
     throw new ApiError(
       typeof body.code === 'string' ? body.code : 'connection_lost',
       '服务未能完成请求',
+      response.status,
     );
   }
   if (!response.headers.get('content-type')?.includes('text/event-stream') || !response.body)

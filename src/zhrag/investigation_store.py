@@ -1,4 +1,4 @@
-"""Versioned SQLite runs, checkpoints, durable events and fenced call attempts.
+"""Versioned PostgreSQL runs, checkpoints, durable events and fenced call attempts.
 
 Only this store mutates lifecycle state. Transactions serialize commands across
 processes; a lease plus monotonically increasing epoch fences late workers.
@@ -8,15 +8,19 @@ from __future__ import annotations
 
 import hashlib
 import json
-import sqlite3
-import time
 import uuid
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager
-from pathlib import Path
+from collections.abc import Callable
 from typing import Any
 
-from zhrag.io_utils import sqlite_database
+from zhrag.identity import (
+    AccessDenied,
+    AuditEvent,
+    Principal,
+    require_library,
+    require_session,
+    require_user,
+)
+from zhrag.postgres import DatabaseSession, Postgres
 
 SCHEMA_VERSION = 1
 TERMINAL = frozenset({"completed", "cancelled", "failed", "budget_exhausted", "unrecoverable"})
@@ -38,74 +42,83 @@ class LeaseLost(Exception):
 
 
 class InvestigationStore:
-    def __init__(self, path: Path, *, clock: Callable[[], float] = time.time, lease: float = 15):
-        self.path, self.clock, self.lease = path, clock, lease
-        with self.transaction() as db:
-            version = db.execute("PRAGMA user_version").fetchone()[0]
-            if version not in {0, SCHEMA_VERSION}:
-                raise ValueError("unsupported investigation database schema")
-            for statement in (
-                """CREATE TABLE IF NOT EXISTS runs (
-                id TEXT PRIMARY KEY, create_key TEXT UNIQUE NOT NULL, request TEXT NOT NULL,
-                schema_version INTEGER NOT NULL, query TEXT NOT NULL, model TEXT NOT NULL,
-                profile TEXT NOT NULL, snapshot TEXT NOT NULL, settings TEXT NOT NULL,
-                status TEXT NOT NULL, reason TEXT NOT NULL DEFAULT '', version INTEGER NOT NULL,
-                epoch INTEGER NOT NULL DEFAULT 0, owner TEXT, lease_until REAL,
-                active_seconds REAL NOT NULL DEFAULT 0, charged_at REAL,
-                created_at REAL NOT NULL, updated_at REAL NOT NULL, wait_id TEXT,
-                clarification TEXT NOT NULL DEFAULT '', supplements TEXT NOT NULL DEFAULT '[]',
-                response TEXT, next_seq INTEGER NOT NULL DEFAULT 1)""",
-                """CREATE TABLE IF NOT EXISTS checkpoints (
-                run_id TEXT PRIMARY KEY REFERENCES runs(id) ON DELETE CASCADE,
-                schema_version INTEGER NOT NULL, boundary TEXT NOT NULL,
-                payload TEXT NOT NULL, revision INTEGER NOT NULL DEFAULT 1)""",
-                """CREATE TABLE IF NOT EXISTS events (
-                run_id TEXT REFERENCES runs(id) ON DELETE CASCADE, seq INTEGER,
-                schema_version INTEGER NOT NULL, kind TEXT NOT NULL, payload TEXT NOT NULL,
-                PRIMARY KEY(run_id, seq))""",
-                """CREATE TABLE IF NOT EXISTS attempts (
-                id TEXT PRIMARY KEY, run_id TEXT REFERENCES runs(id) ON DELETE CASCADE,
-                schema_version INTEGER NOT NULL, epoch INTEGER NOT NULL, kind TEXT NOT NULL,
-                status TEXT NOT NULL, started_at REAL NOT NULL, ended_at REAL,
-                result TEXT, error TEXT)""",
-                """CREATE TABLE IF NOT EXISTS commands (
-                run_id TEXT REFERENCES runs(id) ON DELETE CASCADE, request_id TEXT,
-                request TEXT NOT NULL, PRIMARY KEY(run_id, request_id))""",
-            ):
-                db.execute(statement)
-            db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+    def __init__(
+        self, database: Postgres, *, clock: Callable[[], float] | None = None, lease: float = 15
+    ):
+        self.database, self.clock, self.lease = database, clock, lease
 
-    @contextmanager
-    def transaction(self) -> Iterator[sqlite3.Connection]:
-        with sqlite_database(self.path) as db:
-            db.execute("BEGIN IMMEDIATE")
-            try:
-                yield db
-                db.commit()
-            except BaseException:
-                db.rollback()
-                raise
+    def _now(self, db: DatabaseSession) -> float:
+        if self.clock is not None:
+            return self.clock()
+        row = db.execute("SELECT extract(epoch FROM clock_timestamp()) AS now").fetchone()
+        assert row is not None
+        return float(row["now"])
 
     @staticmethod
-    def _row(db: sqlite3.Connection, run_id: str) -> sqlite3.Row:
-        row = db.execute("SELECT * FROM runs WHERE id=?", (run_id,)).fetchone()
+    def _row(db: DatabaseSession, run_id: str, *, write: bool = True) -> dict[str, Any]:
+        statement = (
+            "SELECT * FROM runs WHERE id=%s FOR UPDATE"
+            if write
+            else "SELECT * FROM runs WHERE id=%s FOR SHARE"
+        )
+        row = db.execute(statement, (run_id,)).fetchone()
         if row is None:
             raise RunConflict("run_not_found", 404)
-        assert isinstance(row, sqlite3.Row)
         return row
 
-    def _event(self, db: sqlite3.Connection, run_id: str, kind: str, payload: object) -> None:
+    @staticmethod
+    def _scope(db: DatabaseSession, run_id: str) -> dict[str, Any] | None:
+        return db.execute(
+            "SELECT created_by, library_id FROM runs WHERE id=%s", (run_id,)
+        ).fetchone()
+
+    def _worker_row(self, db: DatabaseSession, run_id: str) -> dict[str, Any]:
+        scope = self._scope(db, run_id)
+        if scope is None:
+            raise LeaseLost()
+        try:
+            require_user(db, scope["created_by"])
+            require_library(db, scope["created_by"], scope["library_id"])
+        except AccessDenied:
+            raise LeaseLost() from None
+        return self._row(db, run_id)
+
+    def _visible(
+        self,
+        db: DatabaseSession,
+        run_id: str,
+        actor: Principal,
+        *,
+        write: bool = False,
+    ) -> dict[str, Any]:
+        require_session(db, actor)
+        scope = self._scope(db, run_id)
+        if scope is None or scope["created_by"] != actor.id:
+            raise AccessDenied(
+                "investigation",
+                run_id if scope else None,
+                status=404,
+                library_id=scope["library_id"] if scope else None,
+            )
+        try:
+            require_library(db, actor.id, scope["library_id"])
+        except AccessDenied:
+            raise AccessDenied("investigation", run_id, library_id=scope["library_id"]) from None
+        row = self._row(db, run_id, write=write)
+        return row
+
+    def _event(self, db: DatabaseSession, run_id: str, kind: str, payload: object) -> None:
         seq = self._row(db, run_id)["next_seq"]
         db.execute(
-            "INSERT INTO events VALUES (?, ?, ?, ?, ?)",
+            "INSERT INTO events VALUES (%s, %s, %s, %s, %s)",
             (run_id, seq, SCHEMA_VERSION, kind, json_text(payload)),
         )
-        db.execute("UPDATE runs SET next_seq=next_seq+1 WHERE id=?", (run_id,))
+        db.execute("UPDATE runs SET next_seq=next_seq+1 WHERE id=%s", (run_id,))
 
-    def _status(self, db: sqlite3.Connection, run_id: str, status: str, reason: str = "") -> None:
+    def _status(self, db: DatabaseSession, run_id: str, status: str, reason: str = "") -> None:
         db.execute(
-            "UPDATE runs SET status=?, reason=?, version=version+1, updated_at=? WHERE id=?",
-            (status, reason, self.clock(), run_id),
+            "UPDATE runs SET status=%s, reason=%s, version=version+1, updated_at=%s WHERE id=%s",
+            (status, reason, self._now(db), run_id),
         )
         self._event(db, run_id, "state", {"status": status, "reason": reason})
 
@@ -115,27 +128,36 @@ class InvestigationStore:
         query: str,
         model: str,
         *,
+        created_by: str,
+        library_id: str,
         profile: str,
         snapshot: str,
         settings: dict[str, Any],
         checkpoint: dict[str, Any],
+        actor: Principal | None = None,
+        audit_id: str | None = None,
     ) -> str:
-        request = json_text({"query": query, "model": model})
-        with self.transaction() as db:
-            previous = db.execute(
-                "SELECT id, request FROM runs WHERE create_key=?", (key,)
-            ).fetchone()
-            if previous:
-                if previous["request"] != request:
-                    raise RunConflict("idempotency_conflict")
-                return str(previous["id"])
-            run_id, now = uuid.uuid4().hex, self.clock()
-            db.execute(
+        request = json_text({"query": query, "model": model, "library_id": library_id})
+        run_id = uuid.uuid4().hex
+        with self.database.transaction() as db:
+            if actor is not None:
+                require_session(db, actor)
+                if actor.id != created_by:
+                    raise AccessDenied("investigation")
+            else:
+                require_user(db, created_by)
+            require_library(db, created_by, library_id)
+            now = self._now(db)
+            inserted = db.execute(
                 """INSERT INTO runs
-                (id,create_key,request,schema_version,query,model,profile,snapshot,settings,
-                 status,version,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,'queued',1,?,?)""",
+                (id,created_by,library_id,create_key,request,schema_version,query,model,profile,
+                 snapshot,settings,status,version,created_at,updated_at)
+                VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,'queued',1,%s,%s)
+                ON CONFLICT (created_by, create_key) DO NOTHING RETURNING id""",
                 (
                     run_id,
+                    created_by,
+                    library_id,
                     key,
                     request,
                     SCHEMA_VERSION,
@@ -147,82 +169,138 @@ class InvestigationStore:
                     now,
                     now,
                 ),
-            )
-            db.execute(
-                "INSERT INTO checkpoints VALUES (?,?,?,?,1)",
-                (run_id, SCHEMA_VERSION, checkpoint["phase"], json_text(checkpoint)),
-            )
-            self._event(db, run_id, "state", {"status": "queued", "reason": ""})
+            ).fetchone()
+            if inserted is None:
+                previous = db.execute(
+                    "SELECT id, request FROM runs WHERE created_by=%s AND create_key=%s FOR SHARE",
+                    (created_by, key),
+                ).fetchone()
+                if previous is None or previous["request"] != request:
+                    raise RunConflict("idempotency_conflict")
+                run_id = str(previous["id"])
+            else:
+                db.execute(
+                    "INSERT INTO checkpoints VALUES (%s,%s,%s,%s,1)",
+                    (run_id, SCHEMA_VERSION, checkpoint["phase"], json_text(checkpoint)),
+                )
+                self._event(db, run_id, "state", {"status": "queued", "reason": ""})
+            self._audit(db, actor, audit_id, "create", run_id, library_id=library_id)
             return run_id
 
-    def _charge(self, db: sqlite3.Connection, row: sqlite3.Row) -> None:
+    @staticmethod
+    def _audit(
+        db: DatabaseSession,
+        actor: Principal | None,
+        audit_id: str | None,
+        action: str,
+        run_id: str,
+        *,
+        library_id: str,
+    ) -> None:
+        if actor is not None and audit_id is not None:
+            AuditEvent(
+                f"investigation.{action}",
+                "investigation",
+                audit_id,
+                run_id,
+                actor.id,
+                library_id=library_id,
+            ).write(db)
+
+    def _charge(self, db: DatabaseSession, row: dict[str, Any]) -> None:
         if row["owner"]:
             # A dead process is charged conservatively up to lease expiry, never
             # for offline/user waiting time. A clock reversal cannot refund time.
-            delta = max(0.0, min(self.clock(), row["lease_until"]) - row["charged_at"])
+            delta = max(0.0, min(self._now(db), row["lease_until"]) - row["charged_at"])
             db.execute(
-                "UPDATE runs SET active_seconds=active_seconds+?, charged_at=? WHERE id=?",
-                (delta, self.clock(), row["id"]),
+                "UPDATE runs SET active_seconds=active_seconds+%s, charged_at=%s WHERE id=%s",
+                (delta, self._now(db), row["id"]),
             )
 
     def recover(self) -> None:
-        with self.transaction() as db:
+        with self.database.transaction() as db:
             rows = db.execute(
-                "SELECT * FROM runs WHERE owner IS NOT NULL AND lease_until<=?", (self.clock(),)
+                "SELECT * FROM runs WHERE owner IS NOT NULL AND lease_until<=%s "
+                "FOR UPDATE SKIP LOCKED",
+                (self._now(db),),
             ).fetchall()
             for row in rows:
-                self._charge(db, row)
-                unknown = db.execute(
-                    "SELECT 1 FROM attempts WHERE run_id=? AND status='started'", (row["id"],)
-                ).fetchone()
-                status, reason = "interrupted", "service_interrupted"
-                if row["status"] == "cancelling":
-                    status, reason = "cancelled", "cancelled"
-                elif unknown:
-                    status, reason = "unrecoverable", "call_outcome_unknown"
-                elif row["status"] == "pausing":
-                    status, reason = "paused", "service_interrupted"
-                db.execute(
-                    "UPDATE attempts SET status='unknown', ended_at=? "
-                    "WHERE run_id=? AND status='started'",
-                    (self.clock(), row["id"]),
-                )
-                db.execute(
-                    "UPDATE runs SET owner=NULL, lease_until=NULL, epoch=epoch+1 WHERE id=?",
-                    (row["id"],),
-                )
-                self._status(db, row["id"], status, reason)
+                status = "paused" if row["status"] == "pausing" else "interrupted"
+                self._fence(db, row, status, "service_interrupted")
+
+    def fence_access(self, db: DatabaseSession, user_id: str, library_id: str | None) -> None:
+        # Administration already holds the account's exclusive lock. A worker
+        # cannot reserve or commit a boundary until this transaction finishes.
+        rows = db.execute(
+            """SELECT * FROM runs WHERE created_by=%s
+            AND (%s::text IS NULL OR library_id=%s)
+            AND status IN ('queued','resuming','running','pausing','cancelling')
+            ORDER BY id FOR UPDATE""",
+            (user_id, library_id, library_id),
+        ).fetchall()
+        for row in rows:
+            self._fence(db, row, "paused", "access_revoked")
+
+    def _fence(
+        self,
+        db: DatabaseSession,
+        row: dict[str, Any],
+        status: str,
+        reason: str,
+    ) -> None:
+        self._charge(db, row)
+        unknown = db.execute(
+            "UPDATE attempts SET status='unknown', ended_at=%s "
+            "WHERE run_id=%s AND status='started'",
+            (self._now(db), row["id"]),
+        ).rowcount
+        if row["status"] == "cancelling":
+            status, reason = "cancelled", "cancelled"
+        elif unknown:
+            status, reason = "unrecoverable", "call_outcome_unknown"
+        db.execute(
+            "UPDATE runs SET owner=NULL, lease_until=NULL, epoch=epoch+1 WHERE id=%s",
+            (row["id"],),
+        )
+        self._status(db, row["id"], status, reason)
+
+    def check_worker(self, run_id: str, owner: str, epoch: int) -> None:
+        with self.database.transaction() as db:
+            self._owned(self._worker_row(db, run_id), owner, epoch, self._now(db))
 
     @staticmethod
-    def _owned(row: sqlite3.Row, owner: str, epoch: int, now: float) -> None:
+    def _owned(row: dict[str, Any], owner: str, epoch: int, now: float) -> None:
         if row["owner"] != owner or row["epoch"] != epoch or row["lease_until"] <= now:
             raise LeaseLost()
 
     def claim(self, run_id: str, owner: str, profile: str, snapshot: str) -> int | None:
         self.recover()
-        with self.transaction() as db:
-            row = self._row(db, run_id)
+        with self.database.transaction() as db:
+            try:
+                row = self._worker_row(db, run_id)
+            except LeaseLost:
+                return None
             if row["status"] not in {"queued", "resuming"} or row["owner"]:
                 return None
             if row["profile"] != profile or row["snapshot"] != snapshot:
                 self._status(db, run_id, "unrecoverable", "snapshot_or_model_mismatch")
                 return None
             epoch = int(row["epoch"]) + 1
-            now = self.clock()
+            now = self._now(db)
             db.execute(
-                "UPDATE runs SET owner=?, epoch=?, lease_until=?, charged_at=? WHERE id=?",
+                "UPDATE runs SET owner=%s, epoch=%s, lease_until=%s, charged_at=%s WHERE id=%s",
                 (owner, epoch, now + self.lease, now, run_id),
             )
             self._status(db, run_id, "running")
             return epoch
 
     def heartbeat(self, run_id: str, owner: str, epoch: int) -> str:
-        with self.transaction() as db:
-            row = self._row(db, run_id)
-            self._owned(row, owner, epoch, self.clock())
+        with self.database.transaction() as db:
+            row = self._worker_row(db, run_id)
+            self._owned(row, owner, epoch, self._now(db))
             self._charge(db, row)
             db.execute(
-                "UPDATE runs SET lease_until=? WHERE id=?", (self.clock() + self.lease, run_id)
+                "UPDATE runs SET lease_until=%s WHERE id=%s", (self._now(db) + self.lease, run_id)
             )
             return str(row["status"])
 
@@ -243,16 +321,17 @@ class InvestigationStore:
         error: str | None = None,
         local_operation: str | None = None,
     ) -> str | None:
-        with self.transaction() as db:
-            row = self._row(db, run_id)
-            self._owned(row, owner, epoch, self.clock())
+        with self.database.transaction() as db:
+            row = self._worker_row(db, run_id)
+            self._owned(row, owner, epoch, self._now(db))
             self._charge(db, row)
             # A control command takes effect only at a saved boundary. Do not
             # start a call once pause/cancel has won the transaction race.
             if begin and row["status"] in {"pausing", "cancelling"}:
                 return None
             db.execute(
-                "UPDATE checkpoints SET payload=?, boundary=?, revision=revision+1 WHERE run_id=?",
+                "UPDATE checkpoints SET payload=%s, boundary=%s, revision=revision+1 "
+                "WHERE run_id=%s",
                 (json_text(checkpoint), checkpoint["phase"], run_id),
             )
             for event in progress:
@@ -261,16 +340,16 @@ class InvestigationStore:
             if begin:
                 attempt = uuid.uuid4().hex
                 db.execute(
-                    "INSERT INTO attempts VALUES (?,?,?,?,?,'started',?,NULL,NULL,NULL)",
-                    (attempt, run_id, SCHEMA_VERSION, epoch, begin, self.clock()),
+                    "INSERT INTO attempts VALUES (%s,%s,%s,%s,%s,'started',%s,NULL,NULL,NULL)",
+                    (attempt, run_id, SCHEMA_VERSION, epoch, begin, self._now(db)),
                 )
             if complete:
                 changed = db.execute(
-                    """UPDATE attempts SET status=?,ended_at=?,result=?,error=?
-                    WHERE id=? AND run_id=? AND epoch=? AND status='started'""",
+                    """UPDATE attempts SET status=%s,ended_at=%s,result=%s,error=%s
+                    WHERE id=%s AND run_id=%s AND epoch=%s AND status='started'""",
                     (
                         "failed" if error else "completed",
-                        self.clock(),
+                        self._now(db),
                         json_text(result),
                         error,
                         complete,
@@ -284,45 +363,45 @@ class InvestigationStore:
                 # Reading an already persisted candidate has no external side
                 # effect. Commit the attempt and updated evidence atomically.
                 db.execute(
-                    "INSERT INTO attempts VALUES (?,?,?,?,?,'completed',?,?,?,NULL)",
+                    "INSERT INTO attempts VALUES (%s,%s,%s,%s,%s,'completed',%s,%s,%s,NULL)",
                     (
                         uuid.uuid4().hex,
                         run_id,
                         SCHEMA_VERSION,
                         epoch,
                         local_operation,
-                        self.clock(),
-                        self.clock(),
+                        self._now(db),
+                        self._now(db),
                         json_text(result),
                     ),
                 )
             if response is not None:
-                db.execute("UPDATE runs SET response=? WHERE id=?", (json_text(response), run_id))
+                db.execute("UPDATE runs SET response=%s WHERE id=%s", (json_text(response), run_id))
             if status:
                 if (
                     status == "unrecoverable"
                     and db.execute(
-                        "SELECT 1 FROM attempts WHERE run_id=? AND status='started'", (run_id,)
+                        "SELECT 1 FROM attempts WHERE run_id=%s AND status='started'", (run_id,)
                     ).fetchone()
                 ):
                     reason = "call_outcome_unknown"
                     db.execute(
-                        "UPDATE attempts SET status='unknown', ended_at=? "
-                        "WHERE run_id=? AND status='started'",
-                        (self.clock(), run_id),
+                        "UPDATE attempts SET status='unknown', ended_at=%s "
+                        "WHERE run_id=%s AND status='started'",
+                        (self._now(db), run_id),
                     )
                 if row["status"] == "cancelling":
                     status, reason = "cancelled", "cancelled"
                     # No answer is published after cancellation wins the race.
-                    db.execute("UPDATE runs SET response=NULL WHERE id=?", (run_id,))
+                    db.execute("UPDATE runs SET response=NULL WHERE id=%s", (run_id,))
                 self._status(db, run_id, status, reason)
                 if status == "waiting_input":
                     question = (response or {}).get("clarification", "")
                     db.execute(
-                        "UPDATE runs SET wait_id=?,clarification=? WHERE id=?",
+                        "UPDATE runs SET wait_id=%s,clarification=%s WHERE id=%s",
                         (uuid.uuid4().hex, question, run_id),
                     )
-                db.execute("UPDATE runs SET owner=NULL,lease_until=NULL WHERE id=?", (run_id,))
+                db.execute("UPDATE runs SET owner=NULL,lease_until=NULL WHERE id=%s", (run_id,))
             return attempt
 
     def command(
@@ -334,19 +413,23 @@ class InvestigationStore:
         version: int,
         wait_id: str | None = None,
         text: str | None = None,
+        actor: Principal | None = None,
+        audit_id: str | None = None,
     ) -> None:
         request = json_text(
             {"action": action, "version": version, "wait_id": wait_id, "text": text}
         )
         self.recover()
-        with self.transaction() as db:
-            row = self._row(db, run_id)
+        with self.database.transaction() as db:
+            row = self._visible(db, run_id, actor, write=True) if actor else self._row(db, run_id)
             prior = db.execute(
-                "SELECT request FROM commands WHERE run_id=? AND request_id=?", (run_id, request_id)
+                "SELECT request FROM commands WHERE run_id=%s AND request_id=%s",
+                (run_id, request_id),
             ).fetchone()
             if prior:
                 if prior["request"] != request:
                     raise RunConflict("idempotency_conflict")
+                self._audit(db, actor, audit_id, action, run_id, library_id=row["library_id"])
                 return
             if row["version"] != version:
                 raise RunConflict("stale_run_version")
@@ -363,8 +446,8 @@ class InvestigationStore:
                     {"wait_id": wait_id, "question": row["clarification"], "text": text}
                 )
                 db.execute(
-                    "UPDATE runs SET supplements=?,wait_id=NULL,clarification='',response=NULL "
-                    "WHERE id=?",
+                    "UPDATE runs SET supplements=%s,wait_id=NULL,clarification='',response=NULL "
+                    "WHERE id=%s",
                     (json_text(supplements), run_id),
                 )
                 self._event(db, run_id, "supplement", supplements[-1])
@@ -376,82 +459,123 @@ class InvestigationStore:
             elif action == "cancel":
                 target = "cancelling" if row["owner"] else "cancelled"
                 db.execute(
-                    "UPDATE runs SET response=NULL,wait_id=NULL,clarification='' WHERE id=?",
+                    "UPDATE runs SET response=NULL,wait_id=NULL,clarification='' WHERE id=%s",
                     (run_id,),
                 )
             else:
                 raise RunConflict("invalid_run_state")
             self._status(db, run_id, target)
-            db.execute("INSERT INTO commands VALUES (?,?,?)", (run_id, request_id, request))
+            db.execute("INSERT INTO commands VALUES (%s,%s,%s)", (run_id, request_id, request))
+            self._audit(db, actor, audit_id, action, run_id, library_id=row["library_id"])
 
     def get(self, run_id: str) -> dict[str, Any]:
-        with sqlite_database(self.path) as db:
-            db.execute("BEGIN")
-            row = dict(self._row(db, run_id))
-            cp = db.execute("SELECT * FROM checkpoints WHERE run_id=?", (run_id,)).fetchone()
-            row["checkpoint"] = json.loads(cp["payload"])
-            row["checkpoint_revision"] = cp["revision"]
-            for key in ("settings", "supplements", "response"):
-                row[key] = json.loads(row[key]) if row[key] is not None else None
-            return row
+        with self.database.transaction() as db:
+            return self._checkpoint(db, self._row(db, run_id, write=False))
 
-    def list_runs(self, limit: int = 100) -> list[str]:
-        with sqlite_database(self.path) as db:
-            return [
-                row[0]
-                for row in db.execute(
-                    "SELECT id FROM runs ORDER BY created_at DESC LIMIT ?", (limit,)
-                )
-            ]
+    @staticmethod
+    def _checkpoint(db: DatabaseSession, row: dict[str, Any]) -> dict[str, Any]:
+        cp = db.execute("SELECT * FROM checkpoints WHERE run_id=%s", (row["id"],)).fetchone()
+        assert cp is not None
+        row["checkpoint"] = json.loads(cp["payload"])
+        row["checkpoint_revision"] = cp["revision"]
+        for key in ("settings", "supplements", "response"):
+            row[key] = json.loads(row[key]) if row[key] is not None else None
+        return row
 
-    def pending(self) -> list[str]:
-        with sqlite_database(self.path) as db:
-            return [
-                row[0]
-                for row in db.execute(
-                    "SELECT id FROM runs WHERE status IN ('queued','resuming') AND owner IS NULL "
-                    "ORDER BY created_at"
-                )
-            ]
+    def list_runs(self, actor: Principal, limit: int = 100) -> list[dict[str, Any]]:
+        with self.database.transaction() as db:
+            require_session(db, actor)
+            return db.execute(
+                """SELECT r.id, r.query, r.model, r.status, r.reason, r.created_at, r.version,
+                    r.library_id FROM runs r JOIN libraries l ON l.id=r.library_id
+                WHERE r.created_by=%s AND (l.all_users OR EXISTS (
+                    SELECT 1 FROM library_members WHERE user_id=r.created_by AND library_id=l.id
+                ))
+                ORDER BY r.created_at DESC, r.id LIMIT %s""",
+                (actor.id, limit),
+            ).fetchall()
 
-    def events(self, run_id: str, after: int = 0) -> list[dict[str, Any]]:
-        with sqlite_database(self.path) as db:
-            row = self._row(db, run_id)
+    def pending(self) -> list[dict[str, Any]]:
+        with self.database.transaction() as db:
+            return db.execute(
+                "SELECT id, model, library_id FROM runs WHERE status IN ('queued','resuming') "
+                "AND owner IS NULL ORDER BY created_at, id"
+            ).fetchall()
+
+    @staticmethod
+    def _events(
+        db: DatabaseSession,
+        run_id: str,
+        after: int,
+        limit: int,
+    ) -> list[dict[str, Any]]:
+        return [
+            {
+                "run_id": run_id,
+                "seq": item["seq"],
+                "schema_version": item["schema_version"],
+                "kind": item["kind"],
+                "payload": json.loads(item["payload"]),
+            }
+            for item in db.execute(
+                "SELECT * FROM events WHERE run_id=%s AND seq>%s ORDER BY seq LIMIT %s",
+                (run_id, after, limit),
+            )
+        ]
+
+    def event_page(
+        self,
+        actor: Principal,
+        run_id: str,
+        after: int,
+        *,
+        limit: int = 256,
+        audit_id: str | None = None,
+        action: str = "events",
+    ) -> tuple[list[dict[str, Any]], bool]:
+        with self.database.transaction() as db:
+            row = self._visible(db, run_id, actor)
             if after < 0 or after >= row["next_seq"]:
                 raise RunConflict("invalid_event_cursor", 422)
-            return [
-                {
-                    "run_id": run_id,
-                    "seq": item["seq"],
-                    "schema_version": item["schema_version"],
-                    "kind": item["kind"],
-                    "payload": json.loads(item["payload"]),
-                }
-                for item in db.execute(
-                    "SELECT * FROM events WHERE run_id=? AND seq>? ORDER BY seq LIMIT 256",
-                    (run_id, after),
-                )
-            ]
+            batch = self._events(db, run_id, after, limit)
+            self._audit(db, actor, audit_id, action, run_id, library_id=row["library_id"])
+            return batch, row["status"] in TERMINAL
+
+    @staticmethod
+    def _attempts(db: DatabaseSession, run_id: str) -> list[dict[str, Any]]:
+        return db.execute(
+            "SELECT id,epoch,kind,status,started_at,ended_at,error FROM attempts "
+            "WHERE run_id=%s ORDER BY started_at,id",
+            (run_id,),
+        ).fetchall()
 
     def attempts(self, run_id: str) -> list[dict[str, Any]]:
-        with sqlite_database(self.path) as db:
-            return [
-                dict(row)
-                for row in db.execute(
-                    "SELECT id,epoch,kind,status,started_at,ended_at,error FROM attempts "
-                    "WHERE run_id=? ORDER BY started_at,id",
-                    (run_id,),
-                )
-            ]
+        with self.database.transaction() as db:
+            return self._attempts(db, run_id)
 
-    def delete(self, run_id: str) -> None:
-        with self.transaction() as db:
-            if self._row(db, run_id)["status"] not in TERMINAL:
+    def snapshot(
+        self,
+        run_id: str,
+        *,
+        actor: Principal | None = None,
+        audit_id: str | None = None,
+    ) -> tuple[dict[str, Any], list[dict[str, Any]], list[dict[str, Any]]]:
+        with self.database.transaction() as db:
+            row = self._visible(db, run_id, actor) if actor else self._row(db, run_id, write=False)
+            self._audit(db, actor, audit_id, "read", run_id, library_id=row["library_id"])
+            return (
+                self._checkpoint(db, row),
+                self._events(db, run_id, 0, row["next_seq"] - 1),
+                self._attempts(db, run_id),
+            )
+
+    def delete(self, run_id: str, *, actor: Principal, audit_id: str) -> None:
+        with self.database.transaction() as db:
+            row = self._visible(db, run_id, actor, write=True)
+            if row["status"] not in TERMINAL:
                 raise RunConflict("cancel_before_delete")
-            db.execute("DELETE FROM runs WHERE id=?", (run_id,))
-        # Reclaim WAL pages too; backups/filesystem snapshots are outside this API.
-        with sqlite_database(self.path) as db:
-            db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            db.execute("DELETE FROM runs WHERE id=%s", (run_id,))
+            self._audit(db, actor, audit_id, "delete", run_id, library_id=row["library_id"])
 
 
 def fingerprint(value: object) -> str:

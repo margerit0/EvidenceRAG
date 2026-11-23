@@ -206,9 +206,9 @@ npm --prefix frontend run dev
 
 本地生产构建预览及“完整调查、需要补充信息、证据不足”的操作见[演示指南](docs/workbench-demo.md)。连接自己的服务与模型配置见[工作台说明](docs/frontend.md)。
 
-**体验跨进程恢复**：构建前端后运行 `.venv/Scripts/python.exe scripts/serve_investigation_demo.py`，
-打开 `http://127.0.0.1:8011/workbench/` 并选择“连接服务”。这是原创合成后端，不读取密钥或真实语料，
-可以实际演示“追问 → 补充 → 暂停 → 重启服务 → 继续 → 查看引用”。
+**体验跨进程恢复**：构建前端并配置测试 PostgreSQL 后运行
+`.venv/Scripts/python.exe scripts/serve_investigation_demo.py`，然后在工作台登录。
+原创合成后端支持追问、补充、暂停、重启后继续及查看引用。
 准备命令和逐步验收见[完整演示](docs/resumable-investigations.md#启动与完整演示)。
 
 ### 运行测试
@@ -221,7 +221,7 @@ uv run ruff format --check src tests scripts
 uv run mypy
 ```
 
-测试使用合成数据，不需要 API key、真实语料或数据库。`service` 安装 HTTP 层依赖，不会调用外部模型。
+测试使用合成数据。持久调查、权限与审计的集成回归使用测试 PostgreSQL，配置见[复验命令](docs/identity-access-audit-p0.md#离线复验)。`service` 安装 HTTP 层依赖，不会调用外部模型。
 
 ### 启动检索服务
 
@@ -241,7 +241,7 @@ uv run --extra service --extra milvus --with milvus-lite==3.2.0 \
   python scripts/build_index.py --embed --publish
 
 uv run --extra service --extra milvus --with milvus-lite==3.2.0 \
-  python scripts/serve.py
+  python scripts/serve.py --local
 ```
 
 打开 **http://127.0.0.1:8000** 进入检索页面。默认每次查询调用 embedding 和 rerank API，可能产生费用。已有完整评估缓存时，可用 `--query-cache` 启动不调用模型的限定查询服务，见[缓存演示说明](docs/evaluation.md#缓存演示与文档同步)。
@@ -254,7 +254,7 @@ uv run --extra service --extra milvus --with milvus-lite==3.2.0 \
 
 ```bash
 uv run --extra service --extra milvus --with milvus-lite==3.2.0 \
-  python scripts/serve.py --enable-generation
+  python scripts/serve.py --local --enable-generation
 ```
 
 页面可切换“问答 / 检索”。问答会额外调用 chat API，产生费用；`--enable-generation` 不能和 `--query-cache` 一起使用。模型端点须支持 JSON mode 与 `max_completion_tokens`，不支持时直接报错，不会自动改成无输出上限请求。生成阶段的指定 HTTP 错误（含 401）和网络瞬态故障默认阶梯重试，可能长时间等待并重复计费；用 `--generation-retries 0` 关闭，详见[重试策略](docs/answering.md#生成重试)。
@@ -265,12 +265,11 @@ uv run --extra service --extra milvus --with milvus-lite==3.2.0 \
 
 ```bash
 uv run --extra service --extra milvus --with milvus-lite==3.2.0 \
-  python scripts/serve.py --enable-agent --generation-reasoning-effort low --generation-max-tokens 4096
+  python scripts/serve.py --libraries indexes/service-libraries.json --enable-agent
 ```
 
-再按[体验调查工作台](#体验调查工作台)启动前端，打开[工作台](http://127.0.0.1:5173/workbench/)，将“运行模式”切换为“连接服务”，输入问题后点击“开始调查”。
-
-上述 `--enable-agent` 同时启用持久调查，无需额外开关。运行数据默认保存到 `indexes/investigations/runs.sqlite3`，可用 `--investigation-db` 指定路径；其中包含问题、补充信息和证据正文，应保留该数据库以便重启后继续。工作台连接后自动使用持久接口，操作见[暂停与恢复](#可暂停可恢复的文档调查)。
+按[共享服务部署指南](docs/identity-access-audit-p0.md)配置 PostgreSQL、创建账号并登记知识库，构建前端后在服务的 `/workbench/` 登录。
+共享模式启用 Agent 时，调查与检查点保存在 PostgreSQL，可暂停并在服务重启后继续。
 
 每次调查可能产生多轮模型与检索调用及相应费用。需要同时提供单轮问答时，在启动命令后增加 `--enable-generation`；调查不能与 `--query-cache` 同用。模型选择见[配置调查模型](docs/frontend.md#选择调查模型)，执行预算和可选规划、答案复核见[调查说明](docs/agent.md)。
 
@@ -287,7 +286,7 @@ uv run --extra service --extra milvus --with milvus-lite==3.2.0 \
 | 检索失败定位 | 离线检查相关资料未进入候选，还是已找到但排名过低；分类汇总，帮助判断应改进资料检索还是结果排序 |
 | 问答边界 | 在长度预算内选入完整段落，检查答案引用是否来自本次证据；区分证据不足与运行故障，答案不自动落盘 |
 | 受限调查 | 只允许搜索和读取文档；每次请求固定模型，支持追问、补充检索和执行预算，取消后在调用边界停止后续执行 |
-| 持久调查 | SQLite 检查点、调用尝试和有序事件；执行与订阅分离，支持原地补充、合作式暂停和服务重启后恢复，累计预算与快照校验防止不安全继续 |
+| 持久调查 | PostgreSQL 检查点、调用尝试和有序事件；执行与订阅分离，支持原地补充、合作式暂停和服务重启后恢复，累计预算与快照校验防止不安全继续 |
 | 调查工作台 | 展示逐次搜索与读取记录，点击答案引用对照原文；支持模型选择和模拟演示 |
 | 质量门禁 | Python 使用 pytest、ruff、严格类型检查及 Ubuntu / Windows 双系统 CI；前端使用单测、构建与合成浏览器回归 |
 

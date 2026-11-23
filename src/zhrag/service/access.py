@@ -1,0 +1,264 @@
+"""Shared-service authentication and library selection at the HTTP boundary."""
+
+from __future__ import annotations
+
+import uuid
+from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass
+from typing import Annotated, Any
+from urllib.parse import urlsplit
+
+from fastapi import FastAPI, Query, Request, Response
+from fastapi.responses import JSONResponse
+from psycopg import Error as DatabaseError
+from pydantic import BaseModel, ConfigDict, Field
+from starlette.concurrency import run_in_threadpool
+
+from zhrag.agent import DocumentAgent
+from zhrag.identity import AccessDenied, AuditEvent, IdentityStore, Principal
+from zhrag.investigation_store import InvestigationStore
+from zhrag.retrieval.online import OnlineRetriever
+
+_COOKIE = "zhrag_session"
+_PUBLIC = {("GET", "/api/capabilities"), ("POST", "/api/session/login")}
+
+
+@dataclass(frozen=True, slots=True)
+class LibraryRuntime:
+    retriever: OnlineRetriever
+    snapshot: str
+    models: Mapping[str, DocumentAgent]
+
+    def __post_init__(self) -> None:
+        if not self.snapshot or any(
+            agent.retriever is not self.retriever for agent in self.models.values()
+        ):
+            raise ValueError("library models must use the selected library's immutable index")
+
+    @property
+    def default_model(self) -> str | None:
+        return next(iter(self.models), None)
+
+
+@dataclass(frozen=True, slots=True)
+class SharedService:
+    identity: IdentityStore
+    libraries: Mapping[str, LibraryRuntime]
+    origin: str
+
+    def __post_init__(self) -> None:
+        parsed = urlsplit(self.origin)
+        if (
+            not self.libraries
+            or not parsed.hostname
+            or parsed.path
+            or parsed.query
+            or parsed.fragment
+            or parsed.username is not None
+            or parsed.password is not None
+            or not (
+                parsed.scheme == "https"
+                or (
+                    parsed.scheme == "http" and parsed.hostname in {"127.0.0.1", "::1", "localhost"}
+                )
+            )
+        ):
+            raise ValueError("shared service requires libraries and an HTTPS or loopback origin")
+
+    def select(self, actor: Principal, library_id: str | None) -> LibraryRuntime:
+        if library_id is None:
+            raise AccessDenied("library")
+        self.identity.authorize(actor, library_id)
+        runtime = self.libraries.get(library_id)
+        if runtime is None:
+            raise AccessDenied("library", library_id, library_id=library_id)
+        return runtime
+
+    def session_info(self, actor: Principal) -> dict[str, Any]:
+        return {
+            "user": {"id": actor.id, "username": actor.username, "is_admin": actor.is_admin},
+            "libraries": [
+                item
+                for item in self.identity.visible_libraries(actor)
+                if item["id"] in self.libraries
+            ],
+        }
+
+
+class LoginRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    username: Annotated[str, Field(min_length=1, max_length=64)]
+    password: Annotated[str, Field(min_length=1, max_length=256, repr=False)]
+
+
+def principal(request: Request) -> Principal:
+    actor = getattr(request.state, "principal", None)
+    if not isinstance(actor, Principal):
+        raise AccessDenied(status=401)
+    return actor
+
+
+def correlation(request: Request) -> str:
+    return str(request.state.correlation)
+
+
+def database_unavailable() -> JSONResponse:
+    return JSONResponse(
+        {"code": "database_unavailable", "message": "Shared service temporarily unavailable."},
+        status_code=503,
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+def install_access(app: FastAPI, shared: SharedService, store: InvestigationStore) -> None:
+    identity = shared.identity
+    secure = shared.origin.startswith("https://")
+
+    def log_denial(request: Request, exc: AccessDenied) -> None:
+        actor = getattr(request.state, "principal", None)
+        identity.record(
+            AuditEvent(
+                "access.denied",
+                exc.resource_type,
+                correlation(request),
+                exc.resource_id,
+                actor.id if isinstance(actor, Principal) else None,
+                result="denied",
+                library_id=exc.library_id,
+            )
+        )
+
+    # The SSE iterator can encounter a denial after HTTP headers were sent.
+    app.state.log_denial = log_denial
+
+    @app.exception_handler(AccessDenied)
+    async def denied(request: Request, exc: AccessDenied) -> JSONResponse:
+        try:
+            await run_in_threadpool(log_denial, request, exc)
+        except DatabaseError:
+            return database_unavailable()
+        return JSONResponse(
+            {"code": str(exc), "message": str(exc)},
+            status_code=exc.status,
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @app.exception_handler(DatabaseError)
+    async def unavailable(_request: Request, _exc: DatabaseError) -> JSONResponse:
+        return database_unavailable()
+
+    @app.middleware("http")
+    async def guard_api(
+        request: Request,
+        call_next: Callable[[Request], Awaitable[Response]],
+    ) -> Response:
+        if not request.url.path.startswith("/api/"):
+            return await call_next(request)
+        request.state.correlation = uuid.uuid4().hex
+        try:
+            origin = request.headers.get("origin")
+            if request.method not in {"GET", "HEAD", "OPTIONS"} and origin not in {
+                None,
+                shared.origin,
+            }:
+                raise AccessDenied("api")
+            if (request.method, request.url.path) not in _PUBLIC:
+                actor = await run_in_threadpool(identity.authenticate, request.cookies.get(_COOKIE))
+                if actor is None:
+                    raise AccessDenied(status=401)
+                request.state.principal = actor
+            response = await call_next(request)
+        except AccessDenied as exc:
+            response = await denied(request, exc)
+        except DatabaseError:
+            response = database_unavailable()
+        response.headers.update(
+            {
+                "Cache-Control": "no-store",
+                "X-Request-ID": correlation(request),
+                "X-Content-Type-Options": "nosniff",
+            }
+        )
+        return response
+
+    @app.post("/api/session/login")
+    def login(payload: LoginRequest, request: Request, response: Response) -> Any:
+        token = identity.sign_in(payload.username, payload.password, correlation(request))
+        if token is None:
+            return JSONResponse(
+                {"code": "invalid_credentials", "message": "Invalid credentials."}, status_code=401
+            )
+        previous = identity.authenticate(request.cookies.get(_COOKIE))
+        if previous:
+            identity.sign_out(previous, correlation(request))
+        actor = identity.authenticate(token)
+        if actor is None:
+            raise AccessDenied(status=401)
+        info = shared.session_info(actor)
+        response.set_cookie(
+            _COOKIE, token, max_age=12 * 3600, httponly=True, secure=secure, samesite="strict"
+        )
+        return info
+
+    @app.get("/api/session")
+    def session(request: Request) -> dict[str, Any]:
+        return shared.session_info(principal(request))
+
+    @app.post("/api/session/logout", status_code=204)
+    def logout(request: Request) -> Response:
+        identity.sign_out(principal(request), correlation(request))
+        response = Response(status_code=204)
+        response.delete_cookie(_COOKIE, httponly=True, secure=secure, samesite="strict")
+        return response
+
+    _install_administration(app, identity, store)
+
+
+def _install_administration(
+    app: FastAPI, identity: IdentityStore, store: InvestigationStore
+) -> None:
+    @app.get("/api/admin/access")
+    def administration(request: Request) -> dict[str, list[dict[str, Any]]]:
+        return identity.administration(principal(request))
+
+    @app.put("/api/admin/libraries/{library_id}/members/{user_id}", status_code=204)
+    @app.delete("/api/admin/libraries/{library_id}/members/{user_id}", status_code=204)
+    def membership(request: Request, library_id: str, user_id: str) -> Response:
+        identity.set_membership(
+            principal(request),
+            user_id,
+            library_id,
+            grant=request.method == "PUT",
+            request_id=correlation(request),
+            fence=store.fence_access,
+        )
+        return Response(status_code=204)
+
+    @app.post("/api/admin/users/{user_id}/disable", status_code=204)
+    def disable(request: Request, user_id: str) -> Response:
+        identity.disable(principal(request), user_id, correlation(request), store.fence_access)
+        return Response(status_code=204)
+
+    @app.get("/api/admin/audit")
+    def audit(
+        request: Request,
+        *,
+        user_id: Annotated[str | None, Query(max_length=64)] = None,
+        resource_type: Annotated[str | None, Query(max_length=40)] = None,
+        resource_id: Annotated[str | None, Query(max_length=64)] = None,
+        library_id: Annotated[str | None, Query(max_length=64)] = None,
+        before: Annotated[int | None, Query(gt=0, le=2**63 - 1)] = None,
+        limit: Annotated[int, Query(ge=1, le=200)] = 100,
+    ) -> dict[str, Any]:
+        return {
+            "events": identity.audits(
+                principal(request),
+                user_id=user_id,
+                resource_type=resource_type,
+                resource_id=resource_id,
+                library_id=library_id,
+                before=before,
+                limit=limit,
+            )
+        }

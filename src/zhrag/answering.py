@@ -12,6 +12,7 @@ from dataclasses import asdict, dataclass
 from enum import StrEnum
 from typing import Literal, Protocol
 
+from zhrag.access_control import check_access
 from zhrag.retrieval.online import RankedPassage
 from zhrag.tokens import estimate_tokens
 
@@ -359,6 +360,7 @@ class Answerer:
         started = self.clock()
         blocks: tuple[AnswerBlock, ...] = ()
         try:
+            check_access()
             raw = self.generator.generate(SYSTEM_PROMPT, context.user_prompt)
             blocks = parse_answer(raw, context, self.settings)
             status = "answered" if blocks else "insufficient_evidence"

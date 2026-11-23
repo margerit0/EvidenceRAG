@@ -1,0 +1,261 @@
+"""Two-account pilot with real local sessions and PostgreSQL, using offline providers."""
+
+from __future__ import annotations
+
+import json
+import threading
+import time
+from typing import Any
+
+from fastapi.testclient import TestClient
+
+from zhrag.postgres import Postgres
+from zhrag.service.identity_demo import (
+    PILOT_A,
+    PILOT_ADMIN,
+    PILOT_B,
+    PILOT_CLAUSE,
+    PILOT_PASSWORD,
+    PILOT_QUESTION,
+    PUBLIC_LIBRARY,
+    TEAM_LIBRARY,
+    CapturedInputs,
+    create_pilot_app,
+    seed_pilot,
+)
+
+ORIGIN = "http://127.0.0.1"
+
+
+def login(client: TestClient, username: str, password: str = PILOT_PASSWORD):
+    return client.post("/api/session/login", json={"username": username, "password": password})
+
+
+def payload(library_id: str, *, query: str = PILOT_QUESTION) -> dict[str, str]:
+    return {"library_id": library_id, "query": query}
+
+
+def start(client: TestClient, library_id: str, key: str, **kwargs: Any) -> dict[str, Any]:
+    response = client.post(
+        "/api/investigations",
+        json={**payload(library_id, **kwargs), "request_id": key},
+    )
+    assert response.status_code == 201, response.text
+    return dict(response.json())
+
+
+def wait_run(client: TestClient, path: str, status: str) -> dict[str, Any]:
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        response = client.get(path)
+        assert response.status_code == 200
+        if response.json()["status"] == status:
+            return dict(response.json())
+        time.sleep(0.025)
+    raise AssertionError(f"investigation did not reach {status}")
+
+
+def test_library_scope_and_shared_investigation_routes(pg_database: Postgres) -> None:
+    ids = seed_pilot(pg_database)
+    capture = CapturedInputs()
+    app = create_pilot_app(pg_database, ORIGIN, captured=capture)
+    with TestClient(app, base_url=ORIGIN) as a, TestClient(app, base_url=ORIGIN) as b:
+        assert a.get("/api/capabilities").json()["identity_required"]
+        for endpoint in ("/api/search", "/api/ask", "/api/investigate", "/api/investigate/stream"):
+            assert a.post(endpoint, json=payload(TEAM_LIBRARY)).status_code == 401
+        assert a.get("/api/investigations").status_code == 401
+        assert login(a, PILOT_A).status_code == 200
+        assert a.get("/api/admin/audit").status_code == 403
+        assert a.post("/api/search", json={"query": PILOT_QUESTION}).status_code == 403
+        for endpoint in ("/api/search", "/api/ask", "/api/investigate", "/api/investigate/stream"):
+            assert a.post(endpoint, json=payload(TEAM_LIBRARY)).status_code == 403
+        assert (
+            a.post(
+                "/api/investigations",
+                json={**payload(TEAM_LIBRARY), "request_id": "shared-create-key"},
+            ).status_code
+            == 403
+        )
+        assert not capture.vector_operations and not capture.rerank and not capture.model
+
+        for endpoint in ("/api/search", "/api/ask", "/api/investigate", "/api/investigate/stream"):
+            result = a.post(endpoint, json=payload(PUBLIC_LIBRARY))
+            assert result.status_code == 200 and PILOT_CLAUSE not in result.text
+        a_run = start(a, PUBLIC_LIBRARY, "shared-create-key")
+        a_path = f"/api/investigations/{a_run['run_id']}"
+        assert wait_run(a, a_path, "completed")["created_by"] == ids[PILOT_A]
+        assert capture.rerank and capture.model
+        assert all(PILOT_CLAUSE not in str(item) for item in [*capture.rerank, *capture.model])
+        assert {item[0] for item in capture.vector_operations} == {PUBLIC_LIBRARY}
+        assert {item[1] for item in capture.vector_operations} == {"dense", "sparse", "fetch"}
+
+        assert login(b, PILOT_B).status_code == 200
+        for endpoint in ("/api/search", "/api/ask", "/api/investigate", "/api/investigate/stream"):
+            result = b.post(endpoint, json=payload(TEAM_LIBRARY))
+            assert result.status_code == 200 and PILOT_CLAUSE in result.text
+        assert any(PILOT_CLAUSE in str(item) for item in capture.rerank)
+        assert any(PILOT_CLAUSE in item for item in capture.model)
+        b_run = start(b, TEAM_LIBRARY, "shared-create-key")
+        b_path = f"/api/investigations/{b_run['run_id']}"
+        assert a_run["run_id"] != b_run["run_id"]
+        assert start(b, TEAM_LIBRARY, "shared-create-key")["run_id"] == b_run["run_id"]
+        result = wait_run(b, b_path, "completed")
+        assert result["created_by"] == ids[PILOT_B]
+        assert result["library_id"] == TEAM_LIBRARY
+        assert result["response"]["blocks"][0]["citations"] == [1]
+        assert PILOT_CLAUSE in b.get(f"{b_path}/citations/1").json()["text"]
+        assert [row["id"] for row in a.get("/api/investigations").json()["runs"]] == [
+            a_run["run_id"]
+        ]
+        assert [row["id"] for row in b.get("/api/investigations").json()["runs"]] == [
+            b_run["run_id"]
+        ]
+        assert b.get(a_path).status_code == 404
+        for suffix in ("", "/citations/1", "/events", "/stream"):
+            assert a.get(f"{b_path}{suffix}").status_code == 404
+        for action in ("pause", "resume", "cancel", "supplement"):
+            assert (
+                a.post(
+                    f"{b_path}/{action}",
+                    json={"request_id": "denied-control", "version": result["version"]},
+                ).status_code
+                == 404
+            )
+        assert a.delete(b_path).status_code == 404
+
+
+def test_management_rolls_back_with_audit_and_sessions_are_revocable(pg_database: Postgres) -> None:
+    ids = seed_pilot(pg_database)
+    app = create_pilot_app(pg_database, ORIGIN)
+    member = f"/api/admin/libraries/{TEAM_LIBRARY}/members/{ids[PILOT_B]}"
+    with TestClient(app, base_url=ORIGIN) as admin, TestClient(app, base_url=ORIGIN) as b:
+        assert login(admin, PILOT_ADMIN).status_code == 200
+        assert login(b, PILOT_B, "incorrect synthetic password").status_code == 401
+        logged_in = login(b, PILOT_B)
+        cookie = b.cookies.get("zhrag_session")
+        assert cookie
+        assert "HttpOnly" in logged_in.headers["set-cookie"]
+        assert "SameSite=strict" in logged_in.headers["set-cookie"]
+        assert b.delete(member).status_code == 403
+        assert admin.delete(member, headers={"Origin": "https://other.invalid"}).status_code == 403
+
+        with pg_database.transaction() as db:
+            db.execute(
+                "ALTER TABLE audit_events ADD CONSTRAINT simulated_write_failure "
+                "CHECK (action <> 'library.revoke') NOT VALID"
+            )
+        failed = admin.delete(member)
+        assert failed.status_code == 503
+        assert b.post("/api/search", json=payload(TEAM_LIBRARY)).status_code == 200
+        with pg_database.transaction() as db:
+            db.execute("ALTER TABLE audit_events DROP CONSTRAINT simulated_write_failure")
+
+        revoked = admin.delete(member)
+        assert revoked.status_code == 204
+        assert b.post("/api/search", json=payload(TEAM_LIBRARY)).status_code == 403
+        for _ in range(2):
+            assert admin.put(member).status_code == 204
+        rows = admin.get("/api/admin/access").json()["memberships"]
+        assert rows == [{"library_id": TEAM_LIBRARY, "user_id": ids[PILOT_B]}]
+
+        assert b.post("/api/session/logout").status_code == 204
+        assert b.get("/api/session").status_code == 401
+        assert (
+            b.get("/api/session", headers={"Cookie": f"zhrag_session={cookie}"}).status_code == 401
+        )
+        assert login(b, PILOT_B).status_code == 200
+        assert admin.post(f"/api/admin/users/{ids[PILOT_B]}/disable").status_code == 204
+        assert b.get("/api/investigations").status_code == 401
+        assert login(b, PILOT_B).status_code == 401
+
+        events = admin.get("/api/admin/audit", params={"user_id": ids[PILOT_B]}).json()["events"]
+        revoke = next(event for event in events if event["action"] == "library.revoke")
+        assert revoke["occurred_at"] and revoke["actor_id"] == ids[PILOT_ADMIN]
+        assert revoke["actor_username"] == PILOT_ADMIN and revoke["subject_user_id"] == ids[PILOT_B]
+        assert revoke["resource_id"] == TEAM_LIBRARY and revoke["result"] == "success"
+        assert revoke["request_id"] == revoked.headers["X-Request-ID"]
+        assert not any(event["request_id"] == failed.headers["X-Request-ID"] for event in events)
+        assert any(
+            event["action"] == "account.disable" and event["result"] == "success"
+            for event in events
+        )
+        assert any(
+            event["action"] == "session.login" and event["result"] == "denied" for event in events
+        )
+        assert any(event["action"] == "session.logout" for event in events)
+        serialized = json.dumps(admin.get("/api/admin/audit").json(), ensure_ascii=False)
+        for value in (
+            cookie,
+            PILOT_CLAUSE,
+            PILOT_QUESTION,
+            PILOT_PASSWORD,
+            "incorrect synthetic password",
+        ):
+            assert value not in serialized
+
+
+def test_revocation_fences_a_blocked_worker_even_if_access_is_regranted(
+    pg_database: Postgres,
+    monkeypatch,
+) -> None:
+    ids = seed_pilot(pg_database)
+    app = create_pilot_app(pg_database, ORIGIN)
+    executor = app.state.investigations
+    generator = executor.profiles[TEAM_LIBRARY].models["synthetic-pilot"].generator
+    entered = threading.Event()
+    release = threading.Event()
+    original = generator.generate
+
+    def block_after_read(system: str, prompt: str) -> str:
+        result = original(system, prompt)
+        if PILOT_CLAUSE in prompt and json.loads(prompt)["evidence"]:
+            entered.set()
+            assert release.wait(8)
+        return result
+
+    monkeypatch.setattr(generator, "generate", block_after_read)
+    with TestClient(app, base_url=ORIGIN) as admin, TestClient(app, base_url=ORIGIN) as b:
+        assert login(admin, PILOT_ADMIN).status_code == 200
+        assert login(b, PILOT_B).status_code == 200
+        row = start(b, TEAM_LIBRARY, "inflight-create")
+        run_id = row["run_id"]
+        path = f"/api/investigations/{run_id}"
+        member = f"/api/admin/libraries/{TEAM_LIBRARY}/members/{ids[PILOT_B]}"
+        try:
+            assert entered.wait(8)
+            revoke = admin.delete(member)
+            assert revoke.status_code == 204
+            for suffix in ("", "/citations/1", "/events", "/stream"):
+                assert b.get(f"{path}{suffix}").status_code == 403
+            assert (
+                b.post(
+                    f"{path}/resume",
+                    json={"request_id": "resume-denied", "version": row["version"]},
+                ).status_code
+                == 403
+            )
+            assert b.delete(path).status_code == 403
+            assert b.get("/api/investigations").json()["runs"] == []
+            assert admin.put(member).status_code == 204
+        finally:
+            release.set()
+        wait_run(b, path, "unrecoverable")
+        worker = executor.active.get(run_id)
+        if worker:
+            worker[1].join(timeout=3)
+        saved = executor.store.get(run_id)
+        assert saved["reason"] == "call_outcome_unknown" and saved["response"] is None
+        assert any(row["status"] == "unknown" for row in executor.store.attempts(run_id))
+
+    rebuilt = create_pilot_app(pg_database, ORIGIN)
+    with TestClient(rebuilt, base_url=ORIGIN) as client:
+        assert login(client, PILOT_B).status_code == 200
+        restored = client.get(path).json()
+        assert restored["status"] == "unrecoverable"
+        assert (
+            client.post(
+                f"{path}/resume",
+                json={"request_id": "restart-resume", "version": restored["version"]},
+            ).status_code
+            == 409
+        )

@@ -15,6 +15,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Protocol
 
+from zhrag.access_control import check_access
 from zhrag.eval.rerank import rerank_prefix
 from zhrag.lexical.sparse import SparseVector
 from zhrag.retrieval.fusion import reciprocal_rank_fusion
@@ -216,12 +217,15 @@ class OnlineRetriever:
         if not query.strip():
             raise ValueError("query must contain non-whitespace text")
 
+        check_access()
         total_start = self.clock()
         dense_raw, dense_encode = _timed(self.clock, lambda: self.dense_encoder.encode(query))
         dense = _validated_dense(dense_raw, self.settings.dense_dimensions)
+        check_access()
         sparse, sparse_encode = _timed(self.clock, lambda: self.sparse_encoder.encode_query(query))
         _validate_sparse(sparse)
 
+        check_access()
         dense_raw_hits, dense_search = _timed(
             self.clock,
             lambda: self.store.search_dense(dense, limit=self.settings.arm_depth),
@@ -231,6 +235,7 @@ class OnlineRetriever:
             limit=self.settings.arm_depth,
             arm="dense",
         )
+        check_access()
         sparse_raw_hits, sparse_search = _timed(
             self.clock,
             lambda: self.store.search_sparse(sparse, limit=self.settings.arm_depth),
@@ -258,10 +263,12 @@ class OnlineRetriever:
                 f"the profile requires {self.settings.rerank_request_depth}"
             )
         request_ids = tuple(fused[: self.settings.rerank_request_depth])
+        check_access()
         fetched_raw, fetch_seconds = _timed(self.clock, lambda: self.store.fetch(request_ids))
         fetched = _passages_by_id(fetched_raw, request_ids)
         documents = [fetched[doc_id].text for doc_id in request_ids]
 
+        check_access()
         raw_scores, rerank_seconds = _timed(
             self.clock,
             lambda: self.reranker.score(query, documents),
@@ -284,6 +291,7 @@ class OnlineRetriever:
             )
             for rank, doc_id in enumerate(selected, start=1)
         )
+        check_access()
         total_seconds = _duration(total_start, self.clock())
         return OnlineRetrievalResult(
             query=query,

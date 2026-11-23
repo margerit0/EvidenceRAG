@@ -22,6 +22,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 
+from zhrag.access_control import check_access
 from zhrag.answering import GenerationError
 from zhrag.generation_control import GenerationInterrupted, remaining_seconds
 from zhrag.providers.chat import REASONING_EFFORTS, ChatClient, ChatConfig
@@ -308,6 +309,7 @@ class ChatAnswerGenerator:
 
         def send(request: urllib.request.Request) -> bytes:
             for attempt in range(self.max_retries + 1):
+                check_access()
                 if self.stream:
                     remaining_seconds()
                 try:

@@ -13,9 +13,10 @@ from typing import Any, cast
 
 import pytest
 
+from conftest import TEST_LIBRARY
 from test_service import FakeRetriever
 from zhrag.ingest import IngestState, write_state
-from zhrag.investigation_executor import InvestigationExecutor
+from zhrag.investigation_executor import InvestigationExecutor, InvestigationProfile
 from zhrag.investigation_store import InvestigationStore
 from zhrag.io_utils import write_json, write_jsonl, write_text
 from zhrag.lexical import build_sparse_index, write_sparse_index
@@ -524,7 +525,7 @@ class TestCli:
         ("ReRank_MODEL_NAME", "synthetic-reranker-changed"),
     ],
 )
-def test_actual_retrieval_configuration_blocks_resume(tmp_path, setting, value):
+def test_actual_retrieval_configuration_blocks_resume(tmp_path, pg_case, setting, value):
 
     sparse = build_sparse_index({"doc-a": "原创合成资料"}).index
     published = state(fingerprint=sparse.fingerprint)
@@ -555,9 +556,17 @@ def test_actual_retrieval_configuration_blocks_resume(tmp_path, setting, value):
     assert rotated.profile_fingerprint == original.profile_fingerprint
     changed = compose({**env, setting: value})
     assert changed.profile_fingerprint != original.profile_fingerprint
-    store = InvestigationStore(tmp_path / "runs.sqlite3")
-    executor = InvestigationExecutor(store, {"chat": original}, snapshot, _AdmissionGate(1))
-    run_id = executor.create("synthetic-create", "原创配置验证", "chat")
+    store = InvestigationStore(pg_case.database)
+    executor = InvestigationExecutor(
+        store, {TEST_LIBRARY: InvestigationProfile(snapshot, {"chat": original})}, _AdmissionGate(1)
+    )
+    run_id = executor.create(
+        "synthetic-create",
+        "原创配置验证",
+        "chat",
+        created_by=pg_case.user_id,
+        library_id=TEST_LIBRARY,
+    )
     store.command(run_id, "pause-key", "pause", version=store.get(run_id)["version"])
     store.command(run_id, "resume-key", "resume", version=store.get(run_id)["version"])
     assert store.claim(run_id, "replacement", changed.profile_fingerprint, snapshot) is None

@@ -35,6 +35,7 @@ verify = [
 service = [
     "fastapi>=0.141.1",
     "uvicorn>=0.52.4",
+    "psycopg[binary]>=3.2.10,<4",
 ]
 
 [build-system]

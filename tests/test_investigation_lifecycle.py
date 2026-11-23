@@ -7,23 +7,40 @@ import threading
 
 import pytest
 
+from zhrag.identity import IdentityStore
 from zhrag.investigation_executor import BoundaryExecution
-from zhrag.service.investigation_demo import create_demo_app
+from zhrag.service.investigation_demo import (
+    DEMO_LIBRARY,
+    DEMO_PASSWORD,
+    DEMO_USERNAME,
+    create_demo_app,
+)
 from zhrag.service.server import create_server
 
 
 @pytest.mark.parametrize("status", ["paused", "waiting_input"])
-def test_graceful_shutdown_drains_open_sse_and_closes_executor(tmp_path, status):
+def test_graceful_shutdown_drains_open_sse_and_closes_executor(pg_database, status):
     async def scenario():
-        app = create_demo_app(tmp_path / "shutdown.sqlite3", delay=0)
+        app = create_demo_app(pg_database, delay=0)
         executor = app.state.investigations
-        run_id = executor.create("shutdown-create", "原创合成问题", "synthetic-demo")
+        identity = IdentityStore(pg_database)
+        token = identity.sign_in(DEMO_USERNAME, DEMO_PASSWORD, "synthetic-shutdown")
+        actor = identity.authenticate(token)
+        assert actor is not None
+        run_id = executor.create(
+            "shutdown-create",
+            "原创合成问题",
+            "synthetic-demo",
+            created_by=actor.id,
+            library_id=DEMO_LIBRARY,
+        )
         if status == "paused":
             executor.store.command(run_id, "pause-key", "pause", version=1)
         else:
-            agent = executor.models["synthetic-demo"]
+            profile = executor.profiles[DEMO_LIBRARY]
+            agent = profile.models["synthetic-demo"]
             epoch = executor.store.claim(
-                run_id, "setup", agent.profile_fingerprint, executor.snapshot
+                run_id, "setup", agent.profile_fingerprint, profile.snapshot
             )
             BoundaryExecution(
                 executor.store,
@@ -50,7 +67,8 @@ def test_graceful_shutdown_drains_open_sse_and_closes_executor(tmp_path, status)
             reader, writer = await asyncio.open_connection("127.0.0.1", port)
             writer.write(
                 (
-                    f"GET /api/investigations/{run_id}/stream HTTP/1.1\r\nHost: localhost\r\n\r\n"
+                    f"GET /api/investigations/{run_id}/stream HTTP/1.1\r\n"
+                    f"Host: localhost\r\nCookie: zhrag_session={token}\r\n\r\n"
                 ).encode()
             )
             await writer.drain()

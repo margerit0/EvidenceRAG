@@ -44,9 +44,19 @@ import {
 } from './components/ui';
 import { Inspector } from './components/Inspector';
 import { DecisionDetails } from './components/DecisionDetails';
+import { SessionGate, type WorkbenchSession } from './components/SessionGate';
 import { InvestigationControls } from './components/InvestigationControls';
 import { ExecutionGraph } from './components/ExecutionGraph';
-import { ApiError, capabilities, investigate, createRun, listRuns, watchRun } from './lib/api';
+import {
+  accessLost,
+  ApiError,
+  capabilities,
+  investigate,
+  createRun,
+  getCitation,
+  listRuns,
+  watchRun,
+} from './lib/api';
 import { playDemo, scenarios, resumableDemo, advanceDemo, type ScenarioId } from './lib/demo';
 import {
   actionNames,
@@ -107,10 +117,24 @@ function Evidence({ source }: { source: Source }) {
 }
 
 export default function App() {
+  if (document.querySelector('meta[name="zhrag-mode"][content="shared"]')) {
+    return (
+      <SessionGate>
+        {(scope) => (
+          <Workbench key={`${scope.session.user.id}:${scope.libraryId}`} shared={scope} />
+        )}
+      </SessionGate>
+    );
+  }
+  return <Workbench />;
+}
+
+function Workbench({ shared }: { shared?: WorkbenchSession }) {
   const [theme, setTheme] = useState<'light' | 'dark'>(() =>
     document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light',
   );
   const [mode, setMode] = useState(() => {
+    if (shared) return 'live';
     try {
       return localStorage.getItem('zhrag-run-mode') ?? 'demo';
     } catch {
@@ -125,7 +149,7 @@ export default function App() {
     }
   });
   const [scenario, setScenario] = useState<ScenarioId>('answered');
-  const [query, setQuery] = useState<string>(scenarios[0].question);
+  const [query, setQuery] = useState<string>(shared ? '' : scenarios[0].question);
   const [runs, setRuns] = useState<Run[]>([]);
   const [selectedRun, setSelectedRun] = useState<string>();
   const [selectedCall, setSelectedCall] = useState<string>();
@@ -134,6 +158,9 @@ export default function App() {
   const [sourceId, setSourceId] = useState<number>();
   const [evidenceOpen, setEvidenceOpen] = useState(false);
   const evidenceOrigin = useRef<HTMLElement | null>(null);
+  const citationRequest = useRef<AbortController | null>(null);
+  const [verifiedCitation, setVerifiedCitation] = useState<Source>();
+  const libraryId = shared?.libraryId;
   const [caps, setCaps] = useState<Capabilities>();
   const [connection, setConnection] = useState('idle');
   const [connectionAttempt, setConnectionAttempt] = useState(0);
@@ -182,7 +209,7 @@ export default function App() {
   const latestForSelectedNode =
     selected && calls.filter((call) => call.node === selected.node).at(-1);
   const sources = current?.result?.sources ?? [];
-  const evidence = sources.find((s) => s.citation_id === sourceId);
+  const evidence = shared ? verifiedCitation : sources.find((s) => s.citation_id === sourceId);
   const elapsed =
     current?.result?.total_seconds ??
     (current?.demo
@@ -198,25 +225,40 @@ export default function App() {
       /* Theme still works without persistence. */
     }
   }, [theme]);
-  useEffect(() => () => abortRef.current?.abort(), []);
+  useEffect(
+    () => () => {
+      abortRef.current?.abort();
+      citationRequest.current?.abort();
+    },
+    [],
+  );
+  useEffect(() => {
+    citationRequest.current?.abort();
+    setVerifiedCitation(undefined);
+    setEvidenceOpen(false);
+  }, [selectedRun]);
   useEffect(() => {
     if (!current?.demo || !current.durable || current.state !== 'running') return;
     const timer = window.setTimeout(() => acceptPersistent(advanceDemo(current, 'finish')), 6000);
     return () => window.clearTimeout(timer);
   }, [current?.id, current?.state, current?.durable?.version]);
   useEffect(() => {
+    if (libraryId) return;
     try {
       localStorage.setItem('zhrag-run-mode', mode);
     } catch {
       /* optional preference */
     }
-  }, [mode]);
+  }, [mode, libraryId]);
   useEffect(() => {
     if (mode !== 'live' || !caps?.agent_persistence) return;
     const controller = new AbortController();
     listRuns(controller.signal)
-      .then((items) => {
+      .then((listedItems) => {
         if (controller.signal.aborted) return;
+        const items = libraryId
+          ? listedItems.filter((item) => item.library_id === libraryId)
+          : listedItems;
         setRuns((previous) => {
           const known = new Map(previous.map((item) => [item.id, item]));
           const restored: Run[] = items.map(
@@ -243,7 +285,7 @@ export default function App() {
         });
         let preferred: string | null = null;
         try {
-          preferred = localStorage.getItem('zhrag-current-run');
+          if (!libraryId) preferred = localStorage.getItem('zhrag-current-run');
         } catch {
           /* optional preference */
         }
@@ -251,16 +293,18 @@ export default function App() {
           (previous) => previous ?? items.find((item) => item.id === preferred)?.id ?? items[0]?.id,
         );
       })
-      .catch(() => {
-        if (!controller.signal.aborted) setCreateError('无法加载调查列表，请检查服务后重新连接。');
+      .catch((error) => {
+        if (controller.signal.aborted) return;
+        if (shared && accessLost(error)) shared.onAccessLost();
+        else setCreateError('无法加载调查列表，请检查服务后重新连接。');
       });
     return () => controller.abort();
-  }, [mode, caps?.agent_persistence, connectionAttempt]);
+  }, [mode, caps?.agent_persistence, connectionAttempt, libraryId]);
   useEffect(() => {
     if (mode !== 'live' || !selectedRun || !current?.persistent) return;
     const controller = new AbortController();
     try {
-      localStorage.setItem('zhrag-current-run', selectedRun);
+      if (!libraryId) localStorage.setItem('zhrag-current-run', selectedRun);
     } catch {
       /* optional preference */
     }
@@ -273,9 +317,10 @@ export default function App() {
       (reconnecting) => {
         if (!controller.signal.aborted) update(selectedRun, (row) => ({ ...row, reconnecting }));
       },
+      shared?.onAccessLost,
     );
     return () => controller.abort();
-  }, [selectedRun, current?.persistent, mode]);
+  }, [selectedRun, current?.persistent, mode, libraryId]);
   useEffect(() => {
     if (!model) return;
     try {
@@ -356,24 +401,34 @@ export default function App() {
           model: selectedModel?.id,
           id: crypto.randomUUID(),
         };
+      const controller = new AbortController();
+      abortRef.current = controller;
       try {
         const saved = await createRun(
           question,
           selectedModel?.id,
           createRequest.current.id,
-          new AbortController().signal,
+          controller.signal,
+          libraryId,
         );
+        if (controller.signal.aborted) return;
         acceptPersistent(persistentRun(saved));
         setSelectedRun(saved.run_id);
         setSelectedCall(undefined);
         setSourceId(undefined);
         setQuery('');
         createRequest.current = undefined;
-      } catch {
+      } catch (error) {
+        if (controller.signal.aborted) return;
+        if (shared && accessLost(error)) {
+          shared.onAccessLost();
+          return;
+        }
         setCreateError(
           '创建结果未确认。可以重试同一问题，重试会沿用创建编号；也可刷新查看调查列表。',
         );
       } finally {
+        if (abortRef.current === controller) abortRef.current = null;
         starting.current = false;
         setCreating(false);
       }
@@ -409,7 +464,7 @@ export default function App() {
       };
       const result = demo
         ? await playDemo(scenario, id, abort.signal, receive)
-        : await investigate(run.query, streaming, abort.signal, receive, run.model);
+        : await investigate(run.query, streaming, abort.signal, receive, run.model, libraryId);
       if (abort.signal.aborted) return;
       setAnswerEntering(true);
       update(id, (row) => ({
@@ -419,6 +474,10 @@ export default function App() {
         progress: !demo && !streaming ? batchProgress(result, id) : row.progress,
       }));
     } catch (error) {
+      if (shared && accessLost(error)) {
+        shared.onAccessLost();
+        return;
+      }
       const state = abort.signal.aborted
         ? demo
           ? 'cancelled'
@@ -446,12 +505,29 @@ export default function App() {
     setDetailTab('step');
     setInspectorOpen(true);
   }
-  function cite(id: number) {
+  async function cite(id: number, dialog = false) {
+    if (shared && current?.persistent) {
+      citationRequest.current?.abort();
+      const controller = new AbortController();
+      citationRequest.current = controller;
+      try {
+        const source = await getCitation(current.id, id, controller.signal);
+        if (controller.signal.aborted) return;
+        setVerifiedCitation(source);
+      } catch (error) {
+        if (!controller.signal.aborted) {
+          if (accessLost(error)) shared.onAccessLost();
+          else setCreateError('暂时无法读取引用，请重试。');
+        }
+        return;
+      }
+    }
     setSourceId(id);
     setDetailTab('evidence');
     if (
-      window.matchMedia('(max-width: 1180px)').matches &&
-      sources.some((source) => source.citation_id === id)
+      dialog ||
+      (window.matchMedia('(max-width: 1180px)').matches &&
+        sources.some((source) => source.citation_id === id))
     ) {
       openEvidence();
     } else {
@@ -502,9 +578,18 @@ export default function App() {
               </span>
             </div>
             <div className="topbar-actions">
-              <span className="topbar-note">
-                <span className="tiny-dot" /> 本地工作空间
-              </span>
+              {shared ? (
+                <>
+                  <span className="session-user">{shared.session.user.username}</span>
+                  <Button variant="ghost" size="sm" onClick={shared.onSignOut}>
+                    退出登录
+                  </Button>
+                </>
+              ) : (
+                <span className="topbar-note">
+                  <span className="tiny-dot" /> 本地工作空间
+                </span>
+              )}
               <Button variant="outline" aria-label="新调查" disabled={busy} onClick={fresh}>
                 <Plus size={15} /> 新调查
               </Button>
@@ -619,19 +704,31 @@ export default function App() {
                   <p>从一个问题开始，让答案与证据相连。</p>
                 </div>
                 <div className="mode-control">
-                  <Select
-                    label="运行模式"
-                    value={mode}
-                    onChange={(value) => {
-                      setMode(value);
-                      if (value === 'live') setQuery('');
-                    }}
-                    disabled={busy}
-                    options={[
-                      { value: 'demo', label: '模拟演示' },
-                      { value: 'live', label: '连接服务' },
-                    ]}
-                  />
+                  {shared ? (
+                    <Select
+                      label="知识库"
+                      value={shared.libraryId}
+                      onChange={shared.setLibraryId}
+                      options={shared.session.libraries.map((item) => ({
+                        value: item.id,
+                        label: item.name,
+                      }))}
+                    />
+                  ) : (
+                    <Select
+                      label="运行模式"
+                      value={mode}
+                      onChange={(value) => {
+                        setMode(value);
+                        if (value === 'live') setQuery('');
+                      }}
+                      disabled={busy}
+                      options={[
+                        { value: 'demo', label: '模拟演示' },
+                        { value: 'live', label: '连接服务' },
+                      ]}
+                    />
+                  )}
                   <span
                     className={`connection-note ${connection === 'ready' && mode === 'live' ? 'is-ready' : ''}`}
                   >
@@ -720,6 +817,7 @@ export default function App() {
                             run={current}
                             readOnly={!current.demo && mode !== 'live'}
                             onRun={acceptPersistent}
+                            onAccessLost={shared?.onAccessLost}
                             onPending={(pending) =>
                               setPendingControls((count) => count + (pending ? 1 : -1))
                             }
@@ -1312,7 +1410,9 @@ export default function App() {
                                 className="expand-evidence"
                                 variant="ghost"
                                 size="sm"
-                                onClick={openEvidence}
+                                onClick={() =>
+                                  shared ? void cite(evidence.citation_id, true) : openEvidence()
+                                }
                               >
                                 展开阅读 <ExternalLink size={13} />
                               </Button>
@@ -1418,7 +1518,11 @@ export default function App() {
                   <Brand small /> 让答案有依据，让过程可解释。
                 </span>
                 <span>
-                  {mode === 'demo' ? 'DEMO / SYNTHETIC DATA' : 'LOCAL / CONNECTED SERVICE'}
+                  {shared
+                    ? 'SHARED SERVICE'
+                    : mode === 'demo'
+                      ? 'DEMO / SYNTHETIC DATA'
+                      : 'LOCAL / CONNECTED SERVICE'}
                   <span className="footer-divider" />
                   RAG Workbench
                 </span>

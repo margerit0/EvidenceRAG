@@ -12,7 +12,7 @@
 
 ```bash
 uv run --extra service --extra milvus --with milvus-lite==3.2.0 \
-  python scripts/serve.py --enable-generation \
+  python scripts/serve.py --local --enable-generation \
   --generation-reasoning-effort low --generation-max-tokens 4096 \
   --generation-timeout 120
 ```
@@ -35,7 +35,7 @@ uv run --extra service --extra milvus --with milvus-lite==3.2.0 \
 
 ```bash
 uv run --extra service --extra milvus --with milvus-lite==3.2.0 \
-  python scripts/serve.py --enable-generation
+  python scripts/serve.py --local --enable-generation
 ```
 
 不开启此参数时，不读取 LLM 配置。缓存查询模式禁止启用生成，在加载产物/模型之前即拒绝冲突参数。不得把缓存检索 profile 的延迟当成问答延迟。

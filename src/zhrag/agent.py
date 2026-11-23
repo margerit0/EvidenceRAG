@@ -15,6 +15,7 @@ from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from typing import Literal, Protocol
 
+from zhrag.access_control import check_access
 from zhrag.agent_answer_review import REVIEW_CONTRACT, REVIEW_PROMPT, parse_review, review_prompt
 from zhrag.agent_planning import (
     PLAN_PROMPT,
@@ -571,6 +572,7 @@ class DocumentAgent:
                 with generation_control(
                     cancelled, lambda: self.settings.max_seconds - self._elapsed(state)
                 ):
+                    check_access()
                     raw = self.generator.generate(system, prompt)
             except GenerationInterrupted as exc:
                 return self._outcome(state, exc.code)
@@ -681,6 +683,7 @@ class DocumentAgent:
         if state.defer_actions:
             state.action = action
             return None
+        check_access()
         name = action["action"]
         if name == "search_docs":
             self._search(state, str(action["query"]))

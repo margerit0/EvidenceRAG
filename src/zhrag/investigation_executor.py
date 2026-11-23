@@ -11,15 +11,17 @@ import time
 import uuid
 from collections.abc import Callable, Mapping
 from contextlib import suppress
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from typing import Any, Protocol
 from urllib.parse import urlsplit
 
+from zhrag.access_control import access_control, check_access
 from zhrag.agent import AGENT_MESSAGES, AgentOutcome, AgentStatus, DocumentAgent, _Run
 from zhrag.agent_checkpoint import new_checkpoint, pack, unpack
 from zhrag.agent_progress import ProgressRecorder
 from zhrag.answering import GenerationError
 from zhrag.generation_control import GenerationInterrupted, generation_control
+from zhrag.identity import Principal
 from zhrag.investigation_store import InvestigationStore, LeaseLost, RunConflict
 from zhrag.tokens import estimate_tokens
 
@@ -231,6 +233,7 @@ class BoundaryExecution:
                 lambda: self.control() == "cancelling",
                 lambda: agent.settings.max_seconds - agent._elapsed(state),
             ):
+                check_access()
                 raw = agent.generator.generate(system, prompt)
         except (GenerationInterrupted, GenerationError) as exc:
             error = exc.code
@@ -270,6 +273,7 @@ class BoundaryExecution:
         action = self.state.action
         assert action is not None
         if action["action"] != "search_docs":
+            check_access()
             outcome = self.agent._dispatch(self.state, action)
             self.state.action = None
             if outcome is not None:
@@ -294,6 +298,7 @@ class BoundaryExecution:
             return False
         result, error = None, None
         try:
+            check_access()
             result = pack(self.agent.retriever.retrieve(query).passages)
         except (Exception, SystemExit):
             error = "retrieval_failed"
@@ -303,17 +308,22 @@ class BoundaryExecution:
         return True
 
 
+@dataclass(frozen=True, slots=True)
+class InvestigationProfile:
+    snapshot: str
+    models: Mapping[str, DocumentAgent]
+
+
 class InvestigationExecutor:
     """A local dispatcher; subscribers never own or cancel execution threads."""
 
     def __init__(
         self,
         store: InvestigationStore,
-        models: Mapping[str, DocumentAgent],
-        snapshot: str,
+        profiles: Mapping[str, InvestigationProfile],
         admission: Admission,
     ):
-        self.store, self.models, self.snapshot, self.admission = store, models, snapshot, admission
+        self.store, self.profiles, self.admission = store, dict(profiles), admission
         self.owner = uuid.uuid4().hex
         self.stop = threading.Event()
         self.lock = threading.Lock()
@@ -361,18 +371,19 @@ class InvestigationExecutor:
                 continue  # Never keep a dead worker's lease alive.
             with suppress(LeaseLost, RunConflict):
                 self.store.heartbeat(run_id, self.owner, active_epoch)
-        for run_id in self.store.pending():
+        for row in self.store.pending():
             if self.stop.is_set():
                 break
-            row = self.store.get(run_id)
-            if row["status"] not in {"queued", "resuming"}:
+            profile = self.profiles.get(row["library_id"])
+            if profile is None:
                 continue
             if not self.admission.try_acquire():
                 break
-            agent = self.models.get(row["model"])
+            run_id = row["id"]
+            agent = profile.models.get(row["model"])
             try:
                 epoch = self.store.claim(
-                    run_id, self.owner, agent.profile_fingerprint if agent else "", self.snapshot
+                    run_id, self.owner, agent.profile_fingerprint if agent else "", profile.snapshot
                 )
             except BaseException:
                 self.admission.release()
@@ -422,9 +433,10 @@ class InvestigationExecutor:
 
     def _work(self, agent: DocumentAgent, run_id: str, epoch: int) -> None:
         try:
-            BoundaryExecution(
-                self.store, agent, run_id, owner=self.owner, epoch=epoch, shutdown=self.stop
-            ).execute()
+            with access_control(lambda: self.store.check_worker(run_id, self.owner, epoch)):
+                BoundaryExecution(
+                    self.store, agent, run_id, owner=self.owner, epoch=epoch, shutdown=self.stop
+                ).execute()
         except LeaseLost:
             pass
         except (Exception, SystemExit):
@@ -444,8 +456,21 @@ class InvestigationExecutor:
         finally:
             self._release(run_id, epoch)
 
-    def create(self, key: str, query: str, model: str) -> str:
-        agent = self.models.get(model)
+    def create(
+        self,
+        key: str,
+        query: str,
+        model: str,
+        *,
+        library_id: str,
+        created_by: str,
+        actor: Principal | None = None,
+        audit_id: str | None = None,
+    ) -> str:
+        profile = self.profiles.get(library_id)
+        if profile is None:
+            raise RunConflict("investigation_unavailable", 503)
+        agent = profile.models.get(model)
         if agent is None:
             raise RunConflict("invalid_model", 422)
         return self.store.create(
@@ -453,7 +478,11 @@ class InvestigationExecutor:
             query,
             model,
             profile=agent.profile_fingerprint,
-            snapshot=self.snapshot,
+            snapshot=profile.snapshot,
+            library_id=library_id,
+            created_by=created_by,
+            actor=actor,
+            audit_id=audit_id,
             settings=asdict(agent.settings),
             checkpoint=new_checkpoint(query),
         )

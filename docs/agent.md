@@ -13,7 +13,7 @@
 显式启用调查后，每次请求可能产生多轮 chat、embedding 和 rerank 调用。
 
 ```powershell
-uv run --extra service --extra milvus --with milvus-lite==3.2.0 python scripts/serve.py --enable-agent --generation-reasoning-effort low --generation-max-tokens 4096
+uv run --extra service --extra milvus --with milvus-lite==3.2.0 python scripts/serve.py --local --enable-agent --generation-reasoning-effort low --generation-max-tokens 4096
 ```
 
 进入 `http://127.0.0.1:8000`，选择“文档调查”。要同时保留单轮问答入口，增加

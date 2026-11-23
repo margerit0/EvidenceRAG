@@ -1002,7 +1002,7 @@ MRL 保留历史的单尾退化检验及完整六项比较族；R@1 在这组单
 
 ```bash
 uv run --extra service --extra milvus --with milvus-lite==3.2.0 \
-  python scripts/serve.py \
+  python scripts/serve.py --local \
   --no-rerank --query-cache indexes/tidb/eval/query_embeddings_4096.jsonl
 ```
 

@@ -19,10 +19,9 @@
 
 ## 启动与完整演示
 
-已有真实索引和模型配置时，原 `scripts/serve.py --enable-agent` 会启用持久调查，默认数据库为
-`indexes/investigations/runs.sqlite3`，可通过 `--investigation-db` 指定。首次创建后获得稳定 `run_id`。
-构建前端后打开 `/workbench/`，切换“连接服务”。左侧历史入口加载最近一百次调查，选择后恢复
-执行图、时间线、已读证据和答案引用。主题、模型入口及检查器保持原有方式。
+使用实际索引时，按[共享服务部署指南](identity-access-audit-p0.md)配置 PostgreSQL、账号和知识库。
+以 `--enable-agent` 启动后打开服务的 `/workbench/`，登录后选择知识库。创建调查后获得稳定的
+`run_id`。历史会加载该用户当前有权限的调查，选择后可查看执行图、时间线、已读证据和答案引用。
 
 无需语料和密钥的完整演示：
 
@@ -30,10 +29,11 @@
 uv sync --extra dev --extra service --python 3.13
 npm --prefix frontend ci
 npm --prefix frontend run build
+$env:ZHRAG_TEST_DATABASE_URL = 'postgresql://测试用户:密码@127.0.0.1:5432/zhrag_test'
 .venv/Scripts/python.exe scripts/serve_investigation_demo.py
 ```
 
-1. 打开 `http://127.0.0.1:8011/workbench/`，选择“连接服务”。模型显示 `synthetic-demo`。
+1. 打开 `http://127.0.0.1:8011/workbench/`，用 `demo` 和合成密码 `synthetic-demo-password` 登录。模型显示 `synthetic-demo`。
 2. 发起“星桥集群是否可以升级？”。后端读取原创合成证据，再询问当前版本和目标版本。
 3. 刷新页面：应回到同一调查，历史和证据仍在。也可从“运行历史”重新选择。
 4. 在原调查填写“甲版升级到乙版”，点击“提交补充并继续”，随即点击“暂停调查”。
@@ -43,7 +43,7 @@ npm --prefix frontend run build
 7. 点击答案引用，核对“版本准备”和“回退演练”的完整合成原文；展开已提交补充信息核对输入。
 
 演示后端默认每次假模型调用延迟两秒，便于操作；不代表模型速度或质量。`--delay` 可调整，
-但它也进入合成模型配置指纹，恢复时应保持不变。默认数据库为 `indexes/investigations/demo.sqlite3`。
+但它也进入合成模型配置指纹，恢复时应保持不变。默认使用测试数据库中的 `zhrag_demo_recovery` schema。
 原纯前端演示继续可用，新增“暂停与恢复”场景展示原地补充、暂停和继续；该场景只在页面内存，
 不会冒充跨进程持久恢复。模拟模式中显示的真实历史为只读，暂停、恢复、取消与补充入口禁用；
 真实控制命令等待响应期间禁止切换模式。重新切回连接服务会重新订阅，并恢复操作入口。
@@ -77,14 +77,13 @@ stateDiagram-v2
 暂停若与已完成的最终校验竞争，最终结果允许先提交；不会为了显示暂停而丢弃已确认答案。
 取消若先提交，则禁止随后发布答案。
 
-SQLite 使用 `BEGIN IMMEDIATE` 事务串行化状态命令；执行者持有 `owner + epoch + lease_until`。
+PostgreSQL 通过调查行锁串行化状态命令；执行者持有 `owner + epoch + lease_until`。
 默认租约十五秒，调度器每 250 毫秒巡检并为活跃执行更新租约；每个执行边界也检查所有权。
 写入必须匹配 owner/epoch 且租约未到期。接管时 epoch 递增，旧执行者的迟到结果无法写入或继续。
 尚未过期的租约不能被新服务抢走；硬崩溃后需等待租约过期。系统时间应稳定，时钟倒退可能延迟接管。
 
 调度器、旧 API、搜索和问答在同一服务内共用并发 admission；后台任务持有槽位直到阻塞调用返回。
-支持对同一数据库的跨执行器抢占防重，但部署仍为本机单用户、一个服务进程；多进程之间没有全局
-检索并发额度，不把 SQLite 租约描述为分布式工作队列。服务启动只自动推进已排队/已提交恢复的任务；
+同一 PostgreSQL 数据库中的执行器参与租约竞争。服务进程各自管理检索并发额度。服务启动只自动推进已排队/已提交恢复的任务；
 识别出的 `interrupted` 任务等待用户点击继续，避免启动服务便意外产生新模型费用。
 
 工作线程构造或启动失败时，原检查点保留为 `interrupted / worker_start_failed`；释放对应 epoch 的
@@ -100,9 +99,8 @@ admission，取消已先提交时转为 `cancelled`。死线程不再续租，�
 
 ## 数据合同和检查点
 
-数据库 `PRAGMA user_version=1`；任务、检查点、事件和调用尝试均有 `schema_version=1`。
-不支持的数据库版本拒绝打开，不猜测迁移。使用 WAL、FULL 同步及外键级联删除；硬件或文件系统
-违反同步保证、磁盘损坏、直接改库以及网络文件系统不属于已验证范围。
+数据库版本记录在 PostgreSQL 的 `schema_migrations`。任务、检查点、事件和调用尝试含有
+`schema_version=1`，附属记录使用外键级联删除。旧 SQLite 的处理见[切换说明](identity-access-audit-p0.md#从-sqlite-切换)。
 
 | 合同 | 必需内容 |
 | --- | --- |
@@ -164,13 +162,14 @@ admission，取消已先提交时转为 `cancelled`。死线程不再续租，�
 
 | 请求 | 作用 |
 | --- | --- |
-| `POST /api/investigations` | `{request_id, query, model?}`，立即返回稳定 run_id 和状态，不等待调查完成 |
+| `POST /api/investigations` | `{request_id, query, library_id, model?}`，立即返回稳定 run_id 和状态，不等待调查完成 |
 | `GET /api/investigations` | 最近一百条摘要；无证据正文 |
 | `GET /api/investigations/{id}` | 状态、控制 version、当前 wait_id、完整历史、引用、usage、cursor、检查点边界和脱敏尝试元数据 |
 | `POST /api/investigations/{id}/pause` | `{request_id, version}` 合作式暂停 |
 | `POST /api/investigations/{id}/resume` | `{request_id, version}` 从 paused/interrupted 继续 |
 | `POST /api/investigations/{id}/cancel` | `{request_id, version}` 取消；与暂停不同的终态 |
 | `POST /api/investigations/{id}/supplement` | `{request_id, version, wait_id, text}`，只接受当前等待阶段 |
+| `GET /api/investigations/{id}/citations/{citation_id}` | 按当前权限读取一条引用 |
 | `GET /api/investigations/{id}/events?after=N` | 按序补收，单页最多 256 条，返回最后 seq 后继续取下一页 |
 | `GET /api/investigations/{id}/stream?after=N` | SSE 补收并继续实时订阅；也接受 `Last-Event-ID`，存在时优先 |
 | `DELETE /api/investigations/{id}` | 仅删除终态任务及其检查点、事件、调用结果和幂等记录 |
@@ -191,26 +190,16 @@ state、progress、supplement。`progress` 的 invocation_id 在恢复后延续�
 重新获取完整状态。快照的 cursor 与检查点同一读事务；流始终从同一持久日志按游标读取，没有“历史
 补收切换到内存队列”的丢事件窗口。进度展示可以延迟，订阅本身绝不推进、重试或取消模型调用。
 
-能力接口新增 `agent_persistence`；React 优先使用新接口，老服务继续走原请求级接口。
-`/api/investigate`、`/api/investigate/stream` 和旧静态页保持原语义，包括旧流断线请求取消、追问后另建
-请求。这些旧入口不具有持久恢复能力，不能拿旧 run_id 调用新接口。
+能力接口以 `agent_persistence` 宣告持久调查。共享模式的新旧接口均检查用户与知识库权限。
+`/api/investigate` 和 `/api/investigate/stream` 继续处理请求级调查。旧流断线会请求停止，追问另发请求。
 
 ## 本地数据与清理
 
-所有运行数据默认位于 Git 忽略的 `indexes/investigations/`。正文、用户问题、补充和模型动作需要保存，
-但不保存密钥、完整网络响应头、供应商隐藏推理或外部诊断堆栈。浏览器 localStorage 只记主题、模式、
-所选模型与当前 run_id；问答及证据来自本地后端，不放入 localStorage。
+共享模式只把调查运行数据写到 PostgreSQL。问题、补充和证据保存在调查记录，
+审计只保存操作元数据。共享工作台在账号退出时移除已显示的内容并中止请求与订阅。
 
-任务终态后调用 DELETE 清理，例如：
-
-```powershell
-Invoke-RestMethod -Method Delete -Uri "http://127.0.0.1:8011/api/investigations/<run_id>"
-```
-
-活跃任务须先取消并等待终态。删除级联清理数据库记录，启用 secure_delete 并尝试截断 WAL；不保证
-操作系统备份、文件系统快照或硬盘上的安全擦除。要彻底重置本地工作区，先关闭服务，再删除明确选定的
-`runs.sqlite3`（或 `demo.sqlite3`）及对应 `-wal`/`-shm` 文件；不要在服务运行时单独删 WAL。
-没有默认定时保留期；本版由用户显式清理。服务只监听本地回环，不增加账户、多租户和公网访问能力。
+终态调查可通过带有效登录 Cookie 的 `DELETE /api/investigations/{run_id}` 清理。
+请先取消活跃任务并等待进入终态。删除级联清理数据库记录，备份由部署方按自己的保留期管理。
 
 ## 验证命令与限制
 
@@ -229,6 +218,6 @@ npm --prefix frontend run test:persistence
 
 最后一项启动独立本地合成后端，验证创建/恢复/补充后立即暂停、真实刷新/断网、强制停止测试进程、
 用同一数据库重启，再恢复并核对答案和引用。`tests/test_investigation_lifecycle.py` 另以真实 TCP
-保持 paused/waiting_input 的 SSE 客户端打开，请求首次正常关闭并断言流、服务与执行器有界退出。测试数据库、截图和 trace 都在忽略的 `frontend/test-results/`。Python 另覆盖模型
+保持 paused/waiting_input 的 SSE 客户端打开，请求首次正常关闭并断言流、服务与执行器有界退出。测试使用独立 PG schema，截图和 trace 输出到忽略的 `frontend/test-results/`。Python 另覆盖模型
 结果提交前/后崩溃、并发恢复、过期补充、预算、迟到结果、模型/索引不匹配及复核恢复。
 这验证的是工程恢复合同，不是模型质量、吞吐或付费供应商的稳定性；没有重做 v2 审核或使用冻结 test。

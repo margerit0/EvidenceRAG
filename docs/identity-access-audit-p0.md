@@ -1,0 +1,91 @@
+# 身份、权限与审计 P0
+
+共享模式使用 PostgreSQL 保存本地账号、会话、知识库、成员授权、审计和持久调查。管理员通过受保护的 HTTP API 管理授权。普通用户只看自己创建且当前仍可访问的调查。全员库对每个有效登录账号开放，受限库要求显式授权。管理员角色也遵守这两条内容访问规则。
+
+每个知识库配置独立的 Milvus 物理集合和稀疏索引目录。后端校验请求的 `library_id` 后再选择检索器。dense、sparse、段落读取和重排使用该库的检索器，模型只接收该请求按授权取得的证据。旧 `/api/investigate` 和 `/api/investigate/stream` 保留请求级语义，也要求登录和选库。共享模式的根页面打开已构建的工作台。
+
+## 启动共享服务
+
+准备专用 PostgreSQL 数据库、已发布的知识库索引和供应商配置。在仓库根执行：
+
+```powershell
+uv sync --extra service --extra milvus --extra dev --python 3.13
+npm --prefix frontend ci
+npm --prefix frontend run build
+
+$env:ZHRAG_DATABASE_URL = 'postgresql://应用用户:密码@127.0.0.1:5432/zhrag'
+.venv/Scripts/python.exe scripts/manage_identity.py migrate
+.venv/Scripts/python.exe scripts/manage_identity.py user-add admin --admin
+.venv/Scripts/python.exe scripts/manage_identity.py user-add alice
+.venv/Scripts/python.exe scripts/manage_identity.py user-add bob
+.venv/Scripts/python.exe scripts/manage_identity.py library-add all-staff '全员资料库' --all-users
+.venv/Scripts/python.exe scripts/manage_identity.py library-add team-handbook '团队手册库'
+```
+
+账号命令在终端交互读取密码。将以下结构写到本地 `indexes/service-libraries.json`，按实际发布记录修改目录、地址和别名。相对路径以清单所在目录为基准：
+
+```json
+[
+  {
+    "id": "all-staff",
+    "artifacts": "tidb",
+    "uri": "tidb/milvus.db",
+    "alias": "tidb_chunks"
+  },
+  {
+    "id": "team-handbook",
+    "artifacts": "handbook",
+    "uri": "handbook/milvus.db",
+    "alias": "handbook_chunks"
+  }
+]
+```
+
+```powershell
+uv run --extra service --extra milvus --with milvus-lite==3.2.0 python scripts/serve.py --libraries indexes/service-libraries.json --enable-agent --enable-generation
+```
+
+在 `http://127.0.0.1:8000/workbench/` 登录和选择知识库。从不同域名提供共享服务时，使用 TLS 反向代理，配置 `--origin https://实际域名`，让工作台与 API 通过同一来源访问。HTTPS 来源启用 Secure Cookie。PG 配置缺失、迁移失败或知识库登记不匹配时，共享服务拒绝启动。`--local` 在回环上提供原来的匿名、请求级评估服务。纯前端模拟用 `npm --prefix frontend run dev` 启动。
+
+## 管理和审计
+
+通过 `POST /api/session/login` 提交 `{"username":"…","password":"…"}`，客户端保存响应的 HttpOnly 会话 Cookie。工作台代办登录、会话刷新和退出。`POST /api/session/logout` 作废该会话，停用账号作废其所有会话。管理员从 `GET /api/admin/access` 取得用户 ID、知识库 ID 和当前显式成员列表。
+
+| 方法与路径 | 作用 |
+| --- | --- |
+| `PUT /api/admin/libraries/{library_id}/members/{user_id}` | 授予访问 |
+| `DELETE /api/admin/libraries/{library_id}/members/{user_id}` | 撤销显式授权 |
+| `POST /api/admin/users/{user_id}/disable` | 停用账号 |
+| `GET /api/admin/audit?user_id=…` | 查该用户作为操作人或对象的审计 |
+| `GET /api/admin/audit?resource_type=library&resource_id=…` | 按资源查授权记录 |
+| `GET /api/admin/audit?library_id=…` | 查与该库关联的调查和授权操作 |
+
+审计用响应头 `X-Request-ID` 关联请求。返回事件 ID、时间、动作、操作人、对象、资源和结果，可通过 `before` 向前翻页。审计字段排除凭据、问题、正文和模型载荷。授权变更、活动任务的租约废止和相应审计在同一事务内提交。
+
+## 从 SQLite 切换
+
+停止旧服务及执行器并备份原有 SQLite 和关联 WAL 数据。新试点以空 PG 启动，迁移记录在 `schema_migrations`。旧文件保留在原处，共享服务不会打开或同步它们。需要延续历史时，先确认每条记录的用户和知识库映射，保留 run ID、事件顺序和恢复状态，再做单独导入和核验。未映射的调查继续留在归档中。
+
+`runs.created_by` 指向创建人，`runs.owner` 保留执行器租约语义。创建键在用户内唯一。并发写入在 PG 上锁定调查行，服务端时钟用于租约，epoch 拒绝迟到执行器。恢复只继续已保存边界。若调用尝试已登记且结果未知，调查进入 `unrecoverable`，重启不会自动重发。撤权后的 SSE 会关闭，重连、详情、引用和控制操作重新检查当前授权。
+
+## 离线复验
+
+在可丢弃的 PG 上设置测试 DSN。以下命令用独立 schema，合成替身记录检索、重排和模型输入。
+
+```powershell
+$env:ZHRAG_TEST_DATABASE_URL = 'postgresql://测试用户:密码@127.0.0.1:5432/zhrag_test'
+.venv/Scripts/python.exe -m pytest
+.venv/Scripts/python.exe -m ruff check src tests scripts
+.venv/Scripts/python.exe -m ruff format --check src tests scripts
+.venv/Scripts/python.exe -m mypy
+npm --prefix frontend test
+npm --prefix frontend run build
+npm --prefix frontend run format:check
+npm --prefix frontend exec playwright install chromium
+npm --prefix frontend run test:e2e
+npm --prefix frontend run test:persistence
+```
+
+交互式试点可运行 `.venv/Scripts/python.exe scripts/serve_identity_demo.py --schema zhrag_demo_identity`，打开 `http://127.0.0.1:8015/workbench/`。合成账号为 `pilot-a`、`pilot-b` 和 `pilot-admin`，一次性测试密码为 `synthetic-pilot-password`。两位用户询问“星桥的备份制度是什么？”，B 选择团队手册库后可以查看独有条款和引用。A 只看得到全员库。管理员撤销 B 的手册访问后，用相同 schema 重启复查。初始授权只在新 schema 创建时写入。
+
+自动化验收见 `tests/test_identity_p0.py` 和 `frontend/integration/identity.spec.ts`。已有恢复用例在 PostgreSQL 上验证并发抢占、控制命令幂等、流游标、子进程硬退出及结果未知时停止恢复。验收使用原创合成材料和离线模型替身。

@@ -628,3 +628,55 @@ main {
     --glass-popup: #233b50;
   }
 }
+
+.session-shell {
+  min-height: 100dvh;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+}
+.session-panel {
+  width: min(100%, 440px);
+  display: grid;
+  gap: 18px;
+  padding: clamp(24px, 6vw, 40px);
+  border: 1px solid var(--glass-rim);
+  border-radius: 20px;
+  background: var(--glass-conversation);
+  box-shadow: var(--shadow);
+}
+.session-panel h1 {
+  font-size: 22px;
+  font-weight: 650;
+  line-height: 1.3;
+}
+.session-panel form {
+  display: grid;
+  gap: 10px;
+}
+.session-panel label,
+.session-user {
+  color: var(--secondary);
+  font-size: 13px;
+}
+.session-user {
+  overflow: hidden;
+  max-width: 12ch;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.session-panel input {
+  width: 100%;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  background: var(--surface-raised);
+  padding: 10px 12px;
+  margin-bottom: 4px;
+}
+.session-panel input:focus-visible {
+  outline: 2px solid var(--brand);
+  outline-offset: 2px;
+}
+.session-panel [role='alert'] {
+  color: var(--danger);
+}

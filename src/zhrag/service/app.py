@@ -13,6 +13,7 @@ import inspect
 import math
 import threading
 import time
+import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import asdict, dataclass, field
@@ -22,17 +23,34 @@ from urllib.parse import urlsplit
 
 from fastapi import FastAPI, Request, Response
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.responses import (
+    FileResponse,
+    HTMLResponse,
+    JSONResponse,
+    RedirectResponse,
+    StreamingResponse,
+)
+from psycopg import Error as DatabaseError
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.concurrency import run_in_threadpool
 from starlette.staticfiles import StaticFiles
 
+from zhrag.access_control import access_control
 from zhrag.agent import AGENT_MESSAGES, DocumentAgent
 from zhrag.agent_progress import AgentProgress
 from zhrag.answering import PUBLIC_MESSAGES, Answerer, AnswerOutcome, AnswerStatus
-from zhrag.investigation_executor import InvestigationExecutor
+from zhrag.identity import AccessDenied, AuditEvent
+from zhrag.investigation_executor import InvestigationExecutor, InvestigationProfile
 from zhrag.investigation_store import InvestigationStore
+from zhrag.io_utils import read_text
 from zhrag.retrieval.online import OnlineRetrievalResult, OnlineRetriever, StageTimings
+from zhrag.service.access import (
+    LibraryRuntime,
+    SharedService,
+    correlation,
+    install_access,
+    principal,
+)
 from zhrag.service.agent_stream import ProgressFeed
 from zhrag.service.investigations import install_investigations
 from zhrag.service.observability import TraceRecorder, TraceSink, profile_fingerprint
@@ -76,6 +94,7 @@ class SearchRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
     query: Annotated[str, Field(min_length=1, max_length=QUERY_MAX_LENGTH)]
+    library_id: Annotated[str, Field(min_length=1, max_length=64)] | None = None
     top_k: Annotated[int, Field(strict=True, ge=1)] | None = None
 
 
@@ -150,6 +169,7 @@ class CapabilitiesResponse(BaseModel):
     agent_profile: str | None = None
     agent_streaming: bool = False
     agent_persistence: bool = False
+    identity_required: bool = Field(default=False, exclude_if=lambda value: not value)
     agent_models: list[AgentModelResponse] = Field(default_factory=list)
     default_agent_model: str | None = None
 
@@ -158,6 +178,7 @@ class InvestigateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
     query: Annotated[str, Field(min_length=1, max_length=QUERY_MAX_LENGTH)]
+    library_id: Annotated[str, Field(min_length=1, max_length=64)] | None = None
     model: Annotated[str, Field(min_length=1, max_length=120)] | None = None
 
 
@@ -389,7 +410,7 @@ def create_app(  # noqa: PLR0915
     agent_models: Mapping[str, DocumentAgent] | None = None,
     trace_sink: TraceSink | None = None,
     published_index_identity: str | None = None,
-    investigation_db: Path | None = None,
+    shared: SharedService | None = None,
 ) -> FastAPI:
     """Create an app around an already-composed retriever.
 
@@ -423,6 +444,12 @@ def create_app(  # noqa: PLR0915
         for name, value in models.items()
     ):
         raise ValueError("model choices must have valid IDs and share the service retriever")
+    if shared is not None:
+        if search_runner is not None or agent is not None or models:
+            raise ValueError("shared service models and retrieval must come from library runtimes")
+        primary = next(iter(shared.libraries.values()))
+        models = dict(primary.models)
+        agent = next(iter(models.values()), None)
     default_model = next((name for name, value in models.items() if value is agent), None)
     if models and (agent is None or default_model is None):
         raise ValueError("the default agent must belong to the model choices")
@@ -472,18 +499,44 @@ def create_app(  # noqa: PLR0915
     app.state.service_info = service_info
     app.state.max_concurrency = max_concurrency
     app.state.admission = _AdmissionGate(max_concurrency)
-    if investigation_db is not None and agent is not None:
-        if not published_index_identity:
-            raise ValueError("persistent investigations require an immutable index identity")
-        durable_models = models or {"default": agent}
-        executor = InvestigationExecutor(
-            InvestigationStore(investigation_db),
-            durable_models,
-            published_index_identity,
-            app.state.admission,
-        )
-        app.state.investigations = executor
-        install_investigations(app, executor, default_model or "default")
+    if shared is not None:
+        shared.identity.database.migrate()
+        store = InvestigationStore(shared.identity.database)
+        install_access(app, shared, store)
+        profiles = {
+            library_id: InvestigationProfile(library.snapshot, library.models)
+            for library_id, library in shared.libraries.items()
+            if library.models
+        }
+        if profiles:
+            executor = InvestigationExecutor(store, profiles, app.state.admission)
+            app.state.investigations = executor
+            install_investigations(app, executor, shared)
+
+    async def scope(
+        request: Request,
+        library_id: str | None,
+    ) -> tuple[LibraryRuntime | None, Callable[[], None] | None]:
+        if shared is None:
+            return None, None
+        actor = principal(request)
+        library = await run_in_threadpool(shared.select, actor, library_id)
+        assert library_id is not None
+        identity = shared.identity
+        return library, lambda: identity.authorize(actor, library_id)
+
+    async def retrieve(
+        query: str,
+        library: LibraryRuntime | None,
+        guard: Callable[[], None] | None,
+    ) -> OnlineRetrievalResult:
+        with access_control(guard):
+            if runner is None:
+                target = library.retriever if library else retriever
+                return await run_in_threadpool(target.retrieve, query)
+            value = runner(query)
+            return await value if inspect.isawaitable(value) else value
+
     # Keep shielded work alive when its HTTP caller disconnects.
     pending_asks: set[asyncio.Task[AskResponse | JSONResponse]] = set()
     pending_investigations: set[asyncio.Task[JSONResponse]] = set()
@@ -499,6 +552,7 @@ def create_app(  # noqa: PLR0915
             agent_profile=agent.profile_fingerprint if agent else None,
             agent_streaming=agent is not None,
             agent_persistence=executor is not None,
+            identity_required=shared is not None,
             agent_models=[
                 AgentModelResponse(id=name, name=model_labels.get(name.lower(), name))
                 for name in models
@@ -516,7 +570,9 @@ def create_app(  # noqa: PLR0915
         return _error(422, "invalid_request", "The request body is invalid.")
 
     @app.get("/", include_in_schema=False, response_model=None)
-    async def index() -> FileResponse | JSONResponse:
+    async def index() -> FileResponse | JSONResponse | RedirectResponse:
+        if shared is not None:
+            return RedirectResponse("/workbench/", headers=_no_store_headers())
         if not index_path.is_file():
             return _error(404, "static_unavailable", "The web interface is unavailable.")
         return FileResponse(index_path, headers=_no_store_headers())
@@ -524,6 +580,8 @@ def create_app(  # noqa: PLR0915
     @app.get("/healthz", response_model=HealthResponse)
     async def health(response: Response) -> HealthResponse:
         response.headers.update(_no_store_headers())
+        if shared is not None:
+            await run_in_threadpool(shared.identity.database.ping)
         return HealthResponse(
             status="ok",
             profile_name=service_info.profile_name,
@@ -545,16 +603,19 @@ def create_app(  # noqa: PLR0915
     async def search(
         payload: SearchRequest,
         response: Response,
+        request: Request,
     ) -> SearchResponse | JSONResponse:
         response.headers.update(_no_store_headers())
-        top_k = payload.top_k or output_limit
-        if top_k > output_limit:
+        library, guard = await scope(request, payload.library_id)
+        limit = library.retriever.settings.output_limit if library else output_limit
+        top_k = payload.top_k or limit
+        if top_k > limit:
             span = recorder.start_span()
             span.end(status_code=422, outcome="invalid_top_k")
             return _error(
                 422,
                 "invalid_top_k",
-                f"top_k must be between 1 and {output_limit}.",
+                f"top_k must be between 1 and {limit}.",
             )
         admission = app.state.admission
         if not admission.try_acquire():
@@ -564,12 +625,11 @@ def create_app(  # noqa: PLR0915
         span = recorder.start_span()
         try:
             try:
-                if runner is None:
-                    result = await run_in_threadpool(retriever.retrieve, payload.query)
-                else:
-                    value = runner(payload.query)
-                    result = await value if inspect.isawaitable(value) else value
-                output = _search_response(result, info=service_info, top_k=top_k)
+                result = await retrieve(payload.query, library, guard)
+                selected_info = _default_info(library.retriever) if library else service_info
+                output = _search_response(result, info=selected_info, top_k=top_k)
+                if guard is not None:
+                    await run_in_threadpool(guard)
                 span.end(
                     status_code=200,
                     outcome="success",
@@ -578,6 +638,8 @@ def create_app(  # noqa: PLR0915
                     stage_timings=_timing_values(result.timings),
                 )
                 return output
+            except (AccessDenied, DatabaseError):
+                raise
             except Exception:
                 span.end(status_code=503, outcome="retrieval_failed")
                 return _error(
@@ -592,17 +654,18 @@ def create_app(  # noqa: PLR0915
         payload: SearchRequest,
         top_k: int,
         active_answerer: Answerer,
+        library: LibraryRuntime | None,
+        guard: Callable[[], None] | None,
     ) -> AskResponse | JSONResponse:
         started = time.perf_counter()
         span = recorder.start_span()
         try:
             try:
-                if runner is None:
-                    result = await run_in_threadpool(retriever.retrieve, payload.query)
-                else:
-                    value = runner(payload.query)
-                    result = await value if inspect.isawaitable(value) else value
-                retrieval = _search_response(result, info=service_info, top_k=top_k)
+                result = await retrieve(payload.query, library, guard)
+                selected_info = _default_info(library.retriever) if library else service_info
+                retrieval = _search_response(result, info=selected_info, top_k=top_k)
+            except (AccessDenied, DatabaseError):
+                raise
             except (Exception, SystemExit):
                 span.end(status_code=503, outcome="retrieval_failed")
                 return _error(503, "retrieval_failed", "Retrieval failed; try again later.")
@@ -615,17 +678,24 @@ def create_app(  # noqa: PLR0915
                 stage_timings=_timing_values(result.timings),
             )
             try:
-                outcome = await run_in_threadpool(
-                    active_answerer.answer,
-                    payload.query,
-                    result.passages[:top_k],
-                )
+                with access_control(guard):
+                    outcome = await run_in_threadpool(
+                        active_answerer.answer,
+                        payload.query,
+                        result.passages[:top_k],
+                    )
+                if guard is not None:
+                    await run_in_threadpool(guard)
                 output = _ask_response(
                     outcome,
                     retrieval,
                     total_seconds=time.perf_counter() - started,
                 )
+            except (AccessDenied, DatabaseError):
+                raise
             except (Exception, SystemExit):
+                if guard is not None:
+                    await run_in_threadpool(guard)
                 return JSONResponse(
                     status_code=503,
                     content={
@@ -646,16 +716,20 @@ def create_app(  # noqa: PLR0915
             app.state.admission.release()
 
     @app.post("/api/ask", response_model=AskResponse)
-    async def ask(payload: SearchRequest, response: Response) -> AskResponse | JSONResponse:
+    async def ask(
+        payload: SearchRequest, response: Response, request: Request
+    ) -> AskResponse | JSONResponse:
         response.headers.update(_no_store_headers())
+        library, guard = await scope(request, payload.library_id)
         if answerer is None:
             return _error(503, "generation_unavailable", "Answer generation is not enabled.")
-        top_k = payload.top_k or output_limit
-        if top_k > output_limit:
-            return _error(422, "invalid_top_k", f"top_k must be between 1 and {output_limit}.")
+        limit = library.retriever.settings.output_limit if library else output_limit
+        top_k = payload.top_k or limit
+        if top_k > limit:
+            return _error(422, "invalid_top_k", f"top_k must be between 1 and {limit}.")
         if not app.state.admission.try_acquire():
             return _error(429, "service_busy", "The service is at its concurrency limit.")
-        work = asyncio.create_task(run_ask(payload, top_k, answerer))
+        work = asyncio.create_task(run_ask(payload, top_k, answerer, library, guard))
         pending_asks.add(work)
         work.add_done_callback(pending_asks.discard)
         return await asyncio.shield(work)
@@ -664,8 +738,10 @@ def create_app(  # noqa: PLR0915
         payload: InvestigateRequest,
         active_agent: DocumentAgent,
         stop: threading.Event,
+        *,
         observe: Callable[[AgentProgress], None] | None = None,
         model: str | None = None,
+        guard: Callable[[], None] | None = None,
     ) -> JSONResponse:
         decisions: dict[int, AgentProgress] = {}
 
@@ -676,9 +752,10 @@ def create_app(  # noqa: PLR0915
                 observe(event)
 
         try:
-            outcome = await run_in_threadpool(
-                active_agent.run, payload.query, cancelled=stop.is_set, observe=record_progress
-            )
+            with access_control(guard):
+                outcome = await run_in_threadpool(
+                    active_agent.run, payload.query, cancelled=stop.is_set, observe=record_progress
+                )
             events = []
             for event in outcome.events:
                 row = asdict(event)
@@ -731,19 +808,67 @@ def create_app(  # noqa: PLR0915
         finally:
             app.state.admission.release()
 
+    async def legacy_setup(
+        payload: InvestigateRequest,
+        request: Request,
+    ) -> tuple[DocumentAgent | None, str | None, Callable[[], None] | None, JSONResponse | None]:
+        library, guard = await scope(request, payload.library_id)
+        choices = library.models if library else models
+        default = library.default_model if library else default_model
+        model = payload.model or default
+        default_agent = agent if library is None else choices.get(default or "")
+        if default_agent is None:
+            return (
+                None,
+                None,
+                None,
+                _error(503, "agent_unavailable", "Document investigation is not enabled."),
+            )
+        active = choices.get(payload.model) if payload.model is not None else default_agent
+        if active is None:
+            return (
+                None,
+                None,
+                None,
+                _error(422, "invalid_model", "The selected model is not available."),
+            )
+        if not app.state.admission.try_acquire():
+            return (
+                None,
+                None,
+                None,
+                _error(429, "service_busy", "The service is at its concurrency limit."),
+            )
+        return active, model, guard, None
+
+    async def audit_legacy(
+        request: Request,
+        library_id: str | None,
+        response: JSONResponse,
+        run_id: str,
+    ) -> None:
+        if shared is not None:
+            actor = principal(request)
+            event = AuditEvent(
+                "investigation.legacy",
+                "investigation",
+                correlation(request),
+                run_id,
+                actor.id,
+                result="success" if response.status_code < 400 else "failed",
+                library_id=library_id,
+            )
+            await run_in_threadpool(shared.identity.record, event)
+
     @app.post("/api/investigate", response_model=None)
     async def investigate(payload: InvestigateRequest, request: Request) -> JSONResponse:
-        if agent is None:
-            return _error(503, "agent_unavailable", "Document investigation is not enabled.")
-        active_model = payload.model or default_model
-        active_agent = agent if payload.model is None else models.get(payload.model)
-        if active_agent is None:
-            return _error(422, "invalid_model", "The selected model is not available.")
-        if not app.state.admission.try_acquire():
-            return _error(429, "service_busy", "The service is at its concurrency limit.")
+        active, model, guard, error = await legacy_setup(payload, request)
+        if error is not None:
+            return error
+        assert active is not None
         stop = threading.Event()
         work = asyncio.create_task(
-            run_investigation(payload, active_agent, stop, model=active_model)
+            run_investigation(payload, active, stop, model=model, guard=guard)
         )
         pending_investigations.add(work)
         work.add_done_callback(pending_investigations.discard)
@@ -752,32 +877,57 @@ def create_app(  # noqa: PLR0915
                 await asyncio.wait({work}, timeout=0.1)
                 if await request.is_disconnected():
                     stop.set()
-            return await asyncio.shield(work)
+            response = await asyncio.shield(work)
+            if guard is not None:
+                await run_in_threadpool(guard)
+            await audit_legacy(request, payload.library_id, response, uuid.uuid4().hex)
+            return response
         except asyncio.CancelledError:
             stop.set()
             raise
 
     @app.post("/api/investigate/stream", response_model=None)
-    async def investigate_stream(payload: InvestigateRequest) -> StreamingResponse | JSONResponse:
-        if agent is None:
-            return _error(503, "agent_unavailable", "Document investigation is not enabled.")
-        active_model = payload.model or default_model
-        active_agent = agent if payload.model is None else models.get(payload.model)
-        if active_agent is None:
-            return _error(422, "invalid_model", "The selected model is not available.")
-        if not app.state.admission.try_acquire():
-            return _error(429, "service_busy", "The service is at its concurrency limit.")
+    async def investigate_stream(
+        payload: InvestigateRequest,
+        request: Request,
+    ) -> StreamingResponse | JSONResponse:
+        active, model, guard, error = await legacy_setup(payload, request)
+        if error is not None:
+            return error
+        assert active is not None
         feed = ProgressFeed()
         work = asyncio.create_task(
-            run_investigation(payload, active_agent, feed.stop, feed.observe, model=active_model)
+            run_investigation(
+                payload, active, feed.stop, observe=feed.observe, model=model, guard=guard
+            )
         )
         pending_investigations.add(work)
         work.add_done_callback(pending_investigations.discard)
-        return feed.response(work)
+
+        async def complete(response: JSONResponse) -> None:
+            await audit_legacy(request, payload.library_id, response, feed.run_id)
+
+        return feed.response(
+            work,
+            guard=guard,
+            complete=complete,
+            denied=lambda exc: app.state.log_denial(request, exc),
+        )
 
     # Optional compiled React client. The original root page and API contracts stay available.
     workbench_dir = frontend_dir or Path(__file__).resolve().parents[3] / "frontend" / "dist"
-    if (workbench_dir / "index.html").is_file():
+    workbench_index = workbench_dir / "index.html"
+    if workbench_index.is_file():
+        if shared is not None:
+            markup = read_text(workbench_index).replace(
+                "</head>", '<meta name="zhrag-mode" content="shared"></head>', 1
+            )
+
+            @app.get("/workbench/", include_in_schema=False)
+            @app.get("/workbench/index.html", include_in_schema=False)
+            async def shared_workbench() -> HTMLResponse:
+                return HTMLResponse(markup, headers=_no_store_headers())
+
         app.mount("/workbench", StaticFiles(directory=workbench_dir, html=True), name="workbench")
 
     return app

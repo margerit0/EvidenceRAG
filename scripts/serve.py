@@ -1,8 +1,8 @@
 """Serve the published TiDB index through the optional FastAPI layer.
 
-    uv run --extra service --extra milvus python scripts/serve.py
-    uv run --extra service --extra milvus python scripts/serve.py --no-rerank
-    uv run --extra service --extra milvus python scripts/serve.py \
+    uv run --extra service --extra milvus python scripts/serve.py --local
+    uv run --extra service --extra milvus python scripts/serve.py --local --no-rerank
+    uv run --extra service --extra milvus python scripts/serve.py --local \
         --no-rerank --query-cache indexes/tidb/eval/query_embeddings_4096.jsonl
 
 This is the composition root. Importing it does not read ``.env``, open Milvus,
@@ -17,18 +17,24 @@ import math
 import os
 import sys
 from collections.abc import Mapping, Sequence
+from contextlib import ExitStack
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Protocol
 
+from psycopg import Error as DatabaseError
+
 from zhrag.agent import AgentSettings, DocumentAgent
 from zhrag.answering import Answerer, AnswerSettings
 from zhrag.embedding_contract import validate_embedding_cache
+from zhrag.identity import IdentityStore
 from zhrag.ingest import IngestState, read_state
 from zhrag.investigation_store import fingerprint
-from zhrag.io_utils import read_jsonl
+from zhrag.io_utils import read_json, read_jsonl
 from zhrag.lexical import SparseIndex, read_sparse_index
+from zhrag.postgres import Postgres
 from zhrag.retrieval.online import OnlineRetriever, OnlineSettings, PassageReranker
+from zhrag.service.access import LibraryRuntime, SharedService
 from zhrag.service.app import ServiceInfo, create_app
 from zhrag.service.observability import profile_fingerprint
 from zhrag.store import MilvusConfig, MilvusStore
@@ -144,11 +150,12 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument("--agent-max-steps", type=int, default=10)
     parser.add_argument(
-        "--investigation-db",
-        type=Path,
-        default=Path("indexes/investigations/runs.sqlite3"),
-        help="local durable investigation database (contains user data and evidence)",
+        "--local", action="store_true", help="run the anonymous loopback-only evaluation API"
     )
+    parser.add_argument(
+        "--libraries", type=Path, help="JSON manifest of published knowledge library indexes"
+    )
+    parser.add_argument("--origin", help="external origin, e.g. https://rag.example.com")
     parser.add_argument(
         "--agent-model",
         dest="agent_models",
@@ -590,6 +597,121 @@ def _direct_loopback() -> None:
         os.environ[name] = ",".join(dict.fromkeys([*values, "127.0.0.1", "localhost", "::1"]))
 
 
+@dataclass(frozen=True, slots=True)
+class _LibraryIndex:
+    id: str
+    artifacts: Path
+    uri: str
+    alias: str
+
+
+def _library_indexes(path: Path) -> list[_LibraryIndex]:
+    rows = read_json(path)
+    if not isinstance(rows, list) or not rows:
+        raise ValueError("libraries must be a non-empty JSON array")
+    indexes: list[_LibraryIndex] = []
+    ids: set[str] = set()
+    directories: set[Path] = set()
+    for row in rows:
+        if (
+            not isinstance(row, dict)
+            or set(row) != {"id", "artifacts", "uri", "alias"}
+            or any(not isinstance(value, str) or not value.strip() for value in row.values())
+        ):
+            raise ValueError("each library requires id, artifacts, uri and alias")
+        directory = (path.parent / row["artifacts"]).resolve()
+        uri = (
+            row["uri"].rstrip("/")
+            if "://" in row["uri"]
+            else str((path.parent / row["uri"]).resolve())
+        )
+        if directory in directories or row["id"] in ids:
+            raise ValueError("library IDs and sparse artifact directories must be unique")
+        ids.add(row["id"])
+        directories.add(directory)
+        indexes.append(_LibraryIndex(row["id"], directory, uri, row["alias"]))
+    return indexes
+
+
+def _assemble_libraries(
+    args: argparse.Namespace,
+    stack: ExitStack,
+    indexes: list[_LibraryIndex],
+) -> dict[str, LibraryRuntime]:
+    runtimes = {}
+    collections: set[tuple[str, str]] = set()
+    for entry in indexes:
+        state, sparse = _load_published_artifacts(entry.artifacts)
+        physical = (entry.uri, state.collection_name)
+        if physical in collections:
+            raise ValueError("knowledge libraries must have separate Milvus collections")
+        collections.add(physical)
+        store = MilvusStore(MilvusConfig(entry.uri, state.collection_name, DENSE_WIDTH))
+        stack.callback(store.close)
+        library_args = argparse.Namespace(**vars(args))
+        library_args.alias = entry.alias
+        retriever, _ = _build_retriever(library_args, state=state, index=sparse, store=store)
+        snapshot = _investigation_snapshot(state)
+        runtimes[entry.id] = LibraryRuntime(
+            retriever,
+            snapshot,
+            _build_agent_models(args, retriever, index_identity=snapshot),
+        )
+    return runtimes
+
+
+def _configure_app(args: argparse.Namespace, stack: ExitStack) -> tuple[ServiceInfo, Any]:
+    loopback = args.host in {"127.0.0.1", "::1", "localhost"}
+    if args.local:
+        if not loopback or args.libraries or args.origin:
+            raise ValueError("anonymous local mode requires a loopback bind")
+        state, index = _load_published_artifacts(args.artifacts)
+        store = MilvusStore(MilvusConfig(args.uri, state.collection_name, DENSE_WIDTH))
+        stack.callback(store.close)
+        retriever, info = _build_retriever(args, state=state, index=index, store=store)
+        snapshot = _investigation_snapshot(state)
+        models = _build_agent_models(args, retriever, index_identity=snapshot)
+        return info, create_app(
+            retriever,
+            info=info,
+            max_concurrency=args.max_concurrency,
+            answerer=_build_answerer(args),
+            agent=next(iter(models.values()), None),
+            agent_models=models,
+            published_index_identity=snapshot,
+        )
+
+    dsn = os.environ.get("ZHRAG_DATABASE_URL")
+    if not dsn or not args.libraries:
+        raise ValueError("ZHRAG_DATABASE_URL and --libraries are required for shared service")
+    if not loopback and not (args.origin or "").startswith("https://"):
+        raise ValueError("a non-loopback shared service requires an HTTPS origin")
+    listen_host = "[::1]" if args.host == "::1" else args.host
+    origin = args.origin or f"http://{listen_host}:{args.port}"
+    identity = IdentityStore(Postgres(dsn))
+    identity.database.migrate()
+    library_indexes = _library_indexes(args.libraries)
+    identity.require_registered_libraries({entry.id for entry in library_indexes})
+    libraries = _assemble_libraries(args, stack, library_indexes)
+    shared = SharedService(identity, libraries, origin)
+    primary = next(iter(libraries.values()))
+    settings = primary.retriever.settings
+    info = ServiceInfo(
+        settings.profile_name,
+        settings.embedding_profile,
+        settings.rerank_profile,
+        settings.rerank_enabled,
+    )
+    return info, create_app(
+        primary.retriever,
+        info=info,
+        max_concurrency=args.max_concurrency,
+        answerer=_build_answerer(args),
+        published_index_identity=primary.snapshot,
+        shared=shared,
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     _reconfigure_streams()
     args = _parse_args(argv)
@@ -616,37 +738,9 @@ def main(argv: list[str] | None = None) -> int:
         if args.generation_max_tokens is not None and not 1 <= args.generation_max_tokens <= 8_192:
             raise ValueError("generation-max-tokens must be in [1, 8192]")
         AnswerSettings(max_passages=args.context_passages, max_prompt_tokens=args.context_tokens)
-        state, index = _load_published_artifacts(args.artifacts)
         _direct_loopback()
-        store = MilvusStore(
-            MilvusConfig(
-                uri=args.uri,
-                collection_name=state.collection_name,
-                dense_dimensions=DENSE_WIDTH,
-            )
-        )
-        try:
-            retriever, info = _build_retriever(
-                args,
-                state=state,
-                index=index,
-                store=store,
-            )
-            models = _build_agent_models(
-                args,
-                retriever,
-                index_identity=_investigation_snapshot(state),
-            )
-            app = create_app(
-                retriever,
-                info=info,
-                max_concurrency=args.max_concurrency,
-                answerer=_build_answerer(args),
-                agent=next(iter(models.values()), None),
-                agent_models=models,
-                investigation_db=args.investigation_db,
-                published_index_identity=_investigation_snapshot(state),
-            )
+        with ExitStack() as stack:
+            info, app = _configure_app(args, stack)
             from zhrag.service.server import create_server  # noqa: PLC0415
 
             mode = (
@@ -668,9 +762,7 @@ def main(argv: list[str] | None = None) -> int:
                 log_config=None,
                 access_log=False,
             ).run()
-        finally:
-            store.close()
-    except (OSError, RuntimeError, ValueError) as exc:
+    except (OSError, RuntimeError, ValueError, DatabaseError) as exc:
         # Composition errors may contain local paths or vendor payload fragments.
         # The console receives only the exception class and a curated public hint;
         # request handlers use their own fixed machine-readable errors.

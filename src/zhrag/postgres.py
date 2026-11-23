@@ -1,0 +1,52 @@
+"""Connections and transactional schema upgrades for shared service data."""
+
+from collections.abc import Iterator
+from contextlib import contextmanager
+from pathlib import Path
+
+from psycopg import Connection, connect, sql
+from psycopg.rows import DictRow, dict_row
+
+from zhrag.io_utils import read_text
+
+type DatabaseSession = Connection[DictRow]
+_MIGRATIONS = ("001_identity_and_investigations.sql",)
+
+
+class Postgres:
+    def __init__(self, dsn: str, *, schema: str = "public"):
+        if not dsn or not schema:
+            raise ValueError("PostgreSQL DSN and schema are required")
+        self._dsn = dsn
+        self.schema = schema
+
+    @contextmanager
+    def transaction(self) -> Iterator[DatabaseSession]:
+        with connect(self._dsn, row_factory=dict_row, connect_timeout=3) as db:
+            db.execute(sql.SQL("SET LOCAL search_path TO {}").format(sql.Identifier(self.schema)))
+            db.execute("SET LOCAL statement_timeout TO '5s'")
+            yield db
+
+    def ping(self) -> None:
+        with self.transaction() as db:
+            db.execute("SELECT version FROM schema_migrations LIMIT 1")
+
+    def migrate(self) -> None:
+        with self.transaction() as db:
+            db.execute(
+                "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
+                (f"zhrag schema migration: {self.schema}",),
+            )
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS schema_migrations ("
+                "version integer PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())"
+            )
+            applied = [
+                row["version"]
+                for row in db.execute("SELECT version FROM schema_migrations ORDER BY version")
+            ]
+            if applied != list(range(1, len(applied) + 1)) or len(applied) > len(_MIGRATIONS):
+                raise ValueError("unsupported PostgreSQL schema version")
+            for version, filename in enumerate(_MIGRATIONS[len(applied) :], len(applied) + 1):
+                db.execute(read_text(Path(__file__).with_name("migrations") / filename))
+                db.execute("INSERT INTO schema_migrations (version) VALUES (%s)", (version,))

@@ -13,13 +13,16 @@ import queue
 import threading
 import time
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import suppress
 from dataclasses import asdict
 
 from fastapi.responses import JSONResponse, StreamingResponse
+from psycopg import Error as DatabaseError
 from starlette.types import Receive, Scope, Send
 
 from zhrag.agent_progress import AgentProgress
+from zhrag.identity import AccessDenied
 
 QUEUE_LIMIT = 256
 
@@ -56,22 +59,43 @@ class ProgressFeed:
             self.overflow.set()
             self.stop.set()
 
-    def response(self, work: asyncio.Task[JSONResponse]) -> StreamingResponse:
-        async def frames() -> AsyncIterator[str]:
+    def response(
+        self,
+        work: asyncio.Task[JSONResponse],
+        *,
+        guard: Callable[[], None] | None = None,
+        complete: Callable[[JSONResponse], Awaitable[None]] | None = None,
+        denied: Callable[[AccessDenied], None] | None = None,
+    ) -> StreamingResponse:
+        async def authorize() -> None:
+            if guard is not None:
+                await asyncio.to_thread(guard)
+
+        async def frames() -> AsyncIterator[str]:  # noqa: PLR0912 - stream transitions
             try:
+                await authorize()
                 yield _frame("run_started", {"run_id": self.run_id})
                 heartbeat = time.monotonic()
+                last_check = heartbeat
                 while not work.done() or not self.events.empty():
                     try:
                         event = self.events.get_nowait()
                     except queue.Empty:
+                        if time.monotonic() - last_check >= 0.2:
+                            await authorize()
+                            last_check = time.monotonic()
                         if time.monotonic() - heartbeat >= 10:
                             yield ": keep-alive\n\n"
                             heartbeat = time.monotonic()
                         await asyncio.sleep(0.025)
                     else:
+                        await authorize()
+                        last_check = time.monotonic()
                         yield _frame("progress", {"run_id": self.run_id, **asdict(event)})
                 response = await asyncio.shield(work)
+                await authorize()
+                if complete is not None and not self.overflow.is_set():
+                    await complete(response)
                 if self.overflow.is_set():
                     yield _frame("failure", {"run_id": self.run_id, "code": "stream_overflow"})
                 else:
@@ -83,6 +107,13 @@ class ProgressFeed:
                             "failure",
                             {"run_id": self.run_id, "code": body.get("code", "agent_failed")},
                         )
+            except AccessDenied as exc:
+                if denied is not None:
+                    with suppress(DatabaseError):
+                        await asyncio.to_thread(denied, exc)
+                yield _frame("failure", {"run_id": self.run_id, "code": str(exc)})
+            except DatabaseError:
+                yield _frame("failure", {"run_id": self.run_id, "code": "database_unavailable"})
             finally:
                 self.stop.set()
 

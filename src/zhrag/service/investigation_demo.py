@@ -9,20 +9,26 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import re
 import time
-from pathlib import Path
-from typing import Any, cast
+from typing import cast
 
 from fastapi import FastAPI
+from psycopg import connect, sql
 
 from zhrag.agent import AgentSettings, DocumentAgent
+from zhrag.identity import IdentityStore
 from zhrag.investigation_store import fingerprint
+from zhrag.postgres import Postgres
 from zhrag.retrieval.online import (
     OnlineRetrievalResult,
+    OnlineRetriever,
     OnlineSettings,
     RankedPassage,
     StageTimings,
 )
+from zhrag.service.access import LibraryRuntime, SharedService
 from zhrag.service.app import create_app
 from zhrag.store.base import Passage
 
@@ -113,13 +119,51 @@ class DemoGenerator:
         return json.dumps(action, ensure_ascii=False)
 
 
-def create_demo_app(path: Path, *, delay: float = 2.0) -> FastAPI:
+DEMO_USERNAME = "demo"
+DEMO_PASSWORD = "synthetic-demo-password"
+DEMO_LIBRARY = "starbridge"
+
+
+def demo_database(schema: str) -> Postgres:
+    dsn = os.environ.get("ZHRAG_TEST_DATABASE_URL")
+    if not dsn or not re.fullmatch(r"zhrag_demo_[a-z0-9_]{1,50}", schema):
+        raise ValueError("set ZHRAG_TEST_DATABASE_URL and use a zhrag_demo_ schema")
+    with connect(dsn, connect_timeout=3) as db:
+        db.execute(sql.SQL("CREATE SCHEMA IF NOT EXISTS {}").format(sql.Identifier(schema)))
+    database = Postgres(dsn, schema=schema)
+    database.migrate()
+    return database
+
+
+def create_demo_app(
+    database: Postgres,
+    *,
+    delay: float = 2.0,
+    origin: str = "http://127.0.0.1:8011",
+) -> FastAPI:
+    identity = IdentityStore(database)
+    with database.transaction() as db:
+        user = db.execute("SELECT 1 FROM users WHERE username=%s", (DEMO_USERNAME,)).fetchone()
+        library = db.execute("SELECT 1 FROM libraries WHERE id=%s", (DEMO_LIBRARY,)).fetchone()
+    if user is None:
+        identity.create_account(DEMO_USERNAME, DEMO_PASSWORD)
+    if library is None:
+        identity.create_library(DEMO_LIBRARY, "星桥合成文档", all_users=True)
     retriever = DemoRetriever()
     agent = DocumentAgent(retriever, DemoGenerator(delay), SNAPSHOT, AgentSettings(max_seconds=180))
     return create_app(
-        cast(Any, retriever),
-        agent=agent,
-        agent_models={"synthetic-demo": agent},
-        published_index_identity=SNAPSHOT,
-        investigation_db=path,
+        cast(OnlineRetriever, retriever),
+        shared=SharedService(
+            identity,
+            {
+                DEMO_LIBRARY: LibraryRuntime(
+                    cast(OnlineRetriever, retriever),
+                    SNAPSHOT,
+                    {
+                        "synthetic-demo": agent,
+                    },
+                )
+            },
+            origin,
+        ),
     )

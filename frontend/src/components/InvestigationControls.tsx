@@ -1,6 +1,6 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Button } from './ui';
-import { commandRun, getRun } from '../lib/api';
+import { accessLost, commandRun, getRun } from '../lib/api';
 import { persistentRun, type Run } from '../lib/model';
 import { advanceDemo } from '../lib/demo';
 
@@ -13,6 +13,7 @@ export const recoveryMessages: Record<string, string> = {
   service_interrupted: '服务曾中断。继续时将从已保存边界恢复，沿用证据和剩余预算。',
   service_shutdown: '服务关闭前已保存检查点，可以继续原调查。',
   worker_start_failed: '执行线程未能启动，已保留原检查点并释放资源。可以继续或取消调查。',
+  access_revoked: '知识库权限变更后已停止调查。重新取得访问权限后可以继续。',
   budget_exhausted: '累计执行预算已耗尽，继续和补充信息不会重置预算。',
 };
 export function InvestigationControls({
@@ -20,15 +21,19 @@ export function InvestigationControls({
   onRun,
   readOnly,
   onPending,
+  onAccessLost,
 }: {
   run: Run;
   onRun: (run: Run) => void;
   readOnly: boolean;
   onPending: (pending: boolean) => void;
+  onAccessLost?: () => void;
 }) {
   const [text, setText] = useState('');
   const [pending, setPending] = useState(false);
   const guard = useRef(false);
+  const request = useRef<AbortController | null>(null);
+  useEffect(() => () => request.current?.abort(), []);
   const [error, setError] = useState('');
   const state = run.durable!;
   async function act(action: string) {
@@ -38,6 +43,7 @@ export function InvestigationControls({
     onPending(true);
     setError('');
     const controller = new AbortController();
+    request.current = controller;
     try {
       if (run.demo) {
         onRun(advanceDemo(run, action, text));
@@ -45,16 +51,22 @@ export function InvestigationControls({
         return;
       }
       const next = await commandRun(state, action, controller.signal, text);
-      onRun(persistentRun(next));
+      if (!controller.signal.aborted) onRun(persistentRun(next));
       if (action === 'supplement') setText('');
-    } catch {
+    } catch (error) {
+      if (controller.signal.aborted) return;
+      if (onAccessLost && accessLost(error)) {
+        onAccessLost();
+        return;
+      }
       setError('操作未完成或页面状态已过期。已重新读取调查，请核对当前问题和状态。');
       try {
         onRun(persistentRun(await getRun(run.id, controller.signal)));
-      } catch {
-        /* reconnect retains history */
+      } catch (error) {
+        if (!controller.signal.aborted && onAccessLost && accessLost(error)) onAccessLost();
       }
     } finally {
+      request.current = null;
       guard.current = false;
       setPending(false);
       onPending(false);

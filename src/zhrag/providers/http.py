@@ -16,6 +16,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
+from zhrag.access_control import check_access
+
 __all__ = [
     "MAX_RETRY_AFTER",
     "RETRY_STATUS",
@@ -102,6 +104,7 @@ class JsonClient:
                 },
                 method="POST",
             )
+            check_access()
             try:
                 raw = json.loads(self.transport(request).decode("utf-8"))
                 if not isinstance(raw, dict):

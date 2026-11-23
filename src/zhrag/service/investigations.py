@@ -1,4 +1,4 @@
-"""Durable run API. Subscription cancellation never controls the executor."""
+"""Durable investigation routes. Subscription cancellation never owns a worker."""
 
 from __future__ import annotations
 
@@ -6,16 +6,20 @@ import asyncio
 import json
 import time
 from collections.abc import AsyncIterator
+from contextlib import suppress
 from typing import Annotated, Any
 
-from fastapi import APIRouter, FastAPI, Header, Query
+from fastapi import APIRouter, FastAPI, Header, Query, Request
 from fastapi.responses import JSONResponse, StreamingResponse
+from psycopg import Error as DatabaseError
 from pydantic import BaseModel, ConfigDict, Field
 
 from zhrag.agent import AgentOutcome, _Run
 from zhrag.agent_checkpoint import unpack
+from zhrag.identity import AccessDenied, Principal
 from zhrag.investigation_executor import InvestigationExecutor, outcome_response
-from zhrag.investigation_store import TERMINAL, RunConflict
+from zhrag.investigation_store import RunConflict
+from zhrag.service.access import SharedService, correlation, principal
 
 
 class CreateRun(BaseModel):
@@ -23,6 +27,7 @@ class CreateRun(BaseModel):
     request_id: Annotated[str, Field(min_length=8, max_length=128)]
     query: Annotated[str, Field(min_length=1, max_length=2000)]
     model: Annotated[str, Field(min_length=1, max_length=120)] | None = None
+    library_id: Annotated[str, Field(min_length=1, max_length=64)]
 
 
 class RunCommand(BaseModel):
@@ -33,19 +38,15 @@ class RunCommand(BaseModel):
     text: Annotated[str, Field(min_length=1, max_length=2000)] | None = None
 
 
-def public_run(executor: InvestigationExecutor, run_id: str) -> dict[str, Any]:
-    store = executor.store
-    row = store.get(run_id)
+def public_run(
+    executor: InvestigationExecutor,
+    run_id: str,
+    *,
+    actor: Principal | None = None,
+    audit_id: str | None = None,
+) -> dict[str, Any]:
+    row, events, attempts = executor.store.snapshot(run_id, actor=actor, audit_id=audit_id)
     state: _Run = unpack(row["checkpoint"]["state"])
-    cursor = row["next_seq"] - 1
-    events: list[dict[str, Any]] = []
-    after = 0
-    while after < cursor:
-        batch = store.events(run_id, after)
-        events.extend(item for item in batch if item["seq"] <= cursor)
-        if not batch:
-            break
-        after = batch[-1]["seq"]
     progress = [
         {**item["payload"], "seq": item["seq"], "run_id": run_id}
         for item in events
@@ -71,6 +72,8 @@ def public_run(executor: InvestigationExecutor, run_id: str) -> dict[str, Any]:
     return {
         "schema_version": row["schema_version"],
         "run_id": run_id,
+        "library_id": row["library_id"],
+        "created_by": row["created_by"],
         "query": row["query"],
         "model": row["model"],
         "status": row["status"],
@@ -85,121 +88,157 @@ def public_run(executor: InvestigationExecutor, run_id: str) -> dict[str, Any]:
         "supplements": row["supplements"],
         "response": response,
         "progress": progress,
-        "cursor": cursor,
+        "cursor": row["next_seq"] - 1,
         "boundary": row["checkpoint"]["phase"],
         "checkpoint_revision": row["checkpoint_revision"],
-        "attempts": store.attempts(run_id),
+        "attempts": attempts,
     }
 
 
 def install_investigations(
-    app: FastAPI, executor: InvestigationExecutor, default_model: str
+    app: FastAPI,
+    executor: InvestigationExecutor,
+    shared: SharedService,
 ) -> None:
     router = APIRouter(prefix="/api/investigations")
-    headers = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
+    store = executor.store
 
     @app.exception_handler(RunConflict)
-    async def conflict(_request: Any, exc: RunConflict) -> JSONResponse:
-        return JSONResponse(
-            {"code": exc.code, "message": exc.code}, status_code=exc.status, headers=headers
-        )
+    async def conflict(_request: Request, exc: RunConflict) -> JSONResponse:
+        return JSONResponse({"code": exc.code, "message": exc.code}, status_code=exc.status)
 
-    @router.post("")
-    def create(payload: CreateRun) -> JSONResponse:
-        run_id = executor.create(payload.request_id, payload.query, payload.model or default_model)
-        return JSONResponse(public_run(executor, run_id), status_code=201, headers=headers)
+    @router.post("", status_code=201)
+    def create(payload: CreateRun, request: Request) -> dict[str, Any]:
+        actor = principal(request)
+        library = shared.select(actor, payload.library_id)
+        model = payload.model or library.default_model
+        if model is None:
+            raise RunConflict("investigation_unavailable", 503)
+        run_id = executor.create(
+            payload.request_id,
+            payload.query,
+            model,
+            library_id=payload.library_id,
+            created_by=actor.id,
+            actor=actor,
+            audit_id=correlation(request),
+        )
+        return public_run(executor, run_id, actor=actor)
 
     @router.get("")
-    def listing() -> JSONResponse:
-        executor.store.recover()
-        # The list is intentionally compact. Full evidence/history is fetched on selection.
-        rows = [executor.store.get(run_id) for run_id in executor.store.list_runs()]
-        return JSONResponse(
-            {
-                "schema_version": 1,
-                "runs": [
-                    {
-                        key: row[key]
-                        for key in (
-                            "id",
-                            "query",
-                            "model",
-                            "status",
-                            "reason",
-                            "created_at",
-                            "version",
-                        )
-                    }
-                    for row in rows
-                ],
-            },
-            headers=headers,
-        )
+    def listing(request: Request) -> dict[str, Any]:
+        return {"schema_version": 1, "runs": store.list_runs(principal(request))}
 
     @router.get("/{run_id}")
-    def get(run_id: str) -> JSONResponse:
-        executor.store.recover()
-        return JSONResponse(public_run(executor, run_id), headers=headers)
+    def get(run_id: str, request: Request) -> dict[str, Any]:
+        return public_run(executor, run_id, actor=principal(request), audit_id=correlation(request))
+
+    @router.get("/{run_id}/citations/{citation_id}")
+    def citation(run_id: str, citation_id: int, request: Request) -> dict[str, Any]:
+        row = public_run(executor, run_id, actor=principal(request), audit_id=correlation(request))
+        for source in row["response"]["sources"]:
+            if source["citation_id"] == citation_id:
+                return dict(source)
+        raise RunConflict("citation_not_found", 404)
 
     @router.post("/{run_id}/{action}")
-    def command(run_id: str, action: str, payload: RunCommand) -> JSONResponse:
+    def command(run_id: str, action: str, payload: RunCommand, request: Request) -> dict[str, Any]:
+        actor = principal(request)
         if action not in {"pause", "resume", "cancel", "supplement"}:
             raise RunConflict("unknown_operation", 404)
         if action != "supplement" and (payload.wait_id is not None or payload.text is not None):
             raise RunConflict("unexpected_supplement", 422)
-        executor.store.command(
+        store.command(
             run_id,
             payload.request_id,
             action,
             version=payload.version,
             wait_id=payload.wait_id,
             text=payload.text,
+            actor=actor,
+            audit_id=correlation(request),
         )
-        return JSONResponse(public_run(executor, run_id), headers=headers)
+        return public_run(executor, run_id, actor=actor)
 
     @router.delete("/{run_id}")
-    def delete(run_id: str) -> JSONResponse:
-        executor.store.delete(run_id)
-        return JSONResponse({"deleted": run_id}, headers=headers)
+    def delete(run_id: str, request: Request) -> dict[str, str]:
+        store.delete(run_id, actor=principal(request), audit_id=correlation(request))
+        return {"deleted": run_id}
 
     @router.get("/{run_id}/events")
-    def events(run_id: str, after: Annotated[int, Query(ge=0)] = 0) -> JSONResponse:
-        return JSONResponse({"events": executor.store.events(run_id, after)}, headers=headers)
+    def events(
+        run_id: str, request: Request, after: Annotated[int, Query(ge=0)] = 0
+    ) -> dict[str, Any]:
+        batch, _ = store.event_page(
+            principal(request), run_id, after, audit_id=correlation(request)
+        )
+        return {"events": batch}
 
     @router.get("/{run_id}/stream")
     def stream(
         run_id: str,
+        request: Request,
         after: Annotated[int, Query(ge=0)] = 0,
         last_event_id: Annotated[str | None, Header()] = None,
     ) -> StreamingResponse:
+        actor = principal(request)
         if last_event_id is not None:
             try:
                 after = int(last_event_id)
             except ValueError:
                 raise RunConflict("invalid_event_cursor", 422) from None
-        executor.store.events(run_id, after)  # Validate before sending headers.
-
-        async def frames() -> AsyncIterator[str]:
-            cursor = after
-            heartbeat = time.monotonic()
-            while not executor.stop.is_set():
-                # Durable log is the one source for both catch-up and live events;
-                # there is no lossy handoff to an in-memory subscriber queue.
-                batch = await asyncio.to_thread(executor.store.events, run_id, cursor)
-                for item in batch:
-                    cursor = item["seq"]
-                    data = json.dumps(item, ensure_ascii=False)
-                    yield f"id: {cursor}\nevent: run_event\ndata: {data}\n\n"
-                row = await asyncio.to_thread(executor.store.get, run_id)
-                if row["status"] in TERMINAL and cursor >= row["next_seq"] - 1:
-                    return
-                if time.monotonic() - heartbeat >= 10:
-                    yield ": keep-alive\n\n"
-                    heartbeat = time.monotonic()
-                await asyncio.sleep(0.2)
+        store.event_page(
+            actor, run_id, after, limit=0, audit_id=correlation(request), action="stream"
+        )
 
         return StreamingResponse(
-            frames(), media_type="text/event-stream", headers={**headers, "X-Accel-Buffering": "no"}
+            _frames(app, executor, request, actor, run_id=run_id, after=after),
+            media_type="text/event-stream",
+            headers={"X-Accel-Buffering": "no"},
         )
 
     app.include_router(router)
+
+
+async def _frames(
+    app: FastAPI,
+    executor: InvestigationExecutor,
+    request: Request,
+    actor: Principal,
+    *,
+    run_id: str,
+    after: int,
+) -> AsyncIterator[str]:
+    store = executor.store
+    cursor = after
+    heartbeat = time.monotonic()
+    while not executor.stop.is_set():
+        try:
+            # Read one frame under the current authorization and release all locks
+            # before awaiting network I/O. Buffered history uses the same path.
+            batch, terminal = await asyncio.to_thread(
+                store.event_page,
+                actor,
+                run_id,
+                cursor,
+                limit=1,
+            )
+        except AccessDenied as exc:
+            with suppress(DatabaseError):
+                await asyncio.to_thread(app.state.log_denial, request, exc)
+            yield f"event: access_revoked\ndata: {json.dumps({'code': str(exc)})}\n\n"
+            return
+        except (DatabaseError, RunConflict):
+            return
+        if batch:
+            item = batch[0]
+            cursor = item["seq"]
+            data = json.dumps(item, ensure_ascii=False)
+            yield f"id: {cursor}\nevent: run_event\ndata: {data}\n\n"
+            continue
+        if terminal:
+            return
+        if time.monotonic() - heartbeat >= 10:
+            yield ": keep-alive\n\n"
+            heartbeat = time.monotonic()
+        await asyncio.sleep(0.2)

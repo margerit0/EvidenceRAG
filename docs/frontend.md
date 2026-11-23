@@ -53,7 +53,7 @@ npm run preview -- --port 4173 --strictPort
 本机使用独立配置文件保留原 `.env`：
 
 ```powershell
-.venv/Scripts/python.exe scripts/serve.py --enable-agent --env .research_tmp/frontend-model-selector-20261006/service.env --agent-model z-ai/glm-5.3 --generation-reasoning-effort low --generation-max-tokens 4096 --generation-timeout 90 --agent-max-seconds 600 --agent-generation-retries 1
+.venv/Scripts/python.exe scripts/serve.py --local --enable-agent --env .research_tmp/frontend-model-selector-20261006/service.env --agent-model z-ai/glm-5.3 --generation-reasoning-effort low --generation-max-tokens 4096 --generation-timeout 90 --agent-max-seconds 600 --agent-generation-retries 1
 ```
 
 本地配置默认 DeepSeek，附加选项为 GLM；新环境需自行提供服务端配置文件。

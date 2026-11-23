@@ -11,6 +11,7 @@ from typing import Any
 
 import pytest
 
+from zhrag.access_control import access_control
 from zhrag.providers.http import JsonClient
 
 
@@ -63,6 +64,28 @@ class TestResponseEnvelope:
 
 
 class TestTransientFailures:
+    def test_rechecks_access_before_retries(self) -> None:
+        requests: list[urllib.request.Request] = []
+
+        def transport(request: urllib.request.Request) -> bytes:
+            requests.append(request)
+            raise ConnectionResetError()
+
+        def authorize() -> None:
+            if requests:
+                raise PermissionError("access revoked")
+
+        client = JsonClient(
+            url="https://relay.example/v1/test",
+            key="synthetic",
+            transport=transport,
+            sleep=lambda _: None,
+            log=lambda _: None,
+        )
+        with access_control(authorize), pytest.raises(PermissionError, match="access revoked"):
+            client.post({"documents": ["original synthetic text"]})
+        assert len(requests) == 1
+
     def test_retries_a_connection_reset(self) -> None:
         outcomes: list[bytes | Exception] = [
             ConnectionResetError(10054, "connection reset"),

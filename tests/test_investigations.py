@@ -9,17 +9,23 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
-from pathlib import Path
 from typing import Any, cast
 
 import pytest
 from fastapi.testclient import TestClient
 
+from conftest import LOOPBACK_ORIGIN, TEST_LIBRARY, TEST_PASSWORD, TEST_USER, PgCase
 from test_agent import ANSWER, READ, SEARCH, make_agent
 from zhrag.agent import AgentSettings
 from zhrag.agent_checkpoint import new_checkpoint, unpack
-from zhrag.investigation_executor import BoundaryExecution, InvestigationExecutor
+from zhrag.identity import IdentityStore
+from zhrag.investigation_executor import (
+    BoundaryExecution,
+    InvestigationExecutor,
+    InvestigationProfile,
+)
 from zhrag.investigation_store import InvestigationStore, LeaseLost, RunConflict
+from zhrag.service.access import LibraryRuntime, SharedService
 from zhrag.service.app import _AdmissionGate, create_app
 from zhrag.service.investigations import public_run
 
@@ -37,15 +43,19 @@ class Crash(BaseException):
     """Simulate process death: skip every normal exception handler."""
 
 
-def setup(tmp_path: Path, *actions: object, settings: AgentSettings | None = None):
+def setup(pg_case: PgCase, *actions: object, settings: AgentSettings | None = None):
     clock = Clock()
-    store = InvestigationStore(tmp_path / "runs.db", clock=clock)
+    store = InvestigationStore(pg_case.database, clock=clock)
     agent, generator = make_agent(*actions, settings=settings)
     agent = replace(agent, clock=clock)
     executor = InvestigationExecutor(
-        store, {"fake": agent}, "synthetic-snapshot-v1", _AdmissionGate(1)
+        store,
+        {TEST_LIBRARY: InvestigationProfile("synthetic-snapshot-v1", {"fake": agent})},
+        _AdmissionGate(1),
     )
-    run_id = executor.create("create-key", "合成问题", "fake")
+    run_id = executor.create(
+        "create-key", "合成问题", "fake", created_by=pg_case.user_id, library_id=TEST_LIBRARY
+    )
     return store, agent, generator, executor, run_id, clock
 
 
@@ -63,8 +73,8 @@ def command(store, run_id, action, key="command-key", **kwargs):
     store.command(run_id, key, action, version=store.get(run_id)["version"], **kwargs)
 
 
-def test_normal_result_and_attempts_are_durable(tmp_path):
-    store, agent, generator, executor, run_id, _ = setup(tmp_path, SEARCH, READ, ANSWER)
+def test_normal_result_and_attempts_are_durable(pg_case):
+    store, agent, generator, executor, run_id, _ = setup(pg_case, SEARCH, READ, ANSWER)
     run(store, agent, run_id)
     view = public_run(executor, run_id)
     assert view["status"] == "completed"
@@ -74,11 +84,13 @@ def test_normal_result_and_attempts_are_durable(tmp_path):
     assert [a["status"] for a in view["attempts"]] == ["completed"] * 5
     assert view["response"]["usage"]["model_calls"] == 3
     assert view["progress"][1]["decision"]["action"] == "search_docs"
-    assert InvestigationStore(store.path).get(run_id)["response"] == store.get(run_id)["response"]
+    assert (
+        InvestigationStore(store.database).get(run_id)["response"] == store.get(run_id)["response"]
+    )
 
 
-def test_clarify_supplement_preserves_evidence_ids_and_budget(tmp_path):
-    store, agent, generator, _, run_id, clock = setup(tmp_path, SEARCH, READ, CLARIFY, ANSWER)
+def test_clarify_supplement_preserves_evidence_ids_and_budget(pg_case):
+    store, agent, generator, _, run_id, clock = setup(pg_case, SEARCH, READ, CLARIFY, ANSWER)
     run(store, agent, run_id)
     before = store.get(run_id)
     assert before["status"] == "waiting_input"
@@ -95,8 +107,8 @@ def test_clarify_supplement_preserves_evidence_ids_and_budget(tmp_path):
     assert after["active_seconds"] == 0
 
 
-def test_pause_saves_returned_model_result_then_resumes_without_repeating(tmp_path):
-    store, agent, generator, _, run_id, clock = setup(tmp_path, SEARCH, READ, ANSWER)
+def test_pause_saves_returned_model_result_then_resumes_without_repeating(pg_case):
+    store, agent, generator, _, run_id, clock = setup(pg_case, SEARCH, READ, ANSWER)
     original = generator.generate
 
     def pause_in_call(system, user):
@@ -119,8 +131,8 @@ def test_pause_saves_returned_model_result_then_resumes_without_repeating(tmp_pa
 @pytest.mark.parametrize(
     "boundary", ["before_model_result", "before_dispatch", "before_search_result"]
 )
-def test_crash_after_result_commit_new_executor_reuses_saved_result(tmp_path, boundary):
-    store, agent, generator, _, run_id, clock = setup(tmp_path, SEARCH, READ, ANSWER)
+def test_crash_after_result_commit_new_executor_reuses_saved_result(pg_case, boundary):
+    store, agent, generator, _, run_id, clock = setup(pg_case, SEARCH, READ, ANSWER)
 
     def crash(point):
         if point == boundary:
@@ -130,7 +142,7 @@ def test_crash_after_result_commit_new_executor_reuses_saved_result(tmp_path, bo
         run(store, agent, run_id, fault=crash)
     assert len(generator.calls) == 1
     clock.now += 16
-    new_store = InvestigationStore(store.path, clock=clock)
+    new_store = InvestigationStore(store.database, clock=clock)
     new_store.recover()
     assert new_store.get(run_id)["status"] == "interrupted"
     agent2, generator2 = make_agent(READ, ANSWER)
@@ -143,8 +155,8 @@ def test_crash_after_result_commit_new_executor_reuses_saved_result(tmp_path, bo
 
 
 @pytest.mark.parametrize("point", ["model_returned_before_commit", "search_returned_before_commit"])
-def test_unknown_external_result_is_not_retried_after_restart(tmp_path, point):
-    store, agent, _, _, run_id, clock = setup(tmp_path, SEARCH, READ, ANSWER)
+def test_unknown_external_result_is_not_retried_after_restart(pg_case, point):
+    store, agent, _, _, run_id, clock = setup(pg_case, SEARCH, READ, ANSWER)
 
     def crash(value):
         if value == point:
@@ -153,7 +165,7 @@ def test_unknown_external_result_is_not_retried_after_restart(tmp_path, point):
     with pytest.raises(Crash):
         run(store, agent, run_id, fault=crash)
     clock.now += 16
-    replacement = InvestigationStore(store.path, clock=clock)
+    replacement = InvestigationStore(store.database, clock=clock)
     replacement.recover()
     assert replacement.get(run_id)["reason"] == "call_outcome_unknown"
     assert replacement.get(run_id)["status"] == "unrecoverable"
@@ -162,13 +174,26 @@ def test_unknown_external_result_is_not_retried_after_restart(tmp_path, point):
         command(replacement, run_id, "resume")
 
 
-def test_create_and_command_idempotency_and_parallel_claim(tmp_path):
-    store, agent, _, executor, run_id, _ = setup(tmp_path, SEARCH)
+def test_create_and_command_idempotency_and_parallel_claim(pg_case):
+    store, agent, _, executor, run_id, _ = setup(pg_case, SEARCH)
     with ThreadPoolExecutor(8) as pool:
-        ids = list(pool.map(lambda _: executor.create("create-key", "合成问题", "fake"), range(16)))
+        ids = list(
+            pool.map(
+                lambda _: executor.create(
+                    "create-key",
+                    "合成问题",
+                    "fake",
+                    created_by=pg_case.user_id,
+                    library_id=TEST_LIBRARY,
+                ),
+                range(16),
+            )
+        )
     assert set(ids) == {run_id}
     with pytest.raises(RunConflict, match="idempotency_conflict"):
-        executor.create("create-key", "不同的问题", "fake")
+        executor.create(
+            "create-key", "不同的问题", "fake", created_by=pg_case.user_id, library_id=TEST_LIBRARY
+        )
     command(store, run_id, "pause")
     version = store.get(run_id)["version"]
     with ThreadPoolExecutor(8) as pool:
@@ -191,8 +216,8 @@ def test_create_and_command_idempotency_and_parallel_claim(tmp_path):
         store.command(run_id, "different-key", "resume", version=version)
 
 
-def test_outdated_supplement_cannot_answer_later_question(tmp_path):
-    store, agent, _, _, run_id, _ = setup(tmp_path, CLARIFY, CLARIFY, ANSWER)
+def test_outdated_supplement_cannot_answer_later_question(pg_case):
+    store, agent, _, _, run_id, _ = setup(pg_case, CLARIFY, CLARIFY, ANSWER)
     run(store, agent, run_id)
     first = store.get(run_id)
     command(store, run_id, "supplement", key="answer-1", wait_id=first["wait_id"], text="甲")
@@ -212,8 +237,8 @@ def test_outdated_supplement_cannot_answer_later_question(tmp_path):
     assert store.get(run_id)["status"] == "waiting_input"
 
 
-def test_cancel_while_blocking_retains_gate_and_discards_answer(tmp_path):
-    store, _agent, generator, executor, run_id, _ = setup(tmp_path, CLARIFY)
+def test_cancel_while_blocking_retains_gate_and_discards_answer(pg_case):
+    store, _agent, generator, executor, run_id, _ = setup(pg_case, CLARIFY)
     entered, release = threading.Event(), threading.Event()
     original = generator.generate
 
@@ -237,21 +262,21 @@ def test_cancel_while_blocking_retains_gate_and_discards_answer(tmp_path):
     assert not store.get(run_id)["response"]
 
 
-def test_expired_owner_late_result_is_fenced(tmp_path):
-    store, agent, _, _, run_id, clock = setup(tmp_path, SEARCH)
+def test_expired_owner_late_result_is_fenced(pg_case):
+    store, agent, _, _, run_id, clock = setup(pg_case, SEARCH)
     epoch = store.claim(run_id, "old", agent.profile_fingerprint, "synthetic-snapshot-v1")
     cp = store.get(run_id)["checkpoint"]
     attempt = store.save(run_id, "old", epoch, cp, [], begin="decide")
     clock.now += 16
-    InvestigationStore(store.path, clock=clock).recover()
+    InvestigationStore(store.database, clock=clock).recover()
     with pytest.raises(LeaseLost):
         store.save(run_id, "old", epoch, cp, [], complete=attempt, result="late")
     assert store.get(run_id)["reason"] == "call_outcome_unknown"
 
 
 @pytest.mark.parametrize("changed", ["model", "snapshot"])
-def test_mismatching_model_or_snapshot_blocks_resume(tmp_path, changed):
-    store, agent, _, _, run_id, _ = setup(tmp_path, SEARCH)
+def test_mismatching_model_or_snapshot_blocks_resume(pg_case, changed):
+    store, agent, _, _, run_id, _ = setup(pg_case, SEARCH)
     command(store, run_id, "pause")
     command(store, run_id, "resume", key="resume-key")
     assert (
@@ -266,9 +291,9 @@ def test_mismatching_model_or_snapshot_blocks_resume(tmp_path, changed):
     assert store.get(run_id)["reason"] == "snapshot_or_model_mismatch"
 
 
-def test_total_step_and_token_budget_cannot_be_reset_by_supplement(tmp_path):
+def test_total_step_and_token_budget_cannot_be_reset_by_supplement(pg_case):
     store, agent, generator, _, run_id, _ = setup(
-        tmp_path, CLARIFY, ANSWER, settings=AgentSettings(max_steps=1)
+        pg_case, CLARIFY, ANSWER, settings=AgentSettings(max_steps=1)
     )
     run(store, agent, run_id)
     before = store.get(run_id)
@@ -279,9 +304,9 @@ def test_total_step_and_token_budget_cannot_be_reset_by_supplement(tmp_path):
     assert store.get(run_id)["response"]["usage"] == before["response"]["usage"]
 
 
-def test_active_time_is_cumulative_and_waiting_time_is_excluded(tmp_path):
+def test_active_time_is_cumulative_and_waiting_time_is_excluded(pg_case):
     store, agent, generator, _, run_id, clock = setup(
-        tmp_path, CLARIFY, CLARIFY, settings=AgentSettings(max_seconds=5)
+        pg_case, CLARIFY, CLARIFY, settings=AgentSettings(max_seconds=5)
     )
     original = generator.generate
 
@@ -300,16 +325,31 @@ def test_active_time_is_cumulative_and_waiting_time_is_excluded(tmp_path):
     assert store.get(run_id)["active_seconds"] == 6
 
 
-def make_app(path: Path, *actions: object):
+def make_app(pg_case: PgCase, *actions: object):
     agent, generator = make_agent(*actions)
+    retriever = cast(Any, agent.retriever)
     app = create_app(
-        cast(Any, agent.retriever),
-        agent=agent,
-        agent_models={"fake": agent},
-        published_index_identity="synthetic-snapshot-v1",
-        investigation_db=path,
+        retriever,
+        shared=SharedService(
+            IdentityStore(pg_case.database),
+            {TEST_LIBRARY: LibraryRuntime(retriever, "synthetic-snapshot-v1", {"fake": agent})},
+            LOOPBACK_ORIGIN,
+        ),
     )
     return app, generator
+
+
+def login(client: TestClient) -> None:
+    assert (
+        client.post(
+            "/api/session/login",
+            json={
+                "username": TEST_USER,
+                "password": TEST_PASSWORD,
+            },
+        ).status_code
+        == 200
+    )
 
 
 def wait_status(client, run_id, status):
@@ -321,20 +361,26 @@ def wait_status(client, run_id, status):
     pytest.fail(f"run did not reach {status}: {row}")
 
 
-def test_real_app_recreation_restore_history_supplement_and_sse_cursor(tmp_path):
-    path = tmp_path / "service.sqlite3"
-    app1, first_model = make_app(path, SEARCH, READ, CLARIFY)
+def test_real_app_recreation_restore_history_supplement_and_sse_cursor(pg_case):
+    app1, first_model = make_app(pg_case, SEARCH, READ, CLARIFY)
     with TestClient(app1) as client:
+        login(client)
         assert client.get("/api/capabilities").json()["agent_persistence"]
-        payload = {"request_id": "create-key", "query": "合成问题", "model": "fake"}
+        payload = {
+            "request_id": "create-key",
+            "query": "合成问题",
+            "model": "fake",
+            "library_id": TEST_LIBRARY,
+        }
         row = client.post("/api/investigations", json=payload).json()
         run_id = row["run_id"]
         first = wait_status(client, run_id, "waiting_input")
         assert client.post("/api/investigations", json=payload).json()["run_id"] == run_id
         assert len(first_model.calls) == 3
-    # New app, executor, generator and connections, reading the same disk file.
-    app2, second_model = make_app(path, ANSWER)
+    # New app, executor, generator and connections, using the same PostgreSQL schema.
+    app2, second_model = make_app(pg_case, ANSWER)
     with TestClient(app2) as client:
+        login(client)
         restored = client.get(f"/api/investigations/{run_id}").json()
         assert restored["progress"] == first["progress"]
         assert restored["response"]["sources"] == first["response"]["sources"]
@@ -376,8 +422,8 @@ def test_real_app_recreation_restore_history_supplement_and_sse_cursor(tmp_path)
         assert client.get(f"/api/investigations/{run_id}").status_code == 404
 
 
-def test_pre_call_pause_wins_transaction_without_charging_unstarted_call(tmp_path):
-    store, agent, generator, _, run_id, _ = setup(tmp_path, SEARCH)
+def test_pre_call_pause_wins_transaction_without_charging_unstarted_call(pg_case):
+    store, agent, generator, _, run_id, _ = setup(pg_case, SEARCH)
     epoch = store.claim(run_id, "worker", agent.profile_fingerprint, "synthetic-snapshot-v1")
     execution = BoundaryExecution(
         store, agent, run_id, owner="worker", epoch=epoch, shutdown=threading.Event()
@@ -396,19 +442,26 @@ def test_checkpoint_is_json_not_opaque_execution_memory():
     assert restored.question == "合成问题" and not restored.evidence
 
 
-def test_actual_process_exit_after_model_commit_recovers_from_disk(tmp_path):
+def test_actual_process_exit_after_model_commit_recovers_from_postgres(pg_case):
     script = """
 import os, sys, threading
-from pathlib import Path
 sys.path.insert(0, "tests")
+from conftest import TEST_LIBRARY
 from test_agent import SEARCH, make_agent
 from zhrag.investigation_store import InvestigationStore
-from zhrag.investigation_executor import InvestigationExecutor, BoundaryExecution
+from zhrag.investigation_executor import (
+    BoundaryExecution, InvestigationExecutor, InvestigationProfile,
+)
+from zhrag.postgres import Postgres
 from zhrag.service.app import _AdmissionGate
-store = InvestigationStore(Path(sys.argv[1]), lease=0.5)
+database = Postgres(os.environ["ZHRAG_TEST_DATABASE_URL"], schema=sys.argv[1])
+store = InvestigationStore(database, lease=0.5)
 agent, _ = make_agent(SEARCH)
-executor = InvestigationExecutor(store, {"fake": agent}, "synthetic-snapshot-v1", _AdmissionGate(1))
-run_id = executor.create("process-create", "合成问题", "fake")
+profile = InvestigationProfile("synthetic-snapshot-v1", {"fake": agent})
+executor = InvestigationExecutor(store, {TEST_LIBRARY: profile}, _AdmissionGate(1))
+run_id = executor.create(
+    "process-create", "合成问题", "fake", created_by=sys.argv[2], library_id=TEST_LIBRARY,
+)
 epoch = store.claim(run_id, "dead-process", agent.profile_fingerprint, "synthetic-snapshot-v1")
 def crash(point):
     if point == "before_model_result":
@@ -416,15 +469,18 @@ def crash(point):
 BoundaryExecution(store, agent, run_id, owner="dead-process", epoch=epoch,
                   shutdown=threading.Event(), fault=crash).execute()
 """
-    path = tmp_path / "killed.sqlite3"
     result = subprocess.run(
-        [sys.executable, "-c", script, str(path)], capture_output=True, timeout=15, check=False
+        [sys.executable, "-c", script, pg_case.database.schema, pg_case.user_id],
+        capture_output=True,
+        timeout=15,
+        check=False,
     )
     assert result.returncode == 17, result.stderr
     time.sleep(0.6)
-    store = InvestigationStore(path)
+    store = InvestigationStore(pg_case.database)
     store.recover()
-    run_id = store.list_runs()[0]
+    with pg_case.database.transaction() as db:
+        run_id = db.execute("SELECT id FROM runs").fetchone()["id"]
     assert store.get(run_id)["status"] == "interrupted"
     agent, generator = make_agent(READ, ANSWER)
     command(store, run_id, "resume")
@@ -433,8 +489,8 @@ BoundaryExecution(store, agent, run_id, owner="dead-process", epoch=epoch,
     assert store.get(run_id)["status"] == "completed"
 
 
-def test_completed_search_result_survives_pause_without_duplicate_retrieval(tmp_path):
-    store, agent, _, _, run_id, _ = setup(tmp_path, SEARCH, READ, ANSWER)
+def test_completed_search_result_survives_pause_without_duplicate_retrieval(pg_case):
+    store, agent, _, _, run_id, _ = setup(pg_case, SEARCH, READ, ANSWER)
     retriever = agent.retriever
     original = retriever.retrieve
 
@@ -452,7 +508,7 @@ def test_completed_search_result_survives_pause_without_duplicate_retrieval(tmp_
     assert store.get(run_id)["status"] == "completed"
 
 
-def test_pause_during_review_keeps_draft_and_saved_review_result(tmp_path):
+def test_pause_during_review_keeps_draft_and_saved_review_result(pg_case):
     review = {
         "coverage": [{"requirement": "合成问题", "covered": True, "evidence_ids": [1]}],
         "blocks": [
@@ -467,7 +523,7 @@ def test_pause_during_review_keeps_draft_and_saved_review_result(tmp_path):
         "suggested_queries": [],
     }
     store, agent, generator, _, run_id, _ = setup(
-        tmp_path, SEARCH, READ, ANSWER, review, settings=AgentSettings(review_answers=True)
+        pg_case, SEARCH, READ, ANSWER, review, settings=AgentSettings(review_answers=True)
     )
     original = generator.generate
 
@@ -486,10 +542,10 @@ def test_pause_during_review_keeps_draft_and_saved_review_result(tmp_path):
     assert store.get(run_id)["status"] == "completed" and len(generator.calls) == 4
 
 
-def test_total_prompt_budget_stays_spent_across_wait(tmp_path):
+def test_total_prompt_budget_stays_spent_across_wait(pg_case):
     # Two calls each fit the per-call budget but not this cumulative budget.
     store, agent, generator, _, run_id, _ = setup(
-        tmp_path, CLARIFY, CLARIFY, settings=AgentSettings(max_total_prompt_tokens=1800)
+        pg_case, CLARIFY, CLARIFY, settings=AgentSettings(max_total_prompt_tokens=1800)
     )
     run(store, agent, run_id)
     row = store.get(run_id)
@@ -500,7 +556,7 @@ def test_total_prompt_budget_stays_spent_across_wait(tmp_path):
     assert len(generator.calls) == 1
 
 
-def test_planning_state_round_trips_and_resume_does_not_replan_without_new_facts(tmp_path):
+def test_planning_state_round_trips_and_resume_does_not_replan_without_new_facts(pg_case):
     plan = {
         "requirements": [
             {"id": 1, "kind": "fact", "question_quote": "合成问题", "description": "合成问题"}
@@ -523,7 +579,7 @@ def test_planning_state_round_trips_and_resume_does_not_replan_without_new_facts
         }
 
     store, agent, generator, _, run_id, _ = setup(
-        tmp_path,
+        pg_case,
         plan,
         decision(SEARCH),
         decision(READ),
@@ -544,12 +600,12 @@ def test_planning_state_round_trips_and_resume_does_not_replan_without_new_facts
     assert len(generator.calls) == 4
 
 
-def test_late_old_worker_cannot_overwrite_new_executor_after_safe_takeover(tmp_path):
-    store, agent, _, _, run_id, clock = setup(tmp_path, SEARCH, READ, ANSWER)
+def test_late_old_worker_cannot_overwrite_new_executor_after_safe_takeover(pg_case):
+    store, agent, _, _, run_id, clock = setup(pg_case, SEARCH, READ, ANSWER)
     epoch = store.claim(run_id, "old", agent.profile_fingerprint, "synthetic-snapshot-v1")
     old_checkpoint = store.get(run_id)["checkpoint"]
     clock.now += 16
-    replacement = InvestigationStore(store.path, clock=clock)
+    replacement = InvestigationStore(store.database, clock=clock)
     replacement.recover()
     command(replacement, run_id, "resume")
     run(replacement, agent, run_id, owner="new")
@@ -558,8 +614,8 @@ def test_late_old_worker_cannot_overwrite_new_executor_after_safe_takeover(tmp_p
     assert store.get(run_id)["status"] == "completed"
 
 
-def test_old_worker_cleanup_does_not_remove_new_epoch_heartbeat(tmp_path):
-    store, agent, _, executor, run_id, _ = setup(tmp_path, SEARCH)
+def test_old_worker_cleanup_does_not_remove_new_epoch_heartbeat(pg_case):
+    store, agent, _, executor, run_id, _ = setup(pg_case, SEARCH)
     # The replacement is registered between the old worker's final commit and
     # its finally block (possible with admission > 1 and immediate resume).
     executor.active[run_id] = (2, threading.current_thread())
@@ -570,8 +626,8 @@ def test_old_worker_cleanup_does_not_remove_new_epoch_heartbeat(tmp_path):
     assert store.get(run_id)["status"] == "queued"
 
 
-def test_cancelling_waiting_run_keeps_evidence_but_removes_stale_question(tmp_path):
-    store, agent, _, executor, run_id, _ = setup(tmp_path, SEARCH, READ, CLARIFY)
+def test_cancelling_waiting_run_keeps_evidence_but_removes_stale_question(pg_case):
+    store, agent, _, executor, run_id, _ = setup(pg_case, SEARCH, READ, CLARIFY)
     run(store, agent, run_id)
     command(store, run_id, "cancel")
     view = public_run(executor, run_id)
@@ -582,10 +638,8 @@ def test_cancelling_waiting_run_keeps_evidence_but_removes_stale_question(tmp_pa
 
 
 @pytest.mark.parametrize("failure", ["construct", "start", "cancel_during_start"])
-def test_worker_start_failure_releases_slot_and_preserves_checkpoint(
-    tmp_path, monkeypatch, failure
-):
-    store, _, generator, executor, run_id, clock = setup(tmp_path, CLARIFY)
+def test_worker_start_failure_releases_slot_and_preserves_checkpoint(pg_case, monkeypatch, failure):
+    store, _, generator, executor, run_id, clock = setup(pg_case, CLARIFY)
     checkpoint = store.get(run_id)["checkpoint"]
 
     def fail(*args, **kwargs):
@@ -609,7 +663,9 @@ def test_worker_start_failure_releases_slot_and_preserves_checkpoint(
     executor.tick()
     assert not generator.calls and store.get(run_id)["active_seconds"] == 0
     # A later task can acquire the sole slot and complete normally.
-    next_id = executor.create("next-create", "另一合成问题", "fake")
+    next_id = executor.create(
+        "next-create", "另一合成问题", "fake", created_by=pg_case.user_id, library_id=TEST_LIBRARY
+    )
     executor.tick()
     with executor.lock:
         workers = list(executor.active.values())
@@ -623,9 +679,11 @@ def test_worker_start_failure_releases_slot_and_preserves_checkpoint(
         assert store.get(run_id)["status"] == "cancelled"
 
 
-def test_dead_worker_is_not_renewed_and_unknown_call_is_not_retried(tmp_path):
-    store, agent, generator, executor, run_id, clock = setup(tmp_path, CLARIFY)
-    epoch = store.claim(run_id, executor.owner, agent.profile_fingerprint, executor.snapshot)
+def test_dead_worker_is_not_renewed_and_unknown_call_is_not_retried(pg_case):
+    store, agent, generator, executor, run_id, clock = setup(pg_case, CLARIFY)
+    epoch = store.claim(
+        run_id, executor.owner, agent.profile_fingerprint, executor.profiles[TEST_LIBRARY].snapshot
+    )
     cp = store.get(run_id)["checkpoint"]
     cp["phase"] = "model_call"
     store.save(run_id, executor.owner, epoch, cp, [], begin="decide")
@@ -643,14 +701,19 @@ def test_dead_worker_is_not_renewed_and_unknown_call_is_not_retried(tmp_path):
     assert not generator.calls
 
 
-def test_start_failure_cleanup_cannot_overwrite_replacement_epoch(tmp_path, monkeypatch):
-    store, agent, _, executor, run_id, clock = setup(tmp_path, CLARIFY)
+def test_start_failure_cleanup_cannot_overwrite_replacement_epoch(pg_case, monkeypatch):
+    store, agent, _, executor, run_id, clock = setup(pg_case, CLARIFY)
 
     def fail_after_takeover(_thread):
         clock.now += 16
         store.recover()
         command(store, run_id, "resume", key="replacement-resume")
-        store.claim(run_id, "replacement", agent.profile_fingerprint, executor.snapshot)
+        store.claim(
+            run_id,
+            "replacement",
+            agent.profile_fingerprint,
+            executor.profiles[TEST_LIBRARY].snapshot,
+        )
         raise RuntimeError("cannot start new thread")
 
     monkeypatch.setattr(threading.Thread, "start", fail_after_takeover)
@@ -663,9 +726,9 @@ def test_start_failure_cleanup_cannot_overwrite_replacement_epoch(tmp_path, monk
 
 @pytest.mark.parametrize("finish_before_close", [True, False])
 def test_shutdown_preserves_returned_result_and_bounds_blocking_worker(
-    tmp_path, finish_before_close
+    pg_case, finish_before_close
 ):
-    store, _, generator, executor, run_id, _ = setup(tmp_path, CLARIFY)
+    store, _, generator, executor, run_id, _ = setup(pg_case, CLARIFY)
     entered, release = threading.Event(), threading.Event()
     original = generator.generate
 
