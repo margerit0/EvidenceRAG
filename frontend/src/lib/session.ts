@@ -3,6 +3,7 @@ import { ApiError } from './api';
 
 const sessionSchema = z.object({
   user: z.object({ id: z.string(), username: z.string(), is_admin: z.boolean() }),
+  library_imports: z.boolean().optional(),
   libraries: z.array(z.object({ id: z.string(), name: z.string() })),
 });
 

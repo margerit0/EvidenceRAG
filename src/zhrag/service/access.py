@@ -5,10 +5,10 @@ from __future__ import annotations
 import uuid
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
-from typing import Annotated, Any
+from typing import TYPE_CHECKING, Annotated, Any
 from urllib.parse import urlsplit
 
-from fastapi import FastAPI, Query, Request, Response
+from fastapi import FastAPI, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse
 from psycopg import Error as DatabaseError
 from pydantic import BaseModel, ConfigDict, Field
@@ -18,6 +18,9 @@ from zhrag.agent import DocumentAgent
 from zhrag.identity import AccessDenied, AuditEvent, IdentityStore, Principal
 from zhrag.investigation_store import InvestigationStore
 from zhrag.retrieval.online import OnlineRetriever
+
+if TYPE_CHECKING:
+    from zhrag.library_imports import LibraryImports
 
 _COOKIE = "zhrag_session"
 _PUBLIC = {("GET", "/api/capabilities"), ("POST", "/api/session/login")}
@@ -49,6 +52,7 @@ class SharedService:
     current_runtime: Callable[[str], LibraryRuntime] | None = None
     historical_runtime: Callable[[str, str | None, str], LibraryRuntime] | None = None
     readiness: Callable[[], None] | None = None
+    library_imports: LibraryImports | None = None
 
     def __post_init__(self) -> None:
         parsed = urlsplit(self.origin)
@@ -76,11 +80,16 @@ class SharedService:
         runtime = self.libraries.get(library_id)
         if runtime is None:
             raise AccessDenied("library", library_id, library_id=library_id)
-        return self.current_runtime(library_id) if self.current_runtime else runtime
+        if self.current_runtime:
+            runtime = self.current_runtime(library_id)
+            if runtime.version is None:
+                raise HTTPException(409, detail={"code": "library_unpublished"})
+        return runtime
 
     def session_info(self, actor: Principal) -> dict[str, Any]:
         return {
             "user": {"id": actor.id, "username": actor.username, "is_admin": actor.is_admin},
+            "library_imports": actor.is_admin and self.library_imports is not None,
             "libraries": [
                 item
                 for item in self.identity.visible_libraries(actor)

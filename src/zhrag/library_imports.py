@@ -1,0 +1,415 @@
+"""Prepare a complete knowledge library version from a bounded batch of text files."""
+
+from __future__ import annotations
+
+import json
+import re
+import unicodedata
+import uuid
+from collections.abc import Mapping, Sequence
+from contextlib import ExitStack
+from dataclasses import asdict, dataclass
+from itertools import batched
+from pathlib import PurePosixPath
+from typing import TYPE_CHECKING, Any
+
+from zhrag.identity import AuditEvent, Principal, require_session
+from zhrag.index_publication import (
+    DENSE_WIDTH,
+    DOCUMENT_EMBEDDING_PROFILE,
+    EMBEDDING_MODEL,
+    investigation_snapshot,
+    verify_physical_count,
+    verify_publication,
+)
+from zhrag.ingest import (
+    DocumentPlan,
+    IngestState,
+    ManifestDocument,
+    Scope,
+    chunker_fingerprint,
+    git_blob_sha1,
+    plan_document,
+    scope_fingerprint,
+    state_payload,
+)
+from zhrag.investigation_store import fingerprint, json_text
+from zhrag.lexical import BM25Params, build_sparse_index
+from zhrag.lexical.sparse import SparseBuild, sparse_index_payload
+from zhrag.library_releases import Release, ReleaseRegistry, ReleaseState
+from zhrag.milvus_connections import MilvusConnection, MilvusConnections
+from zhrag.postgres import DatabaseSession
+from zhrag.store import ChunkRecord, MilvusStore, Passage
+
+if TYPE_CHECKING:
+    from zhrag.providers.embedding import EmbeddingClient
+
+MAX_FILES = 10
+MAX_FILE_BYTES = 128 * 1024
+MAX_TOTAL_BYTES = 512 * 1024
+MAX_NEW_CHUNKS = 300
+PERSONAL_LIBRARY_SCOPE = scope_fingerprint(Scope(include_collections=frozenset({"upload"})))
+_DRAFT = re.compile(r"import-[0-9a-f]{32}")
+_INVALID_NAME = re.compile(r'[/\\<>:"|?*\x00-\x1f\x7f]')
+_CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+
+
+class ImportErrorResponse(Exception):
+    def __init__(self, code: str, status: int = 422, filename: str | None = None):
+        super().__init__(code)
+        self.status = status
+        self.filename = filename
+
+
+@dataclass(frozen=True, slots=True)
+class ImportedFile:
+    name: str
+    text: str
+
+
+def _plan(files: Sequence[ImportedFile]) -> tuple[DocumentPlan, ...]:
+    plans = []
+    seen: set[str] = set()
+    total = 0
+    for file in files:
+        name = unicodedata.normalize("NFC", file.name)
+        key = unicodedata.normalize("NFC", name.casefold())
+        if (
+            not name
+            or name.strip().rstrip(".") != name
+            or len(name) > 150
+            or _INVALID_NAME.search(name)
+            or PurePosixPath(name).suffix.lower() not in {".md", ".txt"}
+        ):
+            raise ImportErrorResponse("unsupported_file")
+        if key in seen:
+            raise ImportErrorResponse("duplicate_filename", filename=name)
+        seen.add(key)
+        try:
+            raw = file.text.removeprefix("\ufeff").encode("utf-8")
+        except UnicodeError:
+            raise ImportErrorResponse("invalid_text", filename=name) from None
+        if len(raw) > MAX_FILE_BYTES:
+            raise ImportErrorResponse("file_too_large", 413, name)
+        total += len(raw)
+        if total > MAX_TOTAL_BYTES:
+            raise ImportErrorResponse("import_too_large", 413)
+        if not raw or _CONTROL.search(file.text):
+            raise ImportErrorResponse("invalid_text", filename=name)
+        manifest = ManifestDocument(
+            name, git_blob_sha1(raw), len(raw), "upload", "upload", "upload", ""
+        )
+        plan = plan_document(manifest, raw, namespace="upload", identity_path=key)
+        if not plan.chunks:
+            raise ImportErrorResponse("empty_document", filename=name)
+        plans.append(plan)
+    if sum(len(plan.chunks) for plan in plans) > MAX_NEW_CHUNKS:
+        raise ImportErrorResponse("too_many_chunks", 413)
+    return tuple(plans)
+
+
+@dataclass(frozen=True, slots=True)
+class ImportDraft:
+    version: str
+    base_version: str | None
+    base_generation: int
+    summary: dict[str, Any]
+
+    @classmethod
+    def from_row(cls, row: dict[str, Any]) -> ImportDraft:
+        return cls(
+            row["version"], row["base_version"], row["base_generation"], json.loads(row["summary"])
+        )
+
+
+class LibraryImports:
+    def __init__(
+        self,
+        registry: ReleaseRegistry,
+        connections: MilvusConnections,
+        locator: str,
+        writer: MilvusConnection,
+        embedder: EmbeddingClient,
+    ):
+        if embedder.config.model != EMBEDDING_MODEL:
+            raise ValueError("document embedding model does not match the published profile")
+        self.registry = registry
+        self.connections = connections
+        self.locator = locator
+        self.writer = writer
+        self.embedder = embedder
+
+    def authorize(self, actor: Principal) -> None:
+        with self.registry.database.transaction() as db:
+            require_session(db, actor, admin=True)
+
+    def libraries(self, actor: Principal, ids: set[str]) -> list[dict[str, Any]]:
+        with self.registry.database.transaction() as db:
+            require_session(db, actor, admin=True)
+            return list(
+                db.execute(
+                    "SELECT id, name FROM libraries WHERE id=ANY(%s) ORDER BY name, id",
+                    (list(ids),),
+                )
+            )
+
+    def record_failure(self, event: AuditEvent) -> None:
+        with self.registry.database.transaction() as db:
+            event.write(db)
+
+    @staticmethod
+    def _draft(
+        db: DatabaseSession, actor: Principal, library: str, version: str
+    ) -> dict[str, Any] | None:
+        return db.execute(
+            "SELECT * FROM library_imports WHERE library_id=%s AND actor_id=%s AND version=%s",
+            (library, actor.id, version),
+        ).fetchone()
+
+    def status(self, actor: Principal, library: str) -> dict[str, Any]:
+        with self.registry.database.transaction() as db:
+            require_session(db, actor, admin=True)
+            current = self.registry._state(db, library)
+            drafts = [
+                asdict(ImportDraft.from_row(row))
+                for row in db.execute(
+                    """SELECT * FROM library_imports
+                    WHERE library_id=%s AND actor_id=%s AND base_generation=%s
+                    ORDER BY created_at DESC LIMIT 10""",
+                    (library, actor.id, current.generation),
+                )
+            ]
+        return {"current": asdict(current), "drafts": drafts}
+
+    def prepare(
+        self,
+        actor: Principal,
+        library: str,
+        version: str,
+        base_generation: int,
+        files: Sequence[ImportedFile],
+    ) -> ImportDraft:
+        if not _DRAFT.fullmatch(version) or not 1 <= len(files) <= MAX_FILES:
+            raise ImportErrorResponse("invalid_import")
+        plans = _plan(files)
+        request = fingerprint(
+            [
+                base_generation,
+                sorted(
+                    (plan.key, plan.document_sha256, plan.metadata_fingerprint) for plan in plans
+                ),
+            ]
+        )
+        # Do not hold account locks while documents are sent to the embedder.
+        with self.registry.database.transaction() as lock:
+            result = lock.execute(
+                "SELECT pg_try_advisory_xact_lock(hashtextextended(%s, 0)) AS acquired",
+                (f"zhrag import: {self.registry.database.schema}:{library}",),
+            ).fetchone()
+            assert result is not None
+            if not result["acquired"]:
+                raise ImportErrorResponse("import_busy", 409)
+            with self.registry.database.transaction() as db:
+                require_session(db, actor, admin=True)
+                if row := self._draft(db, actor, library, version):
+                    if row["request_fingerprint"] != request:
+                        raise ImportErrorResponse("idempotency_conflict", 409)
+                    return ImportDraft.from_row(row)
+                base = self.registry._state(db, library)
+                if base.generation != base_generation:
+                    raise ImportErrorResponse("stale_library_release", 409)
+            previous = self.registry.get(library, base.version) if base.version else None
+            release, summary = self._build(previous, plans)
+            draft = ImportDraft(version, base.version, base.generation, summary)
+            with self.registry.database.transaction() as db:
+                require_session(db, actor, admin=True)
+                if self.registry._state(db, library, lock=True) != base:
+                    raise ImportErrorResponse("stale_library_release", 409)
+                if self.registry._prepare(db, library, version, release):
+                    AuditEvent(
+                        "library.prepare",
+                        "library_release",
+                        version,
+                        version,
+                        actor.id,
+                        library_id=library,
+                    ).write(db)
+                db.execute(
+                    """INSERT INTO library_imports
+                    (library_id, version, actor_id, base_version, base_generation,
+                     request_fingerprint, summary) VALUES (%s,%s,%s,%s,%s,%s,%s)""",
+                    (
+                        library,
+                        version,
+                        actor.id,
+                        base.version,
+                        base.generation,
+                        request,
+                        json_text(summary),
+                    ),
+                )
+            return draft
+
+    def publish(self, actor: Principal, library: str, version: str) -> ReleaseState:
+        with self.registry.database.transaction() as db:
+            require_session(db, actor, admin=True)
+            row = self._draft(db, actor, library, version)
+        if row is None:
+            raise ImportErrorResponse("draft_not_found", 404)
+        draft = ImportDraft.from_row(row)
+        expected = ReleaseState(draft.base_version, None, draft.base_generation)
+        initial = self.registry.get(library, version) if draft.base_version is None else None
+        try:
+            return self.registry.switch(
+                actor,
+                library,
+                "register" if initial else "activate",
+                f"{version}-publish",
+                expected,
+                version=version,
+                initial=initial,
+            )
+        except ValueError as exc:
+            if str(exc) in {"stale_library_release", "idempotency_conflict"}:
+                raise ImportErrorResponse(str(exc), 409) from None
+            raise
+
+    def _build(
+        self, previous: Release | None, plans: tuple[DocumentPlan, ...]
+    ) -> tuple[Release, dict[str, Any]]:
+        with ExitStack() as stack:
+            documents: dict[str, Mapping[str, object]] = {}
+            scope = PERSONAL_LIBRARY_SCOPE
+            params = BM25Params()
+            source = None
+            if previous is not None:
+                state, index = previous.artifacts()
+                documents.update(state.documents)
+                scope = state.scope
+                params = index.params
+                connection = self.connections.resolve(previous.uri)
+                source = stack.enter_context(
+                    MilvusStore(connection.config(previous.collection, DENSE_WIDTH))
+                )
+                verify_physical_count(source, state)
+            files = []
+            changed = []
+            for plan in plans:
+                former = documents.get(plan.key)
+                row = {
+                    "document_sha256": plan.document_sha256,
+                    "metadata_fingerprint": plan.metadata_fingerprint,
+                    "chunk_ids": list(plan.chunk_ids),
+                }
+                action = "added" if former is None else "unchanged" if former == row else "updated"
+                files.append({"name": plan.path, "action": action, "chunks": len(plan.chunks)})
+                if action != "unchanged":
+                    documents.pop(plan.key, None)
+                    changed.append(plan)
+            if not changed:
+                raise ImportErrorResponse("nothing_changed", 409)
+            old_passages = _read_retained(source, documents) if source is not None else []
+            corpus = {passage.doc_id: passage.text for passage in old_passages}
+            inputs = {
+                chunk.chunk_id: chunk.contextual_text for plan in changed for chunk in plan.chunks
+            }
+            corpus.update(inputs)
+            sparse = build_sparse_index(corpus, params=params)
+            try:
+                vectors = dict(
+                    zip(inputs, self.embedder.embed_all(list(inputs.values())), strict=True)
+                )
+            except SystemExit:
+                raise ImportErrorResponse("embedding_failed", 502) from None
+            collection = f"zhrag_import_{uuid.uuid4().hex}"
+            target = stack.enter_context(MilvusStore(self.writer.config(collection, DENSE_WIDTH)))
+            if target.collection_exists():
+                raise ValueError("physical collection already exists")
+            target.ensure_collection()
+            if source is not None:
+                _copy_retained(source, target, old_passages, sparse)
+            for plan in changed:
+                documents[plan.key] = {
+                    "document_sha256": plan.document_sha256,
+                    "metadata_fingerprint": plan.metadata_fingerprint,
+                    "chunk_ids": list(plan.chunk_ids),
+                }
+                target.upsert(
+                    [
+                        ChunkRecord(
+                            chunk.chunk_id,
+                            chunk.contextual_text,
+                            tuple(vectors[chunk.chunk_id]),
+                            sparse.vector_for(chunk.chunk_id),
+                            plan.key,
+                            plan.document_sha256,
+                            chunk.ordinal,
+                            {
+                                **plan.metadata,
+                                "title": plan.path,
+                                "heading_path": " > ".join(chunk.heading_path),
+                                "approx_tokens": chunk.approx_tokens,
+                            },
+                        )
+                        for chunk in plan.chunks
+                    ]
+                )
+            if "://" in target.config.uri:
+                target.flush()
+            state = IngestState(
+                scope,
+                chunker_fingerprint(target_tokens=400, hard_max_tokens=600),
+                DOCUMENT_EMBEDDING_PROFILE,
+                sparse.index.fingerprint,
+                collection,
+                documents,
+            )
+            verify_publication(target, state, sparse.index)
+            release = Release(
+                self.locator,
+                collection,
+                investigation_snapshot(state),
+                json_text(state_payload(state)),
+                json_text(sparse_index_payload(sparse.index)),
+            )
+            return release, {"files": files, "documents": len(documents), "chunks": len(corpus)}
+
+
+def _read_retained(
+    store: MilvusStore, documents: Mapping[str, Mapping[str, object]]
+) -> list[Passage]:
+    ids: list[str] = []
+    for document in documents.values():
+        chunk_ids = document.get("chunk_ids")
+        if not isinstance(chunk_ids, list):
+            raise ValueError("active release has an invalid chunk manifest")
+        ids.extend(str(chunk_id) for chunk_id in chunk_ids)
+    passages: list[Passage] = []
+    for batch in batched(sorted(ids), 128, strict=False):
+        fetched = store.fetch(batch)
+        if tuple(passage.doc_id for passage in fetched) != batch:
+            raise ValueError("active release has missing passages")
+        passages.extend(fetched)
+    return passages
+
+
+def _copy_retained(
+    source: MilvusStore, target: MilvusStore, passages: list[Passage], sparse: SparseBuild
+) -> None:
+    for batch in batched(passages, 128, strict=False):
+        dense = source.fetch_dense_vectors([passage.doc_id for passage in batch])
+        target.upsert(
+            [
+                ChunkRecord(
+                    passage.doc_id,
+                    passage.text,
+                    dense[passage.doc_id],
+                    sparse.vector_for(passage.doc_id),
+                    passage.source_key,
+                    passage.document_sha256,
+                    passage.ordinal,
+                    passage.metadata,
+                )
+                for passage in batch
+            ]
+        )

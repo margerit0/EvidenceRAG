@@ -40,8 +40,10 @@ async function runRequest(path: string, signal: AbortSignal, body?: unknown): Pr
   const value = await response.json();
   if (!response.ok)
     throw new ApiError(
-      value.code ?? 'connection_lost',
-      '调查操作未完成，请查看当前状态后重试。',
+      value.code ?? value.detail?.code ?? 'connection_lost',
+      value.detail?.code === 'library_unpublished'
+        ? '此知识库还没有发布资料。请先发布一个版本。'
+        : '调查操作未完成，请查看当前状态后重试。',
       response.status,
     );
   return value;

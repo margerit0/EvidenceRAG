@@ -397,7 +397,7 @@ def _ask_response(
     )
 
 
-def create_app(  # noqa: PLR0915
+def create_app(  # noqa: PLR0912, PLR0915
     retriever: OnlineRetriever,
     *,
     info: ServiceInfo | None = None,
@@ -503,6 +503,10 @@ def create_app(  # noqa: PLR0915
         shared.identity.database.migrate()
         store = InvestigationStore(shared.identity.database)
         install_access(app, shared, store)
+        if shared.library_imports is not None:
+            from zhrag.service.library_imports import install_library_imports  # noqa: PLC0415
+
+            install_library_imports(app, shared.library_imports, set(shared.libraries))
         historical_runtime = shared.historical_runtime
 
         def historical_profile(

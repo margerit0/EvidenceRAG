@@ -3,6 +3,7 @@ import { Layers2 } from 'lucide-react';
 import { ApiError } from '../lib/api';
 import { getSession, signIn, signOut, type Session } from '../lib/session';
 import { Button } from './ui';
+import { LibraryImportButton } from './LibraryImport';
 
 export type WorkbenchSession = {
   session: Session;
@@ -146,6 +147,7 @@ export function SessionGate({ children }: { children: (scope: WorkbenchSession) 
           {session ? (
             <>
               <p>{session.user.username} 当前没有可访问的知识库。</p>
+              {session.library_imports && <LibraryImportButton />}
               <Button variant="outline" onClick={() => void logout()}>
                 退出登录
               </Button>

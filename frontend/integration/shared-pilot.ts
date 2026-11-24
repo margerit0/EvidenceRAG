@@ -15,7 +15,13 @@ const model = 'synthetic-pilot';
 const vector = [1, ...Array<number>(4095).fill(0)];
 export const unknownQuestion = '请模拟调用结果待定。';
 
-type ProviderInputs = { embedding: number; rerank: string[]; model: string[]; held: number };
+type ProviderInputs = {
+  embedding: number;
+  embeddingText: string[][];
+  rerank: string[];
+  model: string[];
+  held: number;
+};
 type Prompt = { question: string; evidence: { text: string }[]; candidates?: unknown[] };
 
 function modelReply(prompt: Prompt) {
@@ -48,10 +54,13 @@ function offlineProvider(inputs: ProviderInputs) {
       const body = JSON.parse(raw);
       let result: object;
       switch (request.url) {
-        case '/v1/embeddings':
+        case '/v1/embeddings': {
+          const texts: string[] = Array.isArray(body.input) ? body.input : [body.input];
           inputs.embedding++;
-          result = { data: [{ index: 0, embedding: vector }] };
+          inputs.embeddingText.push(texts);
+          result = { data: texts.map((_text, index) => ({ index, embedding: vector })) };
           break;
+        }
         case '/v1/rerank':
           inputs.rerank.push(JSON.stringify(body));
           result = {
@@ -155,6 +164,7 @@ export async function sharedPilot(
   id: string,
   output: string,
   fullRestore = false,
+  webImport = false,
 ) {
   const sourceRegistry = testRegistry('ZHRAG_TEST_DATABASE_URL');
   const restoreRegistry = process.env.ZHRAG_PILOT_RESTORE_DATABASE_URL
@@ -205,7 +215,13 @@ export async function sharedPilot(
       ...commandOptions,
       env: { ...fixtureEnv, ...(token && { ZHRAG_ADMIN_SESSION_TOKEN: token }) },
     });
-  const inputs: ProviderInputs = { embedding: 0, rerank: [], model: [], held: 0 };
+  const inputs: ProviderInputs = {
+    embedding: 0,
+    embeddingText: [],
+    rerank: [],
+    model: [],
+    held: 0,
+  };
   const provider = offlineProvider(inputs);
   let proxy: Server | undefined;
   let active: ReturnType<typeof backend> | undefined;
@@ -279,7 +295,12 @@ export async function sharedPilot(
         'scripts/serve.py',
         [
           ...(managed
-            ? ['--managed-libraries', 'all-staff', 'team-handbook']
+            ? [
+                '--managed-libraries',
+                'all-staff',
+                'team-handbook',
+                ...(webImport ? ['--web-import-uri', path.join(output, 'web-import.db')] : []),
+              ]
             : ['--libraries', path.join(output, 'libraries.json')]),
           '--env',
           envPath,

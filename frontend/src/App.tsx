@@ -45,6 +45,7 @@ import {
 import { Inspector } from './components/Inspector';
 import { DecisionDetails } from './components/DecisionDetails';
 import { SessionGate, type WorkbenchSession } from './components/SessionGate';
+import { LibraryImportButton } from './components/LibraryImport';
 import { InvestigationControls } from './components/InvestigationControls';
 import { ExecutionGraph } from './components/ExecutionGraph';
 import {
@@ -581,6 +582,9 @@ function Workbench({ shared }: { shared?: WorkbenchSession }) {
               {shared ? (
                 <>
                   <span className="session-user">{shared.session.user.username}</span>
+                  {shared.session.library_imports && (
+                    <LibraryImportButton preferredLibrary={shared.libraryId} />
+                  )}
                   <Button variant="ghost" size="sm" onClick={shared.onSignOut}>
                     退出登录
                   </Button>

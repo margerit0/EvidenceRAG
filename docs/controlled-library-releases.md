@@ -1,5 +1,7 @@
 # 知识库受控发布、更新和回滚
 
+也可在工作台[导入 Markdown 和纯文本](web-library-import.md)，确认后走同一套发布流程。
+
 ## 登记现有索引
 
 在指定 worktree 的仓库根执行。先停用以 `--libraries` 启动的旧共享服务及索引写入进程，然后备份 PostgreSQL 和已发布的 Milvus 数据。以下命令沿用共享服务的 `ZHRAG_DATABASE_URL` 和已启用的管理员账号。登记时使用当前服务对应的两份原始产物，以便旧调查能沿原快照继续。

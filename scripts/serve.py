@@ -41,8 +41,9 @@ from zhrag.ingest import IngestState
 from zhrag.investigation_store import fingerprint
 from zhrag.io_utils import read_json, read_jsonl
 from zhrag.lexical import SparseIndex
+from zhrag.library_imports import PERSONAL_LIBRARY_SCOPE, LibraryImports
 from zhrag.library_releases import ReleaseRegistry
-from zhrag.milvus_connections import MilvusConnections
+from zhrag.milvus_connections import MilvusConnections, normalize_milvus_locator
 from zhrag.postgres import Postgres
 from zhrag.retrieval.online import OnlineRetriever, OnlineSettings, PassageReranker
 from zhrag.service.access import LibraryRuntime, SharedService
@@ -66,6 +67,14 @@ QUERY_PROMPT = (
 RERANK_INSTRUCTION = (
     "Given a Chinese question about TiDB, retrieve documentation passages that "
     "contain the evidence needed to answer it."
+)
+PERSONAL_QUERY_PROMPT = (
+    "Instruct: Given a question, retrieve passages from the knowledge library that answer it"
+    "\nQuery:"
+)
+PERSONAL_RERANK_INSTRUCTION = (
+    "Given a question, retrieve passages from the knowledge library that contain "
+    "the evidence needed to answer it."
 )
 
 
@@ -171,6 +180,12 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="serve these PostgreSQL-managed knowledge libraries",
     )
     parser.add_argument("--origin", help="external origin, e.g. https://rag.example.com")
+    parser.add_argument("--web-import-uri", help="enable admin uploads into this Milvus locator")
+    parser.add_argument(
+        "--web-import-writer-connections",
+        type=Path,
+        help="Milvus write connection JSON for web imports",
+    )
     parser.add_argument(
         "--agent-model",
         dest="agent_models",
@@ -357,6 +372,7 @@ def _settings(
     *,
     no_rerank: bool,
     cached_query: bool = False,
+    personal: bool = False,
     output_limit: int = 10,
 ) -> OnlineSettings:
     if cached_query and not no_rerank:
@@ -371,6 +387,13 @@ def _settings(
     elif no_rerank:
         profile_name = NO_RERANK_SERVICE_PROFILE
         rerank_profile = NO_RERANK_PROFILE
+    if personal:
+        if cached_query:
+            raise ValueError("personal libraries require live query embeddings")
+        profile_name = "personal-docs-rrf10-v1" if no_rerank else "personal-docs-rrf10-rerank-v1"
+        embedding_profile = "qwen3-embedding-8b-personal-query-4096-v1"
+        if not no_rerank:
+            rerank_profile = "qwen3-reranker-8b-personal-v1"
     return OnlineSettings.product(
         profile_name=profile_name,
         embedding_profile=embedding_profile,
@@ -456,8 +479,8 @@ def _verify_store(
 def _build_retriever(
     args: argparse.Namespace,
     *,
-    state: IngestState,
-    index: SparseIndex,
+    state: IngestState | None,
+    index: SparseIndex | None,
     store: MilvusStore,
 ) -> tuple[OnlineRetriever, ServiceInfo]:
     # Provider imports stay below the artifact and Milvus validation boundary so
@@ -473,12 +496,18 @@ def _build_retriever(
         SparseQueryAdapter,
     )
 
-    if args.alias is None:
+    if state is None:
+        published_chunk_count = None
+    elif args.alias is None:
+        assert index is not None
         verify_publication(store, state, index)
         published_chunk_count = index.document_count
     else:
         published_chunk_count = _verify_store(store, alias=args.alias, state=state)
     cached_query = args.query_cache is not None
+    personal = state is None or state.scope == PERSONAL_LIBRARY_SCOPE
+    query_prompt = PERSONAL_QUERY_PROMPT if personal else QUERY_PROMPT
+    rerank_instruction = PERSONAL_RERANK_INSTRUCTION if personal else RERANK_INSTRUCTION
     client_contract: dict[str, Any] = {
         "contract": "retrieval-clients-v1",
         "transport": DIRECT_CONTRACT,
@@ -513,7 +542,7 @@ def _build_retriever(
         embedding_client = EmbeddingClient(
             embedding_config, transport=embedding_transport, log=lambda _message: None
         )
-        embedding = DenseQueryAdapter(embedding_client, prompt=QUERY_PROMPT, dimensions=DENSE_WIDTH)
+        embedding = DenseQueryAdapter(embedding_client, prompt=query_prompt, dimensions=DENSE_WIDTH)
         client_contract["embedding"] = {
             "model": embedding_config.model,
             "endpoint": embedding_config.url,
@@ -523,7 +552,7 @@ def _build_retriever(
             "attempts": embedding_client.retries,
             "backoff": [backoff_seconds(i) for i in range(embedding_client.retries)],
         }
-    settings = _settings(no_rerank=args.no_rerank, cached_query=cached_query)
+    settings = _settings(no_rerank=args.no_rerank, cached_query=cached_query, personal=personal)
     reranker: PassageReranker
     if args.no_rerank:
         reranker = _IdentityReranker()
@@ -546,12 +575,12 @@ def _build_retriever(
             log=lambda _message: None,
         )
         reranker = RerankAdapter(
-            RerankClient(rerank_config, rerank_http), instruction=RERANK_INSTRUCTION
+            RerankClient(rerank_config, rerank_http), instruction=rerank_instruction
         )
         client_contract["rerank"] = {
             "model": rerank_config.model,
             "endpoint": rerank_http.url,
-            "instruction": RERANK_INSTRUCTION,
+            "instruction": rerank_instruction,
             "transport": asdict(rerank_transport),
             "attempts": rerank_http.retries,
             "backoff": [backoff_seconds(i) for i in range(rerank_http.retries)],
@@ -559,7 +588,7 @@ def _build_retriever(
     retriever = OnlineRetriever(
         settings=settings,
         dense_encoder=embedding,
-        sparse_encoder=SparseQueryAdapter(index),
+        sparse_encoder=SparseQueryAdapter(index) if index is not None else _UnpublishedSparse(),
         store=store,
         reranker=reranker,
         configuration_fingerprint=fingerprint(client_contract),
@@ -647,6 +676,45 @@ def _assemble_libraries(
     return runtimes
 
 
+class _UnpublishedSparse:
+    def encode(self, _query: str) -> tuple[()]:
+        raise RuntimeError("cannot query an unpublished library")
+
+
+def _configure_imports(
+    args: argparse.Namespace, registry: ReleaseRegistry, connections: MilvusConnections
+) -> LibraryImports | None:
+    if args.web_import_uri is None:
+        if args.web_import_writer_connections is not None:
+            raise ValueError("writer connections require web import to be enabled")
+        return None
+    if not args.managed_libraries or args.query_cache is not None:
+        raise ValueError("web import requires managed libraries and live embedding")
+
+    from zhrag.providers.direct import DirectTransport  # noqa: PLC0415
+    from zhrag.providers.embedding import (  # noqa: PLC0415
+        EmbeddingClient,
+        EmbeddingConfig,
+        load_env,
+    )
+
+    locator = normalize_milvus_locator(args.web_import_uri)
+    reader = connections.resolve(locator)
+    writer = MilvusConnections.read(args.web_import_writer_connections).resolve(
+        locator, require_mapping="://" in reader.uri
+    )
+    if (reader.uri, reader.database) != (writer.uri, writer.database):
+        raise ValueError("the reader and writer must resolve to the same import storage")
+    writer.config("zhrag_import", DENSE_WIDTH)
+    client = EmbeddingClient(
+        EmbeddingConfig.from_env(load_env(args.env)),
+        transport=DirectTransport(25),
+        retries=1,
+        log=lambda _message: None,
+    )
+    return LibraryImports(registry, connections, locator, writer, client)
+
+
 class _ManagedRuntimes:
     def __init__(
         self,
@@ -654,8 +722,11 @@ class _ManagedRuntimes:
         args: argparse.Namespace,
         stack: ExitStack,
         connections: MilvusConnections,
+        imports: LibraryImports | None,
     ):
         self.registry = registry
+        self.imports = imports
+        self.unpublished: LibraryRuntime | None = None
         self.args = argparse.Namespace(**vars(args))
         self.args.alias = None
         self.stack = stack
@@ -691,9 +762,21 @@ class _ManagedRuntimes:
 
     def current(self, library: str) -> LibraryRuntime:
         version = self.registry.active(library).version
-        if version is None:
+        if version is not None:
+            return self.load(library, version)
+        if self.imports is None:
             raise ValueError("managed knowledge library has no active release")
-        return self.load(library, version)
+        with self.lock:
+            if self.unpublished is None:
+                # Provide the configured UI capabilities before the first upload.
+                # SharedService.select guards queries until a release is active.
+                connection = self.connections.resolve(self.imports.locator)
+                store = MilvusStore(connection.config("zhrag_unpublished", DENSE_WIDTH))
+                self.stack.callback(store.close)
+                retriever, _ = _build_retriever(self.args, state=None, index=None, store=store)
+                models = _build_agent_models(self.args, retriever, index_identity="unpublished")
+                self.unpublished = LibraryRuntime(retriever, "unpublished", models)
+            return self.unpublished
 
     def historical(self, library: str, version: str | None, snapshot: str) -> LibraryRuntime:
         version = version or self.registry.version_for_snapshot(library, snapshot)
@@ -702,7 +785,8 @@ class _ManagedRuntimes:
     def readiness(self) -> None:
         for library in self.args.managed_libraries:
             runtime = self.current(library)
-            assert runtime.version is not None
+            if runtime.version is None:
+                continue
             store, expected = self.indexes[(library, runtime.version)]
             if store.count() != expected:
                 raise ValueError("active Milvus collection row count changed")
@@ -711,7 +795,14 @@ class _ManagedRuntimes:
 def _configure_app(args: argparse.Namespace, stack: ExitStack) -> tuple[ServiceInfo, Any]:
     loopback = args.host in {"127.0.0.1", "::1", "localhost"}
     if args.local:
-        if not loopback or args.libraries or args.managed_libraries or args.origin:
+        if (
+            not loopback
+            or args.libraries
+            or args.managed_libraries
+            or args.origin
+            or args.web_import_uri is not None
+            or args.web_import_writer_connections is not None
+        ):
             raise ValueError("anonymous local mode requires a loopback bind")
         state, index = _load_published_artifacts(args.artifacts)
         store = MilvusStore(MilvusConfig(args.uri, state.collection_name, DENSE_WIDTH))
@@ -740,11 +831,18 @@ def _configure_app(args: argparse.Namespace, stack: ExitStack) -> tuple[ServiceI
     identity.database.migrate()
     registry = ReleaseRegistry(identity.database)
     connections = MilvusConnections.from_env()
+    imports = _configure_imports(args, registry, connections)
     if args.managed_libraries:
-        managed = _ManagedRuntimes(registry, args, stack, connections)
+        managed = _ManagedRuntimes(registry, args, stack, connections, imports)
         libraries = {library: managed.current(library) for library in args.managed_libraries}
         shared = SharedService(
-            identity, libraries, origin, managed.current, managed.historical, managed.readiness
+            identity,
+            libraries,
+            origin,
+            managed.current,
+            managed.historical,
+            managed.readiness,
+            library_imports=imports,
         )
     else:
         library_indexes = _library_indexes(args.libraries)

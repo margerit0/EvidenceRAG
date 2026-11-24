@@ -292,6 +292,8 @@ def plan_document(
     target_tokens: int = 400,
     hard_max_tokens: int = 600,
     verify_blob_sha1: bool = True,
+    namespace: str = DEFAULT_NAMESPACE,
+    identity_path: str | None = None,
 ) -> DocumentPlan:
     """Verify one document's bytes against the manifest, then chunk it."""
     if len(data) != document.size:
@@ -316,7 +318,7 @@ def plan_document(
         target_tokens=target_tokens,
         hard_max_tokens=hard_max_tokens,
     )
-    key = document.key
+    key = source_key(identity_path or document.path, namespace=namespace)
     planned = tuple(_plan_chunk(key, chunk) for chunk in chunks)
     ids = [chunk.chunk_id for chunk in planned]
     if len(set(ids)) != len(ids):
@@ -426,18 +428,19 @@ def parse_state(raw: object, *, source: str = "document manifest") -> IngestStat
 
 def write_state(path: str | Path, state: IngestState) -> None:
     """Write a state file. Callers must only do this after a verified build."""
-    write_json(
-        path,
-        {
-            "schema": STATE_SCHEMA,
-            "scope": state.scope,
-            "chunker_fingerprint": state.chunker_fingerprint,
-            "embedding_profile": state.embedding_profile,
-            "sparse_fingerprint": state.sparse_fingerprint,
-            "collection_name": state.collection_name,
-            "documents": {key: dict(value) for key, value in state.documents.items()},
-        },
-    )
+    write_json(path, state_payload(state))
+
+
+def state_payload(state: IngestState) -> dict[str, object]:
+    return {
+        "schema": STATE_SCHEMA,
+        "scope": state.scope,
+        "chunker_fingerprint": state.chunker_fingerprint,
+        "embedding_profile": state.embedding_profile,
+        "sparse_fingerprint": state.sparse_fingerprint,
+        "collection_name": state.collection_name,
+        "documents": {key: dict(value) for key, value in state.documents.items()},
+    }
 
 
 def diff_documents(

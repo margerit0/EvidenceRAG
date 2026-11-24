@@ -521,3 +521,204 @@ test('managed library releases pin investigations and preserve authorization acr
     await pilot.dispose();
   }
 });
+
+test('admin imports personal files, reviews the prepared release, and publishes explicitly', async ({
+  browser,
+  page,
+  request,
+}, info) => {
+  test.skip(info.project.name !== 'shared-pilot', 'requires real Milvus and PostgreSQL');
+  const pilot = await sharedPilot(
+    request,
+    randomUUID().replaceAll('-', ''),
+    info.outputPath('fixture'),
+    false,
+    true,
+  );
+  const { url, inputs } = pilot;
+  const guest = await browser.newPage({ ignoreHTTPSErrors: true });
+  const reader = await browser.newPage({ ignoreHTTPSErrors: true });
+  const handbook = '/api/admin/imports/team-handbook';
+  const first = '玄鹭灯塔旧方案代号为煤晶-426。';
+  const second = '玄鹭灯塔新方案代号为碧砂-938。';
+  const retained = '余弦车间的通风检查安排在每月第二个工作日。';
+  const publicText = '雨港展馆每周一闭馆维护。';
+  const filename = '玄鹭灯塔.txt';
+  const draftPath = (library = handbook) => library + '/import-' + randomUUID().replaceAll('-', '');
+  const file = (name: string, text: string) => ({
+    name,
+    mimeType: 'text/plain',
+    buffer: Buffer.from(text, 'utf8'),
+  });
+  const draft = (generation: number, name: string, text: string) => ({
+    base_generation: generation,
+    files: [{ name, text }],
+  });
+  const adminPost = (path: string, data?: object) =>
+    page.request.post(url + path, data ? { data } : undefined);
+  const search = (user: Page, library: string, query = '玄鹭灯塔方案代号') =>
+    user.request.post(url + '/api/search', { data: { library_id: library, query } });
+  const dialog = page.getByRole('dialog', { name: '导入资料' });
+
+  async function chooseImportTarget() {
+    await page.getByRole('button', { name: '导入资料' }).click();
+    await dialog.getByLabel('知识库').selectOption('team-handbook');
+  }
+
+  async function prepare(files: ReturnType<typeof file>[]) {
+    await dialog.getByLabel('选择文件').setInputFiles(files);
+    const response = page.waitForResponse(
+      (res) => res.url().includes(handbook + '/import-') && res.request().method() === 'POST',
+    );
+    await dialog.getByRole('button', { name: '准备导入', exact: true }).click();
+    const result = await response;
+    expect(result.status(), await result.text()).toBe(201);
+    return result.json();
+  }
+
+  async function publish(version: string) {
+    const response = page.waitForResponse(url + handbook + '/' + version + '/publish');
+    await dialog.getByRole('button', { name: '确认发布' }).click();
+    expect((await response).status()).toBe(200);
+    await expect(dialog.getByText('已发布 ' + version + '。')).toBeVisible();
+  }
+
+  try {
+    await pilot.startManaged();
+    const anonymous = await request.get(url + handbook);
+    expect(anonymous.status()).toBe(401);
+    await Promise.all([page, guest, reader].map((tab) => tab.goto(url + '/workbench/')));
+    await signIn(page, 'pilot-admin');
+    await signIn(guest, 'pilot-a');
+    await signIn(reader, 'pilot-b');
+    await expect(guest.getByRole('button', { name: '导入资料' })).toHaveCount(0);
+    expect(
+      (await guest.request.post(url + draftPath(), { data: { invalid: true } })).status(),
+    ).toBe(403);
+    expect((await search(reader, 'team-handbook')).status()).toBe(409);
+
+    const bad = await adminPost(draftPath(), draft(0, '标本.pdf', retained));
+    expect(bad.status()).toBe(422);
+    expect(await bad.json()).toMatchObject({ code: 'unsupported_file' });
+    const large = await adminPost(draftPath(), draft(0, '太长.txt', 'x'.repeat(128 * 1024 + 1)));
+    expect(large.status()).toBe(413);
+    expect(inputs.embedding).toBe(0);
+
+    const publicPath = draftPath('/api/admin/imports/all-staff');
+    const publicDraft = await adminPost(publicPath, draft(0, '开放时间.md', publicText));
+    expect(publicDraft.status(), await publicDraft.text()).toBe(201);
+    expect((await adminPost(publicPath + '/publish')).status()).toBe(200);
+
+    await chooseImportTarget();
+    await expect(dialog.getByText('当前版本 尚未发布')).toBeVisible();
+    const v1 = await prepare([file(filename, first), file('通风排班.md', retained)]);
+    await expect(dialog.getByRole('region', { name: '导入预览' })).toContainText(filename);
+    await expect(dialog.getByText('发布后的知识库共有 2 份文档、2 个段落。')).toBeVisible();
+    expect((await search(reader, 'team-handbook')).status()).toBe(409);
+
+    await pilot.stop();
+    await pilot.start();
+    await page.reload();
+    await chooseImportTarget();
+    await expect(dialog.getByRole('region', { name: '导入预览' })).toContainText(filename);
+    await publish(v1.version);
+    expect(await (await adminPost(handbook + '/' + v1.version + '/publish')).json()).toMatchObject({
+      version: v1.version,
+      generation: 1,
+    });
+
+    await chooseHandbook(reader);
+    const old = await startInvestigation(reader, '玄鹭灯塔方案代号是什么？');
+    expect(old.library_release).toBe(v1.version);
+    await expect(reader.locator('.answer-body')).toContainText('煤晶-426');
+
+    const embedCount = inputs.embedding;
+    const replayPath = handbook + '/' + v1.version;
+    const replay = await adminPost(replayPath, {
+      base_generation: 0,
+      files: [
+        { name: '通风排班.md', text: retained },
+        { name: filename, text: first },
+      ],
+    });
+    expect(replay.status()).toBe(201);
+    expect(await replay.json()).toEqual(v1);
+    expect(inputs.embedding).toBe(embedCount);
+
+    const v2 = await prepare([file(filename, second)]);
+    const embeddingInputs = inputs.embeddingText.slice(embedCount).flat();
+    expect(embeddingInputs).toHaveLength(1);
+    expect(embeddingInputs[0]).toContain(second);
+    expect(embeddingInputs[0]).not.toContain(retained);
+    await expect(dialog.getByRole('region', { name: '导入预览' })).toContainText('更新');
+    expect(await (await search(reader, 'team-handbook')).text()).toContain('煤晶-426');
+    const competing = draftPath();
+    expect((await adminPost(competing, draft(1, '排练通知.md', retained))).status()).toBe(201);
+    await publish(v2.version);
+    const stale = await adminPost(competing + '/publish');
+    expect(stale.status()).toBe(409);
+    expect(await stale.json()).toMatchObject({ code: 'stale_library_release' });
+
+    const current = await startInvestigation(reader, '玄鹭灯塔方案代号是什么？');
+    expect(current.library_release).toBe(v2.version);
+    await expect(reader.locator('.answer-body')).toContainText('碧砂-938');
+    const evidence = await reader.request.get(
+      url + '/api/investigations/' + old.run_id + '/citations/1',
+    );
+    expect(await evidence.text()).toContain('煤晶-426');
+    const passages = await (await search(reader, 'team-handbook', '余弦车间的通风检查')).text();
+    expect(passages).toContain(retained);
+    expect(passages).toContain(second);
+    expect(passages).not.toContain(first);
+
+    expect((await search(guest, 'team-handbook')).status()).toBe(403);
+    const calls = { rerank: inputs.rerank.length, model: inputs.model.length };
+    await startInvestigation(guest, '雨港展馆何时维护？');
+    await expect(guest.locator('.answer-body')).toContainText(publicText);
+    for (const samples of [inputs.rerank.slice(calls.rerank), inputs.model.slice(calls.model)]) {
+      expect(samples.length).toBeGreaterThan(0);
+      expect(samples.join('')).not.toMatch(/煤晶-426|碧砂-938/);
+    }
+    const token = (await page.context().cookies(url)).find(
+      (c) => c.name === 'zhrag_session',
+    )!.value;
+    expect(
+      await pilot.release(
+        token,
+        'rollback',
+        'team-handbook',
+        '--expect',
+        v2.version,
+        '--generation',
+        '2',
+        '--request-id',
+        'web-import-rollback',
+      ),
+    ).toMatchObject({ code: 0, receipt: { version: v1.version, generation: 3 } });
+    expect(await (await search(reader, 'team-handbook')).text()).toContain('煤晶-426');
+    expect(
+      await (
+        await reader.request.get(url + '/api/investigations/' + current.run_id + '/citations/1')
+      ).text(),
+    ).toContain('碧砂-938');
+    const audit = await page.request.get(url + '/api/admin/audit?library_id=team-handbook');
+    const { events } = await audit.json();
+    expect(
+      events
+        .filter(({ action }: { action: string }) =>
+          ['library.register', 'library.activate', 'library.rollback'].includes(action),
+        )
+        .map(({ action, resource_id }: { action: string; resource_id: string }) => [
+          action,
+          resource_id,
+        ]),
+    ).toEqual([
+      ['library.rollback', v1.version],
+      ['library.activate', v2.version],
+      ['library.register', v1.version],
+    ]);
+  } finally {
+    await Promise.all([reader.close(), guest.close()]);
+    await pilot.dispose();
+  }
+});

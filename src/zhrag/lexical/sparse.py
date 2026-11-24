@@ -225,20 +225,20 @@ def write_sparse_index(path: str | Path, index: SparseIndex) -> None:
     indexes are only meaningful against the vocabulary the documents were encoded
     with. The file is derived data and stays gitignored.
     """
-    write_json(
-        path,
-        {
-            "schema": SPARSE_INDEX_SCHEMA,
-            "fingerprint": index.fingerprint,
-            "document_count": index.document_count,
-            "average_document_length": index.average_document_length,
-            "k1": index.params.k1,
-            "b": index.params.b,
-            "terms": list(index.terms),
-            "inverse_document_frequency": list(index.inverse_document_frequency),
-        },
-        indent=None,
-    )
+    write_json(path, sparse_index_payload(index), indent=None)
+
+
+def sparse_index_payload(index: SparseIndex) -> dict[str, object]:
+    return {
+        "schema": SPARSE_INDEX_SCHEMA,
+        "fingerprint": index.fingerprint,
+        "document_count": index.document_count,
+        "average_document_length": index.average_document_length,
+        "k1": index.params.k1,
+        "b": index.params.b,
+        "terms": list(index.terms),
+        "inverse_document_frequency": list(index.inverse_document_frequency),
+    }
 
 
 def read_sparse_index(path: str | Path) -> SparseIndex:
