@@ -151,6 +151,9 @@ def _default_client_factory(
 ) -> _VendorClient:
     module = _load_pymilvus()
     kwargs: dict[str, object] = {"uri": uri, "db_name": database}
+    if "://" not in uri and uri.endswith(".db"):
+        # Milvus Lite rejects idle pings from the SDK with too_many_pings.
+        kwargs["grpc_options"] = {"grpc.keepalive_permit_without_calls": 0}
     if token is not None:
         kwargs["token"] = token
     if timeout is not None:

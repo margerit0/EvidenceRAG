@@ -1,20 +1,34 @@
-# EvidenceRAG：中文技术文档 RAG 与可追溯 Agent 工作台
+# EvidenceRAG · 带原文引用的中文知识库问答
 
-面向 TiDB 中文技术文档的检索与问答系统，结合 **BM25、Qwen3 向量检索、RRF 融合与模型重排**，支持带引用的单轮问答，以及按需搜索、读取证据、**可暂停与恢复的文档调查 Agent**。
+想核对上线审批流程，或从操作手册里找故障处理步骤？在 EvidenceRAG 里选一个有权访问的知识库，用中文提问，再点开答案中的引用核对原文。复杂问题可以发起调查，查看系统查过哪些资料，也可以在同一条记录里补充信息、暂停后再继续。
 
-提供 React 可视化工作台，展示工具调用、执行进度与引用原文；通过 CRUD-RAG 与 TiDB 领域评测，对检索策略、向量维度和重排窗口进行可复现的实验验证。
+[管理自己的资料](#在工作台管理资料) · [团队使用](#团队使用与权限) · [看演示](#调查工作台) · [实测效果](#实测效果) · [安装与配置](#快速开始) · [技术实现](#调查与检索流程)
 
-[调查工作台](#调查工作台) · [暂停与恢复](#可暂停可恢复的文档调查) · [调查与检索流程](#调查与检索流程) · [项目亮点](#项目亮点) · [实测效果](#实测效果) · [快速开始](#快速开始) · [核心工程](#核心工程) · [关键取舍](#关键取舍) · [详细评估](docs/evaluation.md)
+## 在工作台管理资料
+
+连接已配置资料管理的服务后，管理员可以在网页上维护个人资料或团队手册。
+
+1. **导入或更新**。登录后打开「资料管理」，选择知识库，上传 Markdown（`.md`）或纯文本（`.txt`），点击「准备导入」。预览会列出新增、更新和未变化的文件。
+2. **检查并发布**。核对预览后点击「确认发布」，新调查即可使用这版资料。在「已发布资料」可查看当前版本、文件清单和每份文件的段落数。
+3. **移除或回滚**。勾选过时文件，点击「准备移除」，核对后再确认发布。需要恢复上一版时，选择「回滚版本」，检查将切回的版本后点击「确认回滚」。
+
+每次调查都沿用发起时的资料版本。只要仍有权限，用户就可以从历史调查打开当时的原文。首次配置和文件要求见[网页资料管理指南](docs/web-library-import.md)。
+
+## 团队使用与权限
+
+团队成员使用分配的账号登录。全员库向有效账号开放，受限库需要单独授权。每次调查只查选中的库。在有权限的库中，成员只能查看自己发起的调查。继续调查或打开历史引用时，系统会重新检查当前权限。
+
+管理员可以查询登录、授权变更、发布、回滚和关键调查操作的记录。项目已用合成资料和模拟模型服务完成本机试点验收，覆盖账号隔离、撤权、发布与回滚，以及在备用环境恢复账号、权限、调查记录和各版资料。相关配置与验收步骤见[账号、权限与审计](docs/identity-access-audit-p0.md)和[内网试点与备份恢复](docs/managed-pilot-deployment.md)。
 
 ## 调查工作台
 
-从问题到带引用的答案，工作台展示每次搜索、证据读取与执行状态。点击引用对照原文，选择流程节点或时间线记录查看单次调用详情。
+拿到工作台地址后，登录并选择知识库，输入问题后点击「开始调查」。想先看效果，可以看下面的短片，或[启动模拟演示](#体验调查工作台)。
 
 https://github.com/user-attachments/assets/e1843ec2-c3ca-41f5-a6b0-4ac07b9a07d5
 
 [下载演示视频（51.5 秒，含配乐）](docs/resumable-promo/versions/v02/final/evidencerag-resumable-v02.mp4) · [视频源码与复现说明](docs/resumable-promo/README.md)
 
-*原创合成演示 · 流程已压缩。展示连接服务、追问与补充、暂停与继续、服务重启后重连，以及检查器的步骤详情、同类调用切换、证据原文与运行概览；无需密钥，不调用模型，不代表真实模型响应速度。*
+*短片使用原创合成资料，展示追问、补充信息、暂停后继续，以及打开引用原文。*
 
 <details>
 <summary>查看服务连接与模型选择</summary>
@@ -261,7 +275,9 @@ uv run --extra service --extra milvus --with milvus-lite==3.2.0 \
 
 ### 启用文档调查
 
-完成上面的文档索引和 embedding/rerank 配置，并在本地 `.env` 配置 `LLM_BASE_URL`、`LLM_API_KEY`、`LLM_MODEL_NAME` 后，使用以下命令启动后端：
+从空库开始上传文件，请按[网页资料管理的首次配置](docs/web-library-import.md#第一次使用)启动支持资料管理的服务。已有共享库可按[受控发布指南](docs/controlled-library-releases.md)登记现有版本。团队部署见[内网试点指南](docs/managed-pilot-deployment.md)。
+
+使用已发布的索引启动调查服务时，完成 embedding/rerank 配置，在本地 `.env` 设置 `LLM_BASE_URL`、`LLM_API_KEY`、`LLM_MODEL_NAME`，然后启动后端。
 
 ```bash
 uv run --extra service --extra milvus --with milvus-lite==3.2.0 \
@@ -280,7 +296,10 @@ uv run --extra service --extra milvus --with milvus-lite==3.2.0 \
 | 文档处理 | 按 Markdown 标题分块，合并过短内容，保护代码块和表格 |
 | 检索与重排 | 字符 bigram BM25 + Qwen3-Embedding-8B；RRF 合并排名，Qwen3-Reranker-8B 重排 |
 | 增量与缓存 | 内容哈希识别变化，复用未变化的文档向量；模型结果缓存可断点续跑 |
-| 索引发布 | 先构建新版本、校验后切换别名；词表与索引状态校验不一致时拒绝启动 |
+| 索引发布 | 本地索引构建并校验后切换别名，服务启动时核对词表与索引状态。受控库在 PostgreSQL 中切换生效版本，并记录发布及回滚操作 |
+| 身份、授权与审计 | PostgreSQL 保存账号、会话和库级授权。后端在检索、调查及交付证据时检查访问权限，并记录关键操作 |
+| 网页资料管理 | 管理员查看已发布资料，预览导入或移除变更，确认后发布，也可回滚到上一生效版本 |
+| 试点备份与恢复 | 一并备份 PostgreSQL 数据和 Milvus 各版资料，并在独立环境中验证访问权限、旧引用和新检索 |
 | 接口解耦 | 通过统一接口替换模型服务和数据库；Milvus Lite 已验证，TiDB 适配器仍待真实实例验证 |
 | HTTP 与进度 | 独立检索、单轮问答与文档调查各有接口；调查实时推送执行进度，检索各阶段与生成耗时分别记录 |
 | 检索失败定位 | 离线检查相关资料未进入候选，还是已找到但排名过低；分类汇总，帮助判断应改进资料检索还是结果排序 |
@@ -303,14 +322,14 @@ uv run --extra service --extra milvus --with milvus-lite==3.2.0 \
 | `src/zhrag/answering.py` | 单轮证据问答：完整段落预算、引用来源校验、拒答与故障分离 | 合同见 [docs/answering.md](docs/answering.md) |
 | `src/zhrag/agent.py` | 受限调查循环、证据读取与执行预算；可选需求规划、覆盖门禁和答案复核 | `agent_planning.py`、`agent_answer_review.py`；合同见 [docs/agent.md](docs/agent.md) |
 | `src/zhrag/service/` | FastAPI 应用、调查 SSE、脱敏检索 trace 合同、HTTP 基准 | `app.py`、`agent_stream.py`、`observability.py`、`bench.py`、`static/index.html` |
-| `frontend/` | React 调查工作台：执行流程、调用记录、引用阅读与模型选择 | 使用方式见 [docs/frontend.md](docs/frontend.md) |
+| `frontend/` | React 工作台，提供调用记录、引用阅读、模型选择、登录与资料管理 | 使用方式见 [docs/frontend.md](docs/frontend.md) |
 | `src/zhrag/eval/` | 指标（R@k / MRR / nDCG / bootstrap CI / 精确 McNemar / Holm）、CRUD-RAG 语料重建、TiDB 合成评测集生成、pooling、qrels 与质量报告 | `metrics.py`、`crud.py`、`qgen.py`、`pool.py`、`tidb_quality.py` |
 | `src/zhrag/eval/agent_*.py` | 任务草稿与引文核验、单轮问答 / 固定流程 / Agent 对照、审核后生成质量报告 | `agent_task_drafts.py`、`agent_comparison.py`、`agent_review.py` |
 | `src/zhrag/eval/tidb_bad_cases.py` | 根据固定的检索结果与相关性标注，区分未召回和排序失败，输出聚合报告 | 命令入口：`scripts/evaluate_tidb_bad_cases.py` |
 | `src/zhrag/ingest.py` | manifest 校验、内容哈希变更检测、文档级增量 | — |
 | `src/zhrag/io_utils.py`、`tokens.py` | 唯一的 UTF-8 文件出入口；按 Qwen3 tokenizer 标定的 token 估算 | — |
 | `scripts/` | 构建、评测、基准、文档同步的命令行入口，付费步骤全部需显式开启 | `build_index.py`、`serve.py`、`evaluate_*.py`、`sync_*_docs.py` |
-| `tests/` | 全部使用合成数据，不需要 API key、语料或数据库 | — |
+| `tests/` | 使用合成数据，持久调查和权限集成测试使用专用 PostgreSQL | — |
 
 </details>
 
@@ -372,7 +391,7 @@ CRUD-RAG 新闻基准用于可重复的方案对照，TiDB 评测则检查最终
 <details>
 <summary><b>为什么不用 LangChain / LlamaIndex？</b></summary>
 
-项目需要明确控制候选排序、缓存对应的数据和配置、生成重试和调查预算。当前用统一接口（Python Protocol）连接检索、存储与模型，用显式循环编排文档调查，让这些行为能够独立测试，并纳入配置与运行记录。模型、存储和时钟都可替换为测试实现，默认 CI 无需 API key、语料或真实数据库。
+项目需要明确控制候选排序、缓存对应的数据和配置、生成重试和调查预算。当前用统一接口（Python Protocol）连接检索、存储与模型，用显式循环编排文档调查，让这些行为能够独立测试，并纳入配置与运行记录。模型、存储和时钟都可替换为测试实现。CI 使用合成资料和模型替身，持久调查与权限的集成测试连接临时 PostgreSQL。
 
 代价是自行维护流程编排和适配代码。现有固定检索流程与受限调查循环可以由这层代码覆盖，因此暂未引入通用框架。后续增加工具或复杂工作流时，会根据维护成本重新评估框架，同时保留已有的排序、预算和评测合同。详见[架构决策](docs/architecture-decision.md)。
 
@@ -384,6 +403,9 @@ CRUD-RAG 新闻基准用于可重复的方案对照，TiDB 评测则检查最终
 |---|---|
 | 调查工作台、模拟演示与模型配置 | [工作台说明](docs/frontend.md) |
 | 暂停、补充、重启恢复与运行数据清理 | [可恢复调查说明](docs/resumable-investigations.md) |
+| 网页导入、移除、发布与回滚 | [网页资料管理](docs/web-library-import.md) |
+| 团队账号、授权与审计 | [共享服务配置](docs/identity-access-audit-p0.md) |
+| 受控版本、内网部署与整套恢复 | [知识库发布指南](docs/controlled-library-releases.md) · [内网试点指南](docs/managed-pilot-deployment.md) |
 | 完整实验表格、统计方法与复现命令 | [评估文档](docs/evaluation.md) |
 | 技术选型、路线图与待验证清单 | [架构决策](docs/architecture-decision.md) |
 | 数据来源、下载方式与许可边界 | [数据说明](DATA_LICENSE.md) |
