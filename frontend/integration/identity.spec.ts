@@ -270,7 +270,7 @@ test('managed library releases pin investigations and preserve authorization acr
 }, info) => {
   test.skip(info.project.name !== 'shared-pilot', 'requires real Milvus and PostgreSQL');
   const output = info.outputPath('fixture');
-  const pilot = await sharedPilot(admin, randomUUID().replaceAll('-', ''), output);
+  const pilot = await sharedPilot(admin, randomUUID().replaceAll('-', ''), output, true);
   const { url, inputs } = pilot;
   const second = '靛蓝-842';
   const library = 'team-handbook';
@@ -318,9 +318,9 @@ test('managed library releases pin investigations and preserve authorization acr
         '--artifacts',
         info.outputPath('fixture', name),
         '--uri',
-        info.outputPath('fixture', 'milvus.db'),
+        pilot.indexUri('milvus.db'),
         '--alias',
-        `pilot_${name.replaceAll('-', '_')}_active`,
+        pilot.initialAlias(name),
         '--request-id',
         `initial-${name}`,
       );
@@ -388,7 +388,7 @@ test('managed library releases pin investigations and preserve authorization acr
         '--artifacts',
         info.outputPath('fixture', 'team-handbook-v2'),
         '--uri',
-        info.outputPath('fixture', 'milvus-v2.db'),
+        pilot.indexUri('milvus-v2.db'),
       ),
     ).toMatchObject({ code: 0, receipt: { version: 'v2', prepared: true } });
     const next = ['activate', library, 'v2', '--expect', 'v1', '--generation', '1', '--request-id'];
@@ -442,6 +442,14 @@ test('managed library releases pin investigations and preserve authorization acr
     await handbook(clause, second);
     expect(await (await page.request.get(`${published}/citations/1`)).text()).toContain(second);
 
+    await pilot.stop();
+    await pilot.backupAndRestore();
+    await pilot.startRestored();
+    expect((await page.request.get(`${url}/readyz`)).status()).toBe(200);
+    await publicOnly('restored-v1');
+    await handbook(clause, second);
+    expect(await (await page.request.get(`${published}/citations/1`)).text()).toContain(second);
+
     await receipt(
       'v2',
       4,
@@ -455,6 +463,7 @@ test('managed library releases pin investigations and preserve authorization acr
       '--request-id',
       'republish-v2',
     );
+    await handbook(second, clause);
     const { users } = await (await admin.get(`${url}/api/admin/access`)).json();
     const { id } = users.find((user: { username: string }) => user.username === 'pilot-b');
     expect(
@@ -473,8 +482,7 @@ test('managed library releases pin investigations and preserve authorization acr
       'rollback-revoked',
     );
     await pilot.stop();
-    await pilot.backupAndRestore();
-    await pilot.startRestored();
+    await pilot.start();
     const calls = [inputs.embedding, inputs.rerank.length, inputs.model.length];
     const rejected = [
       await page.request.post(`${url}/api/investigations`, {

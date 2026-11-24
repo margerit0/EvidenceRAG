@@ -12,15 +12,17 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from psycopg import connect, sql
-from psycopg.conninfo import conninfo_to_dict, make_conninfo
+from psycopg.conninfo import make_conninfo
 from serve import DENSE_WIDTH, DOCUMENT_EMBEDDING_PROFILE, _direct_loopback
 
+from zhrag.deployment_backup import create_backup, pg_tool, restore_backup
 from zhrag.ingest import IngestState, document_sha256, write_state
 from zhrag.io_utils import write_json
 from zhrag.lexical import build_sparse_index, write_sparse_index
+from zhrag.milvus_connections import MilvusConnections
 from zhrag.postgres import Postgres
 from zhrag.service.identity_demo import PILOT_DOCUMENTS, TEAM_LIBRARY, seed_pilot
-from zhrag.store import ChunkRecord, MilvusConfig, MilvusStore
+from zhrag.store import ChunkRecord, MilvusStore
 
 TABLES = (
     "schema_migrations",
@@ -40,10 +42,12 @@ TABLES = (
 type DatabaseTarget = tuple[str, str]
 
 
-def _publish(output: Path, *, update: bool = False) -> None:
+def _publish(output: Path, run_id: str, *, update: bool = False) -> None:
     """Create two physical collections at one URI, with one BM25 vocabulary each."""
     _direct_loopback()
     manifest = []
+    remote = os.environ.get("ZHRAG_PILOT_MILVUS_SOURCE_WRITER")
+    connections = MilvusConnections.read(Path(remote) if remote else None)
     dense = (1.0,) + (0.0,) * (DENSE_WIDTH - 1)
     for library, original_title, original_text in PILOT_DOCUMENTS:
         if update and library != TEAM_LIBRARY:
@@ -57,6 +61,8 @@ def _publish(output: Path, *, update: bool = False) -> None:
         directory = output / (f"{library}-v2" if update else library)
         directory.mkdir()
         collection = f"pilot_{library.replace('-', '_')}"
+        if remote:
+            collection += f"_{run_id[:12]}"
         if update:
             collection += "_v2"
         alias = f"{collection}_active"
@@ -64,8 +70,9 @@ def _publish(output: Path, *, update: bool = False) -> None:
         source = f"synthetic:{library}"
         digest = document_sha256(text.encode("utf-8"))
         sparse = build_sparse_index({doc_id: text})
-        uri = "milvus-v2.db" if update else "milvus.db"
-        store = MilvusStore(MilvusConfig(str(output / uri), collection, DENSE_WIDTH))
+        filename = "milvus-v2.db" if update else "milvus.db"
+        uri = "milvus://pilot" if remote else str(output / filename)
+        store = MilvusStore(connections.resolve(uri).config(collection, DENSE_WIDTH))
         try:
             store.ensure_collection()
             store.upsert(
@@ -82,10 +89,14 @@ def _publish(output: Path, *, update: bool = False) -> None:
                     )
                 ]
             )
+            if remote:
+                store.flush()
             if not update:
                 store.activate_alias(alias)
         finally:
             store.close()
+        if remote and not update and library != TEAM_LIBRARY:
+            _assert_read_only(collection, uri)
         write_sparse_index(directory / "sparse_index.json", sparse.index)
         write_state(
             directory / "state.json",
@@ -98,9 +109,23 @@ def _publish(output: Path, *, update: bool = False) -> None:
                 documents={source: {"document_sha256": digest, "chunk_ids": [doc_id]}},
             ),
         )
-        manifest.append({"id": library, "artifacts": library, "uri": "milvus.db", "alias": alias})
+        manifest.append({"id": library, "artifacts": library, "uri": uri, "alias": alias})
     if not update:
         write_json(output / "libraries.json", manifest)
+
+
+def _assert_read_only(collection: str, uri: str) -> None:
+    reader = MilvusConnections.read(Path(os.environ["ZHRAG_PILOT_MILVUS_SOURCE_READER"]))
+    with MilvusStore(reader.resolve(uri).config(collection, DENSE_WIDTH)) as store:
+        if store.count() != 1:
+            raise RuntimeError("the Milvus reader cannot inspect its published collection")
+        try:
+            store.delete(["synthetic-absent-permission-probe"])
+        except Exception as exc:
+            if "permission" not in str(exc).lower() or "deni" not in str(exc).lower():
+                raise
+        else:
+            raise RuntimeError("the retrieval identity can write to Milvus")
 
 
 def _drop_databases(targets: Sequence[DatabaseTarget]) -> None:
@@ -109,8 +134,8 @@ def _drop_databases(targets: Sequence[DatabaseTarget]) -> None:
             connection.execute(sql.SQL("DROP DATABASE IF EXISTS {}").format(sql.Identifier(name)))
 
 
-def _prepare(targets: tuple[DatabaseTarget, DatabaseTarget], output: Path) -> None:
-    _publish(output)
+def _prepare(targets: tuple[DatabaseTarget, DatabaseTarget], output: Path, run_id: str) -> None:
+    _publish(output, run_id)
     created = []
     try:
         for registry, name in targets:
@@ -128,25 +153,25 @@ def _prepare(targets: tuple[DatabaseTarget, DatabaseTarget], output: Path) -> No
         raise
 
 
-def _pg_tool(tool: str, dsn: str, *options: str) -> None:
-    path = os.environ.get("ZHRAG_PILOT_PG_BIN")
-    command = str(Path(path) / (f"{tool}.exe" if os.name == "nt" else tool)) if path else tool
-    parameters = conninfo_to_dict(dsn)
-    environment = dict(os.environ)
-    if (password := parameters.pop("password", None)) is not None:
-        environment["PGPASSWORD"] = password
-    subprocess.run(
-        [command, "--no-password", "--dbname", make_conninfo(**parameters), *options],
-        env=environment,
-        check=True,
-    )
-
-
-def _restore(targets: tuple[DatabaseTarget, DatabaseTarget], output: Path) -> None:
+def _restore(
+    targets: tuple[DatabaseTarget, DatabaseTarget], output: Path, *, managed: bool = False
+) -> None:
     source, target = (make_conninfo(registry, dbname=name) for registry, name in targets)
-    archive = str(output / "pilot.pgbackup")
-    _pg_tool("pg_dump", source, "--format=custom", "--file", archive)
-    _pg_tool("pg_restore", target, "--single-transaction", "--no-owner", "--no-privileges", archive)
+    pg_bin = os.environ.get("ZHRAG_PILOT_PG_BIN")
+    if managed:
+        _restore_managed(source, target, output, pg_bin)
+    else:
+        archive = str(output / "pilot.pgbackup")
+        pg_tool("pg_dump", source, "--format=custom", "--file", archive, bin_dir=pg_bin)
+        pg_tool(
+            "pg_restore",
+            target,
+            "--single-transaction",
+            "--no-owner",
+            "--no-privileges",
+            archive,
+            bin_dir=pg_bin,
+        )
     with Postgres(source).transaction() as before, Postgres(target).transaction() as after:
         for table in TABLES:
             query = sql.SQL(
@@ -154,6 +179,37 @@ def _restore(targets: tuple[DatabaseTarget, DatabaseTarget], output: Path) -> No
             ).format(sql.Identifier(table))
             if before.execute(query).fetchall() != after.execute(query).fetchall():
                 raise RuntimeError(f"restored PostgreSQL table differs: {table}")
+
+
+def _restore_managed(source: str, target: str, output: Path, pg_bin: str | None) -> None:
+    source_connections = os.environ.get("ZHRAG_PILOT_MILVUS_SOURCE_READER")
+    target_connections = os.environ.get("ZHRAG_PILOT_MILVUS_TARGET_WRITER")
+    if target_connections:
+        destination = Path(target_connections)
+    else:
+        restored = output / "restored-indexes"
+        restored.mkdir()
+        destination = output / "restored-milvus.json"
+        write_json(
+            destination,
+            {
+                str(output / name): {"uri": str(restored / name)}
+                for name in ("milvus.db", "milvus-v2.db")
+            },
+        )
+    backup = output / "managed-backup"
+    _direct_loopback()
+    count = create_backup(
+        backup,
+        source,
+        MilvusConnections.read(Path(source_connections) if source_connections else None),
+        pg_bin=pg_bin,
+    )
+    restored_count = restore_backup(
+        backup, target, MilvusConnections.read(destination), pg_bin=pg_bin
+    )
+    if count != restored_count or count != 3:
+        raise RuntimeError("the managed pilot must restore all three physical collections")
 
 
 def _kill_switch(dsn: str) -> None:
@@ -220,7 +276,8 @@ def _kill_switch(dsn: str) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "action", choices=("prepare", "stage-v2", "kill-switch", "restore", "cleanup")
+        "action",
+        choices=("prepare", "stage-v2", "kill-switch", "restore", "restore-managed", "cleanup"),
     )
     parser.add_argument("run_id")
     parser.add_argument("output", type=Path)
@@ -232,13 +289,13 @@ def main() -> None:
     name = f"zhrag_pilot_{args.run_id}"
     targets = ((registry, name), (restore_registry, f"{name}_restore"))
     if args.action == "prepare":
-        _prepare(targets, args.output.resolve())
+        _prepare(targets, args.output.resolve(), args.run_id)
     elif args.action == "stage-v2":
-        _publish(args.output.resolve(), update=True)
+        _publish(args.output.resolve(), args.run_id, update=True)
     elif args.action == "kill-switch":
         _kill_switch(make_conninfo(registry, dbname=name))
-    elif args.action == "restore":
-        _restore(targets, args.output.resolve())
+    elif args.action in {"restore", "restore-managed"}:
+        _restore(targets, args.output.resolve(), managed=args.action == "restore-managed")
     else:
         _drop_databases(targets)
 

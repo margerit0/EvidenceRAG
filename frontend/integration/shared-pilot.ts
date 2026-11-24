@@ -150,17 +150,60 @@ function testRegistry(variable: string) {
   return registry;
 }
 
-export async function sharedPilot(admin: APIRequestContext, id: string, output: string) {
+export async function sharedPilot(
+  admin: APIRequestContext,
+  id: string,
+  output: string,
+  fullRestore = false,
+) {
   const sourceRegistry = testRegistry('ZHRAG_TEST_DATABASE_URL');
   const restoreRegistry = process.env.ZHRAG_PILOT_RESTORE_DATABASE_URL
     ? testRegistry('ZHRAG_PILOT_RESTORE_DATABASE_URL')
     : sourceRegistry;
   const name = `zhrag_pilot_${id}`;
-  const commandOptions = { cwd: repositoryRoot, windowsHide: true, timeout: 30_000 };
+  const fixtureEnv = { ...process.env };
+  const vectorKeys = ['SOURCE_READER', 'SOURCE_WRITER', 'TARGET_READER', 'TARGET_WRITER'] as const;
+  if (!fullRestore) {
+    for (const key of vectorKeys) delete fixtureEnv[`ZHRAG_PILOT_MILVUS_${key}`];
+  }
+  const vectorSettings = vectorKeys.map((key) => fixtureEnv[`ZHRAG_PILOT_MILVUS_${key}`]);
+  const [sourceReader, sourceWriter, targetReader, targetWriter] = vectorSettings;
+  const standalone = vectorSettings.some(Boolean);
+  if (
+    standalone &&
+    (!vectorSettings.every(Boolean) || sourceRegistry.href === restoreRegistry.href)
+  ) {
+    throw new Error(
+      'Standalone acceptance requires four vector profiles and an independent PostgreSQL DSN',
+    );
+  }
+  const profileSecrets = new Map<string, Set<string>>();
+  for (const config of vectorSettings) {
+    if (!config) continue;
+    const entries: Record<string, { token_env?: string }> = JSON.parse(
+      await readFile(config, 'utf8'),
+    );
+    profileSecrets.set(
+      config,
+      new Set(Object.values(entries).flatMap(({ token_env }) => (token_env ? [token_env] : []))),
+    );
+  }
+
+  function serviceEnv(profile: string) {
+    const env = { ...fixtureEnv };
+    const allowed = profileSecrets.get(profile);
+    for (const names of profileSecrets.values()) {
+      for (const name of names) if (!allowed?.has(name)) delete env[name];
+    }
+    delete env.ZHRAG_MILVUS_ADMIN_TOKEN;
+    delete env.ZHRAG_MILVUS_NEW_ADMIN_PASSWORD;
+    return { ...env, ZHRAG_MILVUS_CONNECTIONS: profile };
+  }
+  const commandOptions = { cwd: repositoryRoot, windowsHide: true, timeout: 60_000 };
   const execute = (action: string, token?: string) =>
     run(testPython, [fixture, action, id, output], {
       ...commandOptions,
-      env: { ...process.env, ...(token && { ZHRAG_ADMIN_SESSION_TOKEN: token }) },
+      env: { ...fixtureEnv, ...(token && { ZHRAG_ADMIN_SESSION_TOKEN: token }) },
     });
   const inputs: ProviderInputs = { embedding: 0, rerank: [], model: [], held: 0 };
   const provider = offlineProvider(inputs);
@@ -168,6 +211,7 @@ export async function sharedPilot(admin: APIRequestContext, id: string, output: 
   let active: ReturnType<typeof backend> | undefined;
   let provisioned = false;
   let managed = false;
+  let recovered = false;
 
   async function dispose() {
     try {
@@ -249,7 +293,15 @@ export async function sharedPilot(admin: APIRequestContext, id: string, output: 
           '4',
         ],
         port,
-        { ...process.env, ZHRAG_DATABASE_URL: databaseUrl(registry, database) },
+        {
+          ...serviceEnv(
+            recovered && fullRestore
+              ? targetReader || path.join(output, 'restored-milvus.json')
+              : sourceReader || '',
+          ),
+          ZHRAG_DATABASE_URL: databaseUrl(registry, database),
+        },
+        '/readyz',
       );
     active = serve(sourceRegistry, name);
     return {
@@ -257,7 +309,10 @@ export async function sharedPilot(admin: APIRequestContext, id: string, output: 
       inputs,
       start: () => active!.start(),
       stop: () => active!.stop(),
-      backupAndRestore: () => execute('restore'),
+      backupAndRestore: () => execute(fullRestore ? 'restore-managed' : 'restore'),
+      indexUri: (filename: string) => (standalone ? 'milvus://pilot' : path.join(output, filename)),
+      initialAlias: (library: string) =>
+        `pilot_${library.replaceAll('-', '_')}${standalone ? '_' + id.slice(0, 12) : ''}_active`,
       stageUpdate: () => execute('stage-v2'),
       killSwitch: (token: string) => execute('kill-switch', token),
       async startManaged() {
@@ -272,8 +327,11 @@ export async function sharedPilot(admin: APIRequestContext, id: string, output: 
             ...commandOptions,
             env: {
               ...process.env,
-              ZHRAG_DATABASE_URL: databaseUrl(sourceRegistry, name),
+              ZHRAG_DATABASE_URL: recovered
+                ? databaseUrl(restoreRegistry, `${name}_restore`)
+                : databaseUrl(sourceRegistry, name),
               ZHRAG_ADMIN_SESSION_TOKEN: token,
+              ZHRAG_MILVUS_CONNECTIONS: (recovered ? targetWriter : sourceWriter) || '',
             },
           });
           return { code: 0, receipt: JSON.parse(stdout.trim().split(/\r?\n/).at(-1)!) };
@@ -284,6 +342,7 @@ export async function sharedPilot(admin: APIRequestContext, id: string, output: 
       },
       async startRestored() {
         await active?.stop();
+        recovered = true;
         active = serve(restoreRegistry, `${name}_restore`);
         await active.start();
       },

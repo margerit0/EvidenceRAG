@@ -24,6 +24,7 @@ matrix goes green while the author's own machine fails. The CI matrix keeps a
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
@@ -173,6 +174,11 @@ def read_bytes(path: str | Path) -> bytes:
     therefore start here, not from decoded text.
     """
     return Path(path).read_bytes()
+
+
+def sha256_file(path: str | Path) -> str:
+    with open(path, "rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
 def read_text(path: str | Path) -> str:

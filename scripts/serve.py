@@ -42,6 +42,7 @@ from zhrag.investigation_store import fingerprint
 from zhrag.io_utils import read_json, read_jsonl
 from zhrag.lexical import SparseIndex
 from zhrag.library_releases import ReleaseRegistry
+from zhrag.milvus_connections import MilvusConnections
 from zhrag.postgres import Postgres
 from zhrag.retrieval.online import OnlineRetriever, OnlineSettings, PassageReranker
 from zhrag.service.access import LibraryRuntime, SharedService
@@ -621,16 +622,18 @@ def _assemble_libraries(
     args: argparse.Namespace,
     stack: ExitStack,
     indexes: list[_LibraryIndex],
+    connections: MilvusConnections,
 ) -> dict[str, LibraryRuntime]:
     runtimes = {}
-    collections: set[tuple[str, str]] = set()
+    collections: set[tuple[str, str, str]] = set()
     for entry in indexes:
         state, sparse = _load_published_artifacts(entry.artifacts)
-        physical = (entry.uri, state.collection_name)
+        connection = connections.resolve(entry.uri)
+        physical = (connection.uri, connection.database, state.collection_name)
         if physical in collections:
             raise ValueError("knowledge libraries must have separate Milvus collections")
         collections.add(physical)
-        store = MilvusStore(MilvusConfig(entry.uri, state.collection_name, DENSE_WIDTH))
+        store = MilvusStore(connection.config(state.collection_name, DENSE_WIDTH))
         stack.callback(store.close)
         library_args = argparse.Namespace(**vars(args))
         library_args.alias = entry.alias
@@ -645,12 +648,20 @@ def _assemble_libraries(
 
 
 class _ManagedRuntimes:
-    def __init__(self, registry: ReleaseRegistry, args: argparse.Namespace, stack: ExitStack):
+    def __init__(
+        self,
+        registry: ReleaseRegistry,
+        args: argparse.Namespace,
+        stack: ExitStack,
+        connections: MilvusConnections,
+    ):
         self.registry = registry
         self.args = argparse.Namespace(**vars(args))
         self.args.alias = None
         self.stack = stack
+        self.connections = connections
         self.cache: dict[tuple[str, str], LibraryRuntime] = {}
+        self.indexes: dict[tuple[str, str], tuple[MilvusStore, int]] = {}
         self.lock = Lock()
 
     def load(self, library: str, version: str) -> LibraryRuntime:
@@ -661,7 +672,13 @@ class _ManagedRuntimes:
                 return existing
             release = self.registry.get(library, version)
             state, index = release.artifacts()
-            store = MilvusStore(MilvusConfig(release.uri, release.collection, DENSE_WIDTH))
+            connection = self.connections.resolve(release.uri)
+            for locator in self.registry.collection_locators(release.collection):
+                if locator != release.uri:
+                    other = self.connections.resolve(locator)
+                    if (other.uri, other.database) == (connection.uri, connection.database):
+                        raise ValueError("managed releases resolve to the same physical collection")
+            store = MilvusStore(connection.config(release.collection, DENSE_WIDTH))
             with ExitStack() as opening:
                 opening.callback(store.close)
                 retriever, _ = _build_retriever(self.args, state=state, index=index, store=store)
@@ -669,6 +686,7 @@ class _ManagedRuntimes:
                 runtime = LibraryRuntime(retriever, release.snapshot, models, version)
                 self.stack.enter_context(opening.pop_all())
             self.cache[key] = runtime
+            self.indexes[key] = (store, index.document_count)
             return runtime
 
     def current(self, library: str) -> LibraryRuntime:
@@ -680,6 +698,14 @@ class _ManagedRuntimes:
     def historical(self, library: str, version: str | None, snapshot: str) -> LibraryRuntime:
         version = version or self.registry.version_for_snapshot(library, snapshot)
         return self.load(library, version) if version else self.current(library)
+
+    def readiness(self) -> None:
+        for library in self.args.managed_libraries:
+            runtime = self.current(library)
+            assert runtime.version is not None
+            store, expected = self.indexes[(library, runtime.version)]
+            if store.count() != expected:
+                raise ValueError("active Milvus collection row count changed")
 
 
 def _configure_app(args: argparse.Namespace, stack: ExitStack) -> tuple[ServiceInfo, Any]:
@@ -713,16 +739,19 @@ def _configure_app(args: argparse.Namespace, stack: ExitStack) -> tuple[ServiceI
     identity = IdentityStore(Postgres(dsn))
     identity.database.migrate()
     registry = ReleaseRegistry(identity.database)
+    connections = MilvusConnections.from_env()
     if args.managed_libraries:
-        managed = _ManagedRuntimes(registry, args, stack)
+        managed = _ManagedRuntimes(registry, args, stack, connections)
         libraries = {library: managed.current(library) for library in args.managed_libraries}
-        shared = SharedService(identity, libraries, origin, managed.current, managed.historical)
+        shared = SharedService(
+            identity, libraries, origin, managed.current, managed.historical, managed.readiness
+        )
     else:
         library_indexes = _library_indexes(args.libraries)
         identity.require_registered_libraries({entry.id for entry in library_indexes})
         if any(registry.active(entry.id).version is not None for entry in library_indexes):
             raise ValueError("registered releases require --managed-libraries")
-        libraries = _assemble_libraries(args, stack, library_indexes)
+        libraries = _assemble_libraries(args, stack, library_indexes, connections)
         shared = SharedService(identity, libraries, origin)
     primary = next(iter(shared.libraries.values()))
     settings = primary.retriever.settings

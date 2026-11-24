@@ -605,6 +605,19 @@ def create_app(  # noqa: PLR0915
             max_concurrency=max_concurrency,
         )
 
+    @app.get("/readyz")
+    async def ready() -> JSONResponse:
+        if shared is not None:
+            try:
+                await run_in_threadpool(shared.identity.database.ping)
+                if shared.readiness is not None:
+                    await run_in_threadpool(shared.readiness)
+            except Exception:
+                return _error(
+                    503, "dependency_unavailable", "Service dependencies are unavailable."
+                )
+        return JSONResponse({"status": "ready"}, headers=_no_store_headers())
+
     @app.post(
         "/api/search",
         response_model=SearchResponse,

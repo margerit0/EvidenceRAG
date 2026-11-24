@@ -1,0 +1,27 @@
+# Start each environment with a distinct Compose project name and port.
+services:
+  milvus:
+    image: milvusdb/milvus:v2.6.7
+    command: ["milvus", "run", "standalone"]
+    environment:
+      DEPLOY_MODE: STANDALONE
+      ETCD_USE_EMBED: "true"
+      ETCD_DATA_DIR: /var/lib/milvus/etcd
+      ETCD_CONFIG_PATH: /milvus/configs/embedEtcd.yaml
+      COMMON_STORAGETYPE: local
+    ports:
+      - "127.0.0.1:${ZHRAG_PILOT_MILVUS_PORT:-19530}:19530"
+      - "127.0.0.1:${ZHRAG_PILOT_MILVUS_HEALTH_PORT:-9091}:9091"
+    volumes:
+      - milvus:/var/lib/milvus
+      - ./embedEtcd.yaml:/milvus/configs/embedEtcd.yaml:ro
+      - ./milvus-user.yaml:/milvus/configs/user.yaml:ro
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:9091/healthz"]
+      interval: 5s
+      timeout: 5s
+      retries: 24
+      start_period: 10s
+
+volumes:
+  milvus:

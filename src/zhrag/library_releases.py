@@ -6,7 +6,6 @@ import json
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from urllib.parse import urlsplit
 
 from zhrag.identity import AuditEvent, Principal, require_session
 from zhrag.index_publication import (
@@ -19,8 +18,9 @@ from zhrag.ingest import IngestState
 from zhrag.investigation_store import fingerprint, json_text
 from zhrag.io_utils import read_json
 from zhrag.lexical import SparseIndex
+from zhrag.milvus_connections import MilvusConnections, normalize_milvus_locator
 from zhrag.postgres import DatabaseSession, Postgres
-from zhrag.store import MilvusConfig, MilvusStore
+from zhrag.store import MilvusStore
 
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,79}")
 
@@ -51,22 +51,7 @@ class ReleaseState:
 
 
 def read_release(directory: Path, uri: str) -> Release:
-    if "://" in uri:
-        parsed = urlsplit(uri)
-        if (
-            parsed.scheme not in {"http", "https"}
-            or not parsed.hostname
-            or (
-                parsed.username is not None
-                or parsed.password is not None
-                or parsed.query
-                or parsed.fragment
-            )
-        ):
-            raise ValueError("Milvus URL must be an HTTP(S) endpoint without credentials")
-        uri = uri.rstrip("/")
-    else:
-        uri = str(Path(uri).resolve())
+    uri = normalize_milvus_locator(uri)
     manifest = read_json(directory / "state.json")
     vocabulary = read_json(directory / "sparse_index.json")
     state, _ = parse_artifacts(manifest, vocabulary)
@@ -81,7 +66,8 @@ def read_release(directory: Path, uri: str) -> Release:
 
 def verify_release(release: Release, *, alias: str | None = None) -> None:
     state, index = release.artifacts()
-    with MilvusStore(MilvusConfig(release.uri, release.collection, DENSE_WIDTH)) as store:
+    connection = MilvusConnections.from_env().resolve(release.uri)
+    with MilvusStore(connection.config(release.collection, DENSE_WIDTH)) as store:
         if alias is not None and store.alias_target(alias) != state.collection_name:
             raise ValueError("Milvus alias does not match the initial manifest")
         verify_publication(store, state, index)
@@ -114,6 +100,16 @@ class ReleaseRegistry:
                 (library, snapshot),
             ).fetchone()
             return None if row is None else str(row["version"])
+
+    def collection_locators(self, collection: str) -> list[str]:
+        with self.database.transaction() as db:
+            return [
+                str(row["milvus_uri"])
+                for row in db.execute(
+                    "SELECT milvus_uri FROM library_releases WHERE collection_name=%s",
+                    (collection,),
+                )
+            ]
 
     def get(self, library: str, version: str) -> Release:
         release = self.find(library, version)

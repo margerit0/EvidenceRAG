@@ -16,6 +16,7 @@ export function backend(
   args: string[],
   port: number,
   env = process.env,
+  readiness = '/healthz',
 ) {
   const url = `http://127.0.0.1:${port}`;
   let processHandle: ChildProcess | undefined;
@@ -43,7 +44,7 @@ export function backend(
         if (launchError) throw launchError;
         if (processHandle?.exitCode !== null) throw new Error(logs);
         try {
-          return (await request.get(`${url}/healthz`, { timeout: 500 })).status();
+          return (await request.get(`${url}${readiness}`, { timeout: 500 })).status();
         } catch {
           return 0;
         }

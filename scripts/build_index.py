@@ -45,8 +45,9 @@ from zhrag.ingest import (
 from zhrag.io_utils import exclusive_lock, replace_files
 from zhrag.lexical import build_sparse_index, write_sparse_index
 from zhrag.lexical.sparse import SparseBuild
+from zhrag.milvus_connections import MilvusConnections
 from zhrag.providers.embedding import EmbeddingClient, EmbeddingConfig, load_env, load_or_embed
-from zhrag.store import ChunkRecord, MilvusConfig, MilvusStore
+from zhrag.store import ChunkRecord, MilvusStore
 
 ROOT = Path(__file__).resolve().parent.parent
 MANIFEST = ROOT / "tidb-rag-curated" / "selected_manifest.json"
@@ -159,6 +160,8 @@ def _write_and_verify(
         written += store.upsert(records[start : start + 128])
     print(f"wrote {written:,} rows into {collection_name}")
 
+    if "://" in store.config.uri:
+        store.flush()
     rows = store.count()
     if rows != len(records):
         raise SystemExit(f"! {collection_name} holds {rows:,} rows, expected {len(records):,}")
@@ -233,13 +236,8 @@ def _build(
     scope: Scope,
     collection_name: str,
 ) -> int:
-    store = MilvusStore(
-        MilvusConfig(
-            uri=args.uri,
-            collection_name=collection_name,
-            dense_dimensions=DENSE_WIDTH,
-        )
-    )
+    connection = MilvusConnections.from_env().resolve(args.uri)
+    store = MilvusStore(connection.config(collection_name, DENSE_WIDTH))
     try:
         if args.stage and (store.collection_exists() or (args.artifacts / "state.json").exists()):
             raise ValueError("--stage requires a new physical collection and artifact directory")

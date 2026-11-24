@@ -48,6 +48,7 @@ class SharedService:
     origin: str
     current_runtime: Callable[[str], LibraryRuntime] | None = None
     historical_runtime: Callable[[str, str | None, str], LibraryRuntime] | None = None
+    readiness: Callable[[], None] | None = None
 
     def __post_init__(self) -> None:
         parsed = urlsplit(self.origin)

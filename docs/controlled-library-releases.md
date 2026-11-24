@@ -35,6 +35,8 @@ $python = '.venv/Scripts/python.exe'
 
 ## 复验
 
+要验证 PostgreSQL 与 Milvus 一起迁往新环境，按[内网试点与整套恢复](managed-pilot-deployment.md)配置独立的向量实例和存储账号。
+
 按[共享试点](identity-access-audit-p0.md#共享试点联合验收)准备 PostgreSQL、Milvus Lite、OpenSSL 和 Chromium。设置 `ZHRAG_TEST_DATABASE_URL`，可用 `ZHRAG_PILOT_RESTORE_DATABASE_URL` 指定独立恢复实例，再执行：
 
 ```powershell

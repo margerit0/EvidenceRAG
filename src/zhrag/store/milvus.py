@@ -94,6 +94,8 @@ class _VendorClient(Protocol):
 
     def get_collection_stats(self, collection_name: str) -> Mapping[str, object]: ...
 
+    def flush(self, collection_name: str) -> object: ...
+
     def describe_alias(self, alias: str) -> Mapping[str, object]: ...
 
     def create_alias(self, collection_name: str, alias: str) -> object: ...
@@ -615,6 +617,24 @@ class MilvusStore:
         if not isinstance(raw, int) or raw < 0:
             raise RuntimeError("Milvus row_count is not a non-negative integer")
         return raw
+
+    def flush(self) -> None:
+        self._get_client().flush(self.collection_name)
+
+    def fetch_dense_vectors(self, doc_ids: Sequence[str]) -> dict[str, tuple[float, ...]]:
+        raw = self._get_client().get(
+            self.collection_name, ids=list(doc_ids), output_fields=[_DOC_ID, _DENSE]
+        )
+        result = {}
+        for row in _query_rows(raw):
+            doc_id = _row_string(row, _DOC_ID, context="get")
+            vector = row.get(_DENSE)
+            if doc_id not in doc_ids or doc_id in result or not isinstance(vector, list):
+                raise RuntimeError("Milvus returned a malformed dense vector row")
+            result[doc_id] = tuple(_validated_dense(tuple(vector), self.dense_dimensions))
+        if result.keys() != set(doc_ids):
+            raise RuntimeError("Milvus dense vector rows are incomplete")
+        return result
 
     def fetch_sparse_vectors(self, doc_ids: Sequence[str]) -> dict[str, dict[int, float]]:
         raw = self._get_client().get(
