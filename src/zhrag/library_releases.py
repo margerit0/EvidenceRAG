@@ -214,7 +214,9 @@ class ReleaseRegistry:
             target = version
             if action == "register" and current.version is None and version and initial:
                 self._prepare(db, library, version, initial)
-            elif action == "rollback" and version is None and initial is None:
+            elif action == "rollback" and initial is None:
+                if version is not None and version != current.previous_version:
+                    raise ValueError("stale_library_release")
                 target = current.previous_version
             elif action != "activate" or current.version is None or initial is not None:
                 raise ValueError("invalid release transition")

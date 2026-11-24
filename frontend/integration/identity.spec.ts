@@ -522,7 +522,7 @@ test('managed library releases pin investigations and preserve authorization acr
   }
 });
 
-test('admin imports personal files, reviews the prepared release, and publishes explicitly', async ({
+test('admin imports, lists, removes and rolls back published documents in the workbench', async ({
   browser,
   page,
   request,
@@ -558,10 +558,11 @@ test('admin imports personal files, reviews the prepared release, and publishes 
     page.request.post(url + path, data ? { data } : undefined);
   const search = (user: Page, library: string, query = '玄鹭灯塔方案代号') =>
     user.request.post(url + '/api/search', { data: { library_id: library, query } });
-  const dialog = page.getByRole('dialog', { name: '导入资料' });
+  const dialog = page.getByRole('dialog', { name: '资料管理' });
+  const inventory = dialog.getByRole('region', { name: '已发布资料' });
 
   async function chooseImportTarget() {
-    await page.getByRole('button', { name: '导入资料' }).click();
+    await page.getByRole('button', { name: '资料管理' }).click();
     await dialog.getByLabel('知识库').selectOption('team-handbook');
   }
 
@@ -579,8 +580,34 @@ test('admin imports personal files, reviews the prepared release, and publishes 
   async function publish(version: string) {
     const response = page.waitForResponse(url + handbook + '/' + version + '/publish');
     await dialog.getByRole('button', { name: '确认发布' }).click();
-    expect((await response).status()).toBe(200);
+    const result = await response;
+    expect(result.status(), await result.text()).toBe(200);
     await expect(dialog.getByText('已发布 ' + version + '。')).toBeVisible();
+    await expect(inventory.getByText('当前版本 ' + version)).toBeVisible();
+    return result.json();
+  }
+
+  async function remove(...names: string[]) {
+    for (const name of names) await inventory.getByRole('checkbox', { name, exact: true }).check();
+    const response = page.waitForResponse(
+      (res) => res.url().startsWith(url + handbook + '/import-') && res.url().endsWith('/remove'),
+    );
+    await inventory.getByRole('button', { name: '准备移除' }).click();
+    const result = await response;
+    expect(result.status(), await result.text()).toBe(201);
+    return result.json();
+  }
+
+  async function rollback(from: string, target: string) {
+    await inventory.getByRole('button', { name: '回滚版本' }).click();
+    const preview = dialog.getByRole('region', { name: '回滚预览' });
+    await expect(preview).toContainText(`当前版本 ${from}，将切回 ${target}。`);
+    const response = page.waitForResponse(url + handbook + '/rollback');
+    await preview.getByRole('button', { name: '确认回滚' }).click();
+    const result = await response;
+    expect(result.status(), await result.text()).toBe(200);
+    await expect(inventory.getByText('当前版本 ' + target)).toBeVisible();
+    return { body: result.request().postDataJSON(), receipt: await result.json() };
   }
 
   try {
@@ -591,7 +618,17 @@ test('admin imports personal files, reviews the prepared release, and publishes 
     await signIn(page, 'pilot-admin');
     await signIn(guest, 'pilot-a');
     await signIn(reader, 'pilot-b');
-    await expect(guest.getByRole('button', { name: '导入资料' })).toHaveCount(0);
+    await expect(guest.getByRole('button', { name: '资料管理' })).toHaveCount(0);
+    expect((await guest.request.get(url + handbook)).status()).toBe(403);
+    for (const path of [
+      draftPath() + '/remove',
+      draftPath() + '/publish',
+      handbook + '/rollback',
+    ]) {
+      expect((await guest.request.post(url + path, { data: { invalid: true } })).status()).toBe(
+        403,
+      );
+    }
     expect(
       (await guest.request.post(url + draftPath(), { data: { invalid: true } })).status(),
     ).toBe(403);
@@ -614,6 +651,7 @@ test('admin imports personal files, reviews the prepared release, and publishes 
     const v1 = await prepare([file(filename, first), file('通风排班.md', retained)]);
     await expect(dialog.getByRole('region', { name: '导入预览' })).toContainText(filename);
     await expect(dialog.getByText('发布后的知识库共有 2 份文档、2 个段落。')).toBeVisible();
+    await expect(inventory.getByText('暂无已发布资料。')).toBeVisible();
     expect((await search(reader, 'team-handbook')).status()).toBe(409);
 
     await pilot.stop();
@@ -622,6 +660,9 @@ test('admin imports personal files, reviews the prepared release, and publishes 
     await chooseImportTarget();
     await expect(dialog.getByRole('region', { name: '导入预览' })).toContainText(filename);
     await publish(v1.version);
+    for (const name of [filename, '通风排班.md']) {
+      await expect(inventory.getByRole('listitem').filter({ hasText: name })).toContainText('1 段');
+    }
     expect(await (await adminPost(handbook + '/' + v1.version + '/publish')).json()).toMatchObject({
       version: v1.version,
       generation: 1,
@@ -677,46 +718,120 @@ test('admin imports personal files, reviews the prepared release, and publishes 
     await expect(guest.locator('.answer-body')).toContainText(publicText);
     for (const samples of [inputs.rerank.slice(calls.rerank), inputs.model.slice(calls.model)]) {
       expect(samples.length).toBeGreaterThan(0);
-      expect(samples.join('')).not.toMatch(/煤晶-426|碧砂-938/);
+      expect(samples.join('')).not.toMatch(/煤晶-426|碧砂-938|余弦车间/);
     }
-    const token = (await page.context().cookies(url)).find(
-      (c) => c.name === 'zhrag_session',
-    )!.value;
+    const removalStart = inputs.embedding;
+    const removed = await remove(filename);
+    expect(inputs.embedding).toBe(removalStart);
+    const preview = dialog.getByRole('region', { name: '移除预览' });
+    await expect(preview).toContainText(filename);
+    await expect(preview).toContainText('发布后的知识库共有 1 份文档、1 个段落。');
+    await expect(inventory.getByRole('checkbox', { name: filename })).toBeVisible();
+    expect(await (await search(reader, 'team-handbook')).text()).toContain(second);
+    await page.reload();
+    await chooseImportTarget();
+    await expect(preview).toContainText(filename);
+    const removedReceipt = await publish(removed.version);
+    expect(removedReceipt).toEqual({
+      version: removed.version,
+      previous_version: v2.version,
+      generation: 3,
+    });
+    expect(await (await adminPost(handbook + '/' + removed.version + '/publish')).json()).toEqual(
+      removedReceipt,
+    );
+    await expect(inventory.getByRole('checkbox', { name: filename })).toHaveCount(0);
+    const historicalCitation = reader.waitForResponse(
+      url + '/api/investigations/' + current.run_id + '/citations/1',
+    );
+    await reader.getByRole('button', { name: '查看引用 1', exact: true }).first().click();
+    expect(await (await historicalCitation).text()).toContain(second);
+    const staleRollback = await adminPost(handbook + '/rollback', {
+      version: v2.version,
+      previous_version: v1.version,
+      generation: 2,
+      request_id: 'rollback-' + randomUUID().replaceAll('-', ''),
+    });
+    expect(staleRollback.status()).toBe(409);
+    expect(await staleRollback.json()).toMatchObject({ code: 'stale_library_release' });
+
+    const activePassages = await (await search(reader, 'team-handbook')).text();
+    expect(activePassages).toContain(retained);
+    expect(activePassages).not.toContain(second);
+    const afterRemoval = await startInvestigation(reader, '玄鹭灯塔方案代号是什么？');
+    expect(afterRemoval.library_release).toBe(removed.version);
+    await expect(reader.locator('.answer-body')).toContainText(retained);
+    await expect(reader.locator('.answer-body')).not.toContainText(second);
+    const afterRollback = await rollback(removed.version, v2.version);
+    expect(afterRollback.receipt).toEqual({
+      version: v2.version,
+      previous_version: removed.version,
+      generation: 4,
+    });
+    const recovered = await startInvestigation(reader, '玄鹭灯塔方案代号是什么？');
+    expect(recovered.library_release).toBe(v2.version);
+    await expect(reader.locator('.answer-body')).toContainText(second);
+
+    const emptyStart = inputs.embedding;
+    const empty = await remove(filename, '通风排班.md');
+    expect(inputs.embedding).toBe(emptyStart);
+    await expect(preview).toContainText('发布后的知识库共有 0 份文档、0 个段落。');
+    await publish(empty.version);
+    await pilot.stop();
+    await pilot.start();
+    await page.reload();
+    await chooseImportTarget();
+    await expect(inventory.getByText('当前版本 ' + empty.version)).toBeVisible();
+    await expect(inventory.getByText('暂无已发布资料。')).toBeVisible();
+    const noCalls = { embedding: inputs.embedding, rerank: inputs.rerank.length };
+    const emptySearch = await search(reader, 'team-handbook');
+    expect(emptySearch.status(), await emptySearch.text()).toBe(200);
+    expect(await emptySearch.json()).toMatchObject({ passages: [] });
+    expect({ embedding: inputs.embedding, rerank: inputs.rerank.length }).toEqual(noCalls);
+    expect(await (await adminPost(handbook + '/rollback', afterRollback.body)).json()).toEqual(
+      afterRollback.receipt,
+    );
     expect(
-      await pilot.release(
-        token,
-        'rollback',
-        'team-handbook',
-        '--expect',
-        v2.version,
-        '--generation',
-        '2',
-        '--request-id',
-        'web-import-rollback',
-      ),
-    ).toMatchObject({ code: 0, receipt: { version: v1.version, generation: 3 } });
-    expect(await (await search(reader, 'team-handbook')).text()).toContain('煤晶-426');
-    expect(
-      await (
-        await reader.request.get(url + '/api/investigations/' + current.run_id + '/citations/1')
-      ).text(),
-    ).toContain('碧砂-938');
-    const audit = await page.request.get(url + '/api/admin/audit?library_id=team-handbook');
-    const { events } = await audit.json();
-    expect(
-      events
-        .filter(({ action }: { action: string }) =>
-          ['library.register', 'library.activate', 'library.rollback'].includes(action),
-        )
-        .map(({ action, resource_id }: { action: string; resource_id: string }) => [
-          action,
-          resource_id,
-        ]),
-    ).toEqual([
-      ['library.rollback', v1.version],
-      ['library.activate', v2.version],
-      ['library.register', v1.version],
-    ]);
+      (
+        await adminPost(handbook + '/rollback', {
+          ...afterRollback.body,
+          previous_version: v1.version,
+        })
+      ).status(),
+    ).toBe(409);
+
+    const fromEmpty = await rollback(empty.version, v2.version);
+    expect(await (await search(reader, 'team-handbook')).text()).toContain(second);
+    await rollback(v2.version, empty.version);
+    const reimported = await prepare([file(filename, first)]);
+    await publish(reimported.version);
+    expect(await (await search(reader, 'team-handbook')).text()).toContain(first);
+    const db = await pilot.webReleaseState();
+    expect(db.current).toEqual({
+      version: reimported.version,
+      previous_version: empty.version,
+      generation: 8,
+    });
+    expect(db.commands).toEqual(
+      [
+        [v1.version, null, 'library.register', `${v1.version}-publish`],
+        [v2.version, v1.version, 'library.activate', `${v2.version}-publish`],
+        [removed.version, v2.version, 'library.activate', `${removed.version}-publish`],
+        [v2.version, removed.version, 'library.rollback', afterRollback.body.request_id],
+        [empty.version, v2.version, 'library.activate', `${empty.version}-publish`],
+        [v2.version, empty.version, 'library.rollback', fromEmpty.body.request_id],
+        [empty.version, v2.version, 'library.rollback', expect.stringMatching(/^rollback-/)],
+        [reimported.version, empty.version, 'library.activate', `${reimported.version}-publish`],
+      ].map(([version, previous_version, action, request_id], index) => ({
+        request_id,
+        version,
+        previous_version,
+        generation: index + 1,
+        action,
+        resource_id: version,
+        result: 'success',
+      })),
+    );
   } finally {
     await Promise.all([reader.close(), guest.close()]);
     await pilot.dispose();

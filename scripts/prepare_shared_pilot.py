@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import re
 import subprocess
@@ -273,11 +274,37 @@ def _kill_switch(dsn: str) -> None:
             ).fetchone()
 
 
+def _web_release_state(dsn: str) -> None:
+    with Postgres(dsn).transaction() as db:
+        current = db.execute(
+            """SELECT active_release AS version, previous_release AS previous_version,
+                      release_generation AS generation FROM libraries WHERE id=%s""",
+            (TEAM_LIBRARY,),
+        ).fetchone()
+        commands = db.execute(
+            """SELECT c.request_id, c.version, c.previous_version, c.generation,
+                      a.action, a.resource_id, a.result
+               FROM library_release_commands c
+               LEFT JOIN audit_events a ON a.library_id=c.library_id AND a.request_id=c.request_id
+               WHERE c.library_id=%s ORDER BY c.generation""",
+            (TEAM_LIBRARY,),
+        ).fetchall()
+    print(json.dumps({"current": current, "commands": commands}))
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "action",
-        choices=("prepare", "stage-v2", "kill-switch", "restore", "restore-managed", "cleanup"),
+        choices=(
+            "prepare",
+            "stage-v2",
+            "kill-switch",
+            "restore",
+            "restore-managed",
+            "web-release-state",
+            "cleanup",
+        ),
     )
     parser.add_argument("run_id")
     parser.add_argument("output", type=Path)
@@ -294,6 +321,8 @@ def main() -> None:
         _publish(args.output.resolve(), args.run_id, update=True)
     elif args.action == "kill-switch":
         _kill_switch(make_conninfo(registry, dbname=name))
+    elif args.action == "web-release-state":
+        _web_release_state(make_conninfo(registry, dbname=name))
     elif args.action in {"restore", "restore-managed"}:
         _restore(targets, args.output.resolve(), managed=args.action == "restore-managed")
     else:

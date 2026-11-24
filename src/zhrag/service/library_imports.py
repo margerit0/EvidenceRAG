@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import asdict
 from typing import TYPE_CHECKING, Annotated, Any
 
@@ -11,8 +12,15 @@ from psycopg import Error as DatabaseError
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from starlette.concurrency import run_in_threadpool
 
-from zhrag.identity import AccessDenied, AuditEvent
-from zhrag.library_imports import MAX_FILES, MAX_TOTAL_BYTES, ImportedFile, ImportErrorResponse
+from zhrag.identity import AccessDenied, AuditEvent, Principal
+from zhrag.library_imports import (
+    MAX_FILES,
+    MAX_TOTAL_BYTES,
+    ImportDraft,
+    ImportedFile,
+    ImportErrorResponse,
+)
+from zhrag.library_releases import ReleaseState
 from zhrag.service.access import correlation, principal
 
 if TYPE_CHECKING:
@@ -20,6 +28,8 @@ if TYPE_CHECKING:
 
 _MAX_BODY = 6 * MAX_TOTAL_BYTES + 16_384
 type Version = Annotated[str, Path(pattern=r"^import-[0-9a-f]{32}$")]
+type Generation = Annotated[int, Field(strict=True, ge=0, le=2**53 - 1)]
+type PublishedVersion = Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$")]
 
 
 class FileInput(BaseModel):
@@ -32,23 +42,39 @@ class FileInput(BaseModel):
 class PrepareImport(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    base_generation: Annotated[int, Field(strict=True, ge=0, le=2**53 - 1)]
+    base_generation: Generation
     files: Annotated[list[FileInput], Field(min_length=1, max_length=MAX_FILES)]
 
 
-async def _upload(request: Request) -> PrepareImport:
+class PrepareRemoval(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    base_generation: Generation
+    document_ids: Annotated[list[Annotated[str, Field(min_length=1)]], Field(min_length=1)]
+
+
+class Rollback(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    version: PublishedVersion
+    previous_version: PublishedVersion
+    generation: Generation
+    request_id: Annotated[str, Field(pattern=r"^rollback-[0-9a-f]{32}$")]
+
+
+async def _body[T: BaseModel](request: Request, model: type[T], code: str) -> T:
     content_type = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
     if content_type != "application/json":
-        raise ImportErrorResponse("invalid_import", 415)
+        raise ImportErrorResponse(code, 415)
     body = bytearray()
     async for chunk in request.stream():
         if len(body) + len(chunk) > _MAX_BODY:
             raise ImportErrorResponse("import_too_large", 413)
         body.extend(chunk)
     try:
-        return PrepareImport.model_validate_json(body)
+        return model.model_validate_json(body)
     except ValidationError:
-        raise ImportErrorResponse("invalid_import") from None
+        raise ImportErrorResponse(code) from None
 
 
 def install_library_imports(app: FastAPI, imports: LibraryImports, libraries: set[str]) -> None:
@@ -73,21 +99,15 @@ def install_library_imports(app: FastAPI, imports: LibraryImports, libraries: se
         check(library)
         return imports.status(actor, library)
 
-    @app.post(prefix + "/{library}/{version}", status_code=201)
-    async def prepare(request: Request, library: str, version: Version) -> dict[str, Any]:
-        actor = principal(request)
-        await run_in_threadpool(imports.authorize, actor)
-        check(library)
-        body = await _upload(request)
+    async def prepare_draft(
+        request: Request,
+        actor: Principal,
+        library: str,
+        version: str,
+        operation: Callable[[], ImportDraft],
+    ) -> dict[str, Any]:
         try:
-            draft = await run_in_threadpool(
-                imports.prepare,
-                actor,
-                library,
-                version,
-                body.base_generation,
-                [ImportedFile(file.name, file.text) for file in body.files],
-            )
+            draft = await run_in_threadpool(operation)
         except (AccessDenied, DatabaseError, ImportErrorResponse):
             raise
         except Exception:
@@ -105,6 +125,49 @@ def install_library_imports(app: FastAPI, imports: LibraryImports, libraries: se
             )
             raise ImportErrorResponse("import_failed", 502) from None
         return asdict(draft)
+
+    @app.post(prefix + "/{library}/rollback")
+    async def rollback(request: Request, library: str) -> dict[str, Any]:
+        actor = principal(request)
+        await run_in_threadpool(imports.authorize, actor)
+        check(library)
+        body = await _body(request, Rollback, "invalid_rollback")
+        expected = ReleaseState(body.version, body.previous_version, body.generation)
+        receipt = await run_in_threadpool(
+            imports.rollback, actor, library, expected, body.request_id
+        )
+        return asdict(receipt)
+
+    @app.post(prefix + "/{library}/{version}", status_code=201)
+    async def prepare(request: Request, library: str, version: Version) -> dict[str, Any]:
+        actor = principal(request)
+        await run_in_threadpool(imports.authorize, actor)
+        check(library)
+        body = await _body(request, PrepareImport, "invalid_import")
+        files = [ImportedFile(file.name, file.text) for file in body.files]
+        return await prepare_draft(
+            request,
+            actor,
+            library,
+            version,
+            lambda: imports.prepare(actor, library, version, body.base_generation, files),
+        )
+
+    @app.post(prefix + "/{library}/{version}/remove", status_code=201)
+    async def remove(request: Request, library: str, version: Version) -> dict[str, Any]:
+        actor = principal(request)
+        await run_in_threadpool(imports.authorize, actor)
+        check(library)
+        body = await _body(request, PrepareRemoval, "invalid_removal")
+        return await prepare_draft(
+            request,
+            actor,
+            library,
+            version,
+            lambda: imports.prepare_removal(
+                actor, library, version, body.base_generation, body.document_ids
+            ),
+        )
 
     @app.post(prefix + "/{library}/{version}/publish")
     def publish(request: Request, library: str, version: Version) -> dict[str, Any]:

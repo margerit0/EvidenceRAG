@@ -64,8 +64,10 @@ class SparseIndex:
     fingerprint: str
 
     def __post_init__(self) -> None:
-        if self.document_count < 1:
-            raise ValueError("document_count must be positive")
+        if self.document_count < 0:
+            raise ValueError("document_count must be non-negative")
+        if self.document_count == 0 and (self.terms or self.average_document_length != 1.0):
+            raise ValueError("invalid empty sparse index")
         if len(self.terms) != len(self.inverse_document_frequency):
             raise ValueError("terms and inverse_document_frequency differ in length")
         if tuple(sorted(set(self.terms))) != self.terms:
@@ -152,6 +154,7 @@ def build_sparse_index(
     corpus: Mapping[str, str],
     *,
     params: BM25Params = _DEFAULT_PARAMS,
+    allow_empty: bool = False,
 ) -> SparseBuild:
     """Build deterministic BM25 vectors for a complete physical collection.
 
@@ -160,7 +163,7 @@ def build_sparse_index(
     object whenever the materialized lexical corpus changes rather than upserting
     only the changed document's sparse vector.
     """
-    if not corpus:
+    if not corpus and not allow_empty:
         raise ValueError("cannot build a sparse index over an empty corpus")
     if not math.isfinite(params.k1) or params.k1 < 0:
         raise ValueError("k1 must be finite and non-negative")
@@ -175,7 +178,7 @@ def build_sparse_index(
 
     frequencies = [Counter(_ANALYZE(corpus[document_id])) for document_id in document_ids]
     lengths = [sum(row.values()) for row in frequencies]
-    average_length = sum(lengths) / len(lengths) or 1.0
+    average_length = (sum(lengths) / len(lengths) or 1.0) if lengths else 1.0
 
     document_frequency: Counter[str] = Counter()
     for row in frequencies:

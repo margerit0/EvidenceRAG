@@ -696,6 +696,12 @@ main {
   gap: 5px;
 }
 
+.library-import label.library-document-choice {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
 .library-import select,
 .library-import input[type='file'] {
   min-width: 0;

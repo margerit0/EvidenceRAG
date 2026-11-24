@@ -108,7 +108,7 @@ def verify_publication(store: MilvusStore, state: IngestState, index: SparseInde
             if not _same_weights(weights, stored):
                 raise ValueError("Milvus sparse vectors do not match the published vocabulary")
             corpus[chunk_id] = passage.text
-    if build_sparse_index(corpus, params=index.params).index != index:
+    if build_sparse_index(corpus, params=index.params, allow_empty=True).index != index:
         raise ValueError(
             "Milvus passage fingerprint or vocabulary differs from the build artifacts"
         )

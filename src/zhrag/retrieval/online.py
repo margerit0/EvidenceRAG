@@ -210,8 +210,8 @@ class OnlineRetriever:
                 "store dense dimensions do not match the online profile: "
                 f"{self.store.dense_dimensions} vs {self.settings.dense_dimensions}"
             )
-        if self.published_chunk_count is not None and self.published_chunk_count < 1:
-            raise ValueError("a published collection must contain chunks")
+        if self.published_chunk_count is not None and self.published_chunk_count < 0:
+            raise ValueError("published chunk count must be non-negative")
 
     def retrieve(self, query: str) -> OnlineRetrievalResult:
         """Run exact two-arm retrieval and fail closed on incomplete boundaries."""
@@ -222,6 +222,19 @@ class OnlineRetriever:
 
         check_access()
         total_start = self.clock()
+        if self.published_chunk_count == 0:
+            return OnlineRetrievalResult(
+                query=query,
+                profile_name=self.settings.profile_name,
+                embedding_profile=self.settings.embedding_profile,
+                rerank_profile=self.settings.rerank_profile,
+                dense_hits=(),
+                sparse_hits=(),
+                fused_candidates=(),
+                rerank_request=(),
+                passages=(),
+                timings=StageTimings(0, 0, 0, 0, 0, 0, 0, _duration(total_start, self.clock())),
+            )
         dense_raw, dense_encode = _timed(self.clock, lambda: self.dense_encoder.encode(query))
         dense = _validated_dense(dense_raw, self.settings.dense_dimensions)
         check_access()

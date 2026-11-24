@@ -336,6 +336,10 @@ export async function sharedPilot(
         `pilot_${library.replaceAll('-', '_')}${standalone ? '_' + id.slice(0, 12) : ''}_active`,
       stageUpdate: () => execute('stage-v2'),
       killSwitch: (token: string) => execute('kill-switch', token),
+      async webReleaseState() {
+        const { stdout } = await execute('web-release-state');
+        return JSON.parse(stdout.trim());
+      },
       async startManaged() {
         await active?.stop();
         managed = true;

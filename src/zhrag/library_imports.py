@@ -122,6 +122,13 @@ class ImportDraft:
         )
 
 
+@dataclass(frozen=True, slots=True)
+class PublishedDocument:
+    id: str
+    name: str
+    chunks: int
+
+
 class LibraryImports:
     def __init__(
         self,
@@ -179,7 +186,20 @@ class LibraryImports:
                     (library, actor.id, current.generation),
                 )
             ]
-        return {"current": asdict(current), "drafts": drafts}
+        documents = []
+        if current.version is not None:
+            release = self.registry.get(library, current.version)
+            state, _ = release.artifacts()
+            source = MilvusStore(
+                self.connections.resolve(release.uri).config(release.collection, DENSE_WIDTH)
+            )
+            try:
+                documents = [
+                    asdict(document) for document in _published_documents(state.documents, source)
+                ]
+            finally:
+                source.close()
+        return {"current": asdict(current), "documents": documents, "drafts": drafts}
 
     def prepare(
         self,
@@ -200,6 +220,37 @@ class LibraryImports:
                 ),
             ]
         )
+        return self._prepare_change(
+            actor, library, version, base_generation, request=request, plans=plans
+        )
+
+    def prepare_removal(
+        self,
+        actor: Principal,
+        library: str,
+        version: str,
+        base_generation: int,
+        document_ids: Sequence[str],
+    ) -> ImportDraft:
+        removing = frozenset(document_ids)
+        if not _DRAFT.fullmatch(version) or not removing or len(removing) != len(document_ids):
+            raise ImportErrorResponse("invalid_removal")
+        request = fingerprint(["remove", base_generation, sorted(removing)])
+        return self._prepare_change(
+            actor, library, version, base_generation, request=request, removing=removing
+        )
+
+    def _prepare_change(
+        self,
+        actor: Principal,
+        library: str,
+        version: str,
+        base_generation: int,
+        *,
+        request: str,
+        plans: tuple[DocumentPlan, ...] = (),
+        removing: frozenset[str] = frozenset(),
+    ) -> ImportDraft:
         # Do not hold account locks while documents are sent to the embedder.
         with self.registry.database.transaction() as lock:
             result = lock.execute(
@@ -211,15 +262,19 @@ class LibraryImports:
                 raise ImportErrorResponse("import_busy", 409)
             with self.registry.database.transaction() as db:
                 require_session(db, actor, admin=True)
-                if row := self._draft(db, actor, library, version):
-                    if row["request_fingerprint"] != request:
+                row = db.execute(
+                    "SELECT * FROM library_imports WHERE library_id=%s AND version=%s",
+                    (library, version),
+                ).fetchone()
+                if row is not None:
+                    if row["actor_id"] != actor.id or row["request_fingerprint"] != request:
                         raise ImportErrorResponse("idempotency_conflict", 409)
                     return ImportDraft.from_row(row)
                 base = self.registry._state(db, library)
                 if base.generation != base_generation:
                     raise ImportErrorResponse("stale_library_release", 409)
             previous = self.registry.get(library, base.version) if base.version else None
-            release, summary = self._build(previous, plans)
+            release, summary = self._build(previous, plans, removing=removing)
             draft = ImportDraft(version, base.version, base.generation, summary)
             with self.registry.database.transaction() as db:
                 require_session(db, actor, admin=True)
@@ -274,53 +329,61 @@ class LibraryImports:
                 raise ImportErrorResponse(str(exc), 409) from None
             raise
 
+    def rollback(
+        self, actor: Principal, library: str, expected: ReleaseState, request_id: str
+    ) -> ReleaseState:
+        try:
+            return self.registry.switch(
+                actor, library, "rollback", request_id, expected, version=expected.previous_version
+            )
+        except ValueError as exc:
+            if str(exc) in {"stale_library_release", "idempotency_conflict"}:
+                raise ImportErrorResponse(str(exc), 409) from None
+            raise
+
     def _build(
-        self, previous: Release | None, plans: tuple[DocumentPlan, ...]
+        self,
+        previous: Release | None,
+        plans: tuple[DocumentPlan, ...],
+        *,
+        removing: frozenset[str],
     ) -> tuple[Release, dict[str, Any]]:
         with ExitStack() as stack:
             documents: dict[str, Mapping[str, object]] = {}
             scope = PERSONAL_LIBRARY_SCOPE
             params = BM25Params()
+            chunker = chunker_fingerprint(target_tokens=400, hard_max_tokens=600)
             source = None
             if previous is not None:
                 state, index = previous.artifacts()
                 documents.update(state.documents)
                 scope = state.scope
                 params = index.params
+                if removing:
+                    chunker = state.chunker_fingerprint
                 connection = self.connections.resolve(previous.uri)
                 source = stack.enter_context(
                     MilvusStore(connection.config(previous.collection, DENSE_WIDTH))
                 )
                 verify_physical_count(source, state)
-            files = []
-            changed = []
-            for plan in plans:
-                former = documents.get(plan.key)
-                row = {
-                    "document_sha256": plan.document_sha256,
-                    "metadata_fingerprint": plan.metadata_fingerprint,
-                    "chunk_ids": list(plan.chunk_ids),
-                }
-                action = "added" if former is None else "unchanged" if former == row else "updated"
-                files.append({"name": plan.path, "action": action, "chunks": len(plan.chunks)})
-                if action != "unchanged":
-                    documents.pop(plan.key, None)
-                    changed.append(plan)
-            if not changed:
-                raise ImportErrorResponse("nothing_changed", 409)
+            files, changed = _apply_changes(documents, source, plans, removing)
             old_passages = _read_retained(source, documents) if source is not None else []
             corpus = {passage.doc_id: passage.text for passage in old_passages}
             inputs = {
-                chunk.chunk_id: chunk.contextual_text for plan in changed for chunk in plan.chunks
+                chunk.chunk_id: chunk.contextual_text
+                for plan, _ in changed
+                for chunk in plan.chunks
             }
             corpus.update(inputs)
-            sparse = build_sparse_index(corpus, params=params)
-            try:
-                vectors = dict(
-                    zip(inputs, self.embedder.embed_all(list(inputs.values())), strict=True)
-                )
-            except SystemExit:
-                raise ImportErrorResponse("embedding_failed", 502) from None
+            sparse = build_sparse_index(corpus, params=params, allow_empty=bool(removing))
+            vectors = {}
+            if inputs:
+                try:
+                    vectors = dict(
+                        zip(inputs, self.embedder.embed_all(list(inputs.values())), strict=True)
+                    )
+                except SystemExit:
+                    raise ImportErrorResponse("embedding_failed", 502) from None
             collection = f"zhrag_import_{uuid.uuid4().hex}"
             target = stack.enter_context(MilvusStore(self.writer.config(collection, DENSE_WIDTH)))
             if target.collection_exists():
@@ -328,12 +391,8 @@ class LibraryImports:
             target.ensure_collection()
             if source is not None:
                 _copy_retained(source, target, old_passages, sparse)
-            for plan in changed:
-                documents[plan.key] = {
-                    "document_sha256": plan.document_sha256,
-                    "metadata_fingerprint": plan.metadata_fingerprint,
-                    "chunk_ids": list(plan.chunk_ids),
-                }
+            for plan, entry in changed:
+                documents[plan.key] = entry
                 target.upsert(
                     [
                         ChunkRecord(
@@ -358,7 +417,7 @@ class LibraryImports:
                 target.flush()
             state = IngestState(
                 scope,
-                chunker_fingerprint(target_tokens=400, hard_max_tokens=600),
+                chunker,
                 DOCUMENT_EMBEDDING_PROFILE,
                 sparse.index.fingerprint,
                 collection,
@@ -373,6 +432,73 @@ class LibraryImports:
                 json_text(sparse_index_payload(sparse.index)),
             )
             return release, {"files": files, "documents": len(documents), "chunks": len(corpus)}
+
+
+def _apply_changes(
+    documents: dict[str, Mapping[str, object]],
+    source: MilvusStore | None,
+    plans: tuple[DocumentPlan, ...],
+    removing: frozenset[str],
+) -> tuple[list[dict[str, str | int]], list[tuple[DocumentPlan, Mapping[str, object]]]]:
+    if removing:
+        if source is None or not removing.issubset(documents):
+            raise ImportErrorResponse("document_not_found", 404)
+        removed = {key: documents.pop(key) for key in removing}
+        return [
+            {"name": document.name, "action": "removed", "chunks": document.chunks}
+            for document in _published_documents(removed, source)
+        ], []
+
+    files: list[dict[str, str | int]] = []
+    changed: list[tuple[DocumentPlan, Mapping[str, object]]] = []
+    for plan in plans:
+        former = documents.get(plan.key)
+        row: dict[str, object] = {
+            "document_sha256": plan.document_sha256,
+            "metadata_fingerprint": plan.metadata_fingerprint,
+            "chunk_ids": list(plan.chunk_ids),
+        }
+        entry = {**row, "name": plan.path}
+        if former is None:
+            action = "added"
+        elif former in (row, entry):
+            action = "unchanged"
+        else:
+            action = "updated"
+        files.append({"name": plan.path, "action": action, "chunks": len(plan.chunks)})
+        if action != "unchanged":
+            documents.pop(plan.key, None)
+            changed.append((plan, entry))
+    if not changed:
+        raise ImportErrorResponse("nothing_changed", 409)
+    return files, changed
+
+
+def _published_documents(
+    documents: Mapping[str, Mapping[str, object]], source: MilvusStore
+) -> list[PublishedDocument]:
+    result = []
+    legacy: dict[str, PublishedDocument] = {}
+    for key, row in documents.items():
+        ids = row.get("chunk_ids")
+        if not isinstance(ids, list) or not ids:
+            raise ValueError("active release has an invalid chunk manifest")
+        name = row.get("name")
+        display = PublishedDocument(key, str(name or key.partition(":")[2] or key), len(ids))
+        if not name and key.startswith("upload:"):
+            legacy[ids[0]] = display
+        else:
+            result.append(display)
+    for batch in batched(legacy, 128, strict=False):
+        passages = source.fetch(batch)
+        if tuple(passage.doc_id for passage in passages) != batch:
+            raise ValueError("active release has missing passages")
+        for passage in passages:
+            former = legacy[passage.doc_id]
+            title = passage.metadata.get("title")
+            name = title if isinstance(title, str) and title else former.name
+            result.append(PublishedDocument(former.id, name, former.chunks))
+    return sorted(result, key=lambda item: (item.name.casefold(), item.id))
 
 
 def _read_retained(

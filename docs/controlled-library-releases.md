@@ -1,6 +1,6 @@
 # 知识库受控发布、更新和回滚
 
-也可在工作台[导入 Markdown 和纯文本](web-library-import.md)，确认后走同一套发布流程。
+工作台的[资料管理](web-library-import.md)支持查看当前版本、导入 Markdown 和纯文本、移除资料及回滚，发布和回滚沿用同一套事务。
 
 ## 登记现有索引
 
