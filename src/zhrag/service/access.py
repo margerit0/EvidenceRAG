@@ -28,6 +28,7 @@ class LibraryRuntime:
     retriever: OnlineRetriever
     snapshot: str
     models: Mapping[str, DocumentAgent]
+    version: str | None = None
 
     def __post_init__(self) -> None:
         if not self.snapshot or any(
@@ -45,6 +46,8 @@ class SharedService:
     identity: IdentityStore
     libraries: Mapping[str, LibraryRuntime]
     origin: str
+    current_runtime: Callable[[str], LibraryRuntime] | None = None
+    historical_runtime: Callable[[str, str | None, str], LibraryRuntime] | None = None
 
     def __post_init__(self) -> None:
         parsed = urlsplit(self.origin)
@@ -72,7 +75,7 @@ class SharedService:
         runtime = self.libraries.get(library_id)
         if runtime is None:
             raise AccessDenied("library", library_id, library_id=library_id)
-        return runtime
+        return self.current_runtime(library_id) if self.current_runtime else runtime
 
     def session_info(self, actor: Principal) -> dict[str, Any]:
         return {

@@ -503,13 +503,27 @@ def create_app(  # noqa: PLR0915
         shared.identity.database.migrate()
         store = InvestigationStore(shared.identity.database)
         install_access(app, shared, store)
+        historical_runtime = shared.historical_runtime
+
+        def historical_profile(
+            library_id: str, version: str | None, snapshot: str
+        ) -> InvestigationProfile:
+            assert historical_runtime is not None
+            runtime = historical_runtime(library_id, version, snapshot)
+            return InvestigationProfile(runtime.snapshot, runtime.models, runtime.version)
+
         profiles = {
-            library_id: InvestigationProfile(library.snapshot, library.models)
+            library_id: InvestigationProfile(library.snapshot, library.models, library.version)
             for library_id, library in shared.libraries.items()
             if library.models
         }
         if profiles:
-            executor = InvestigationExecutor(store, profiles, app.state.admission)
+            executor = InvestigationExecutor(
+                store,
+                profiles,
+                app.state.admission,
+                historical_profile=historical_profile if historical_runtime else None,
+            )
             app.state.investigations = executor
             install_investigations(app, executor, shared)
 

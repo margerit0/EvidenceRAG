@@ -388,8 +388,21 @@ class MilvusStore:
             consistency_level="Strong",
         )
 
+    def collection_exists(self) -> bool:
+        return self._get_client().has_collection(self.collection_name)
+
+    def load_existing_collection(self) -> None:
+        client = self._get_client()
+        if not client.has_collection(self.collection_name):
+            raise ValueError("Milvus physical collection is missing")
+        self._verify_collection(client)
+        client.load_collection(self.collection_name)
+
     def _verify_collection(self, client: _VendorClient) -> None:
         description = client.describe_collection(self.collection_name)
+        name = description.get("collection_name")
+        if name is not None and name != self.collection_name:
+            raise ValueError("Milvus must be addressed by its physical collection name")
         if description.get("auto_id") is not False:
             raise RuntimeError("Milvus collection must disable auto_id")
         if description.get("enable_dynamic_field") is not False:
@@ -602,6 +615,21 @@ class MilvusStore:
         if not isinstance(raw, int) or raw < 0:
             raise RuntimeError("Milvus row_count is not a non-negative integer")
         return raw
+
+    def fetch_sparse_vectors(self, doc_ids: Sequence[str]) -> dict[str, dict[int, float]]:
+        raw = self._get_client().get(
+            self.collection_name, ids=list(doc_ids), output_fields=[_DOC_ID, _SPARSE]
+        )
+        result = {}
+        for row in _query_rows(raw):
+            doc_id = _row_string(row, _DOC_ID, context="get")
+            weights = row.get(_SPARSE)
+            if doc_id not in doc_ids or doc_id in result or not isinstance(weights, Mapping):
+                raise RuntimeError("Milvus returned a malformed sparse vector row")
+            result[doc_id] = {int(key): float(value) for key, value in weights.items()}
+        if result.keys() != set(doc_ids):
+            raise RuntimeError("Milvus sparse vector rows are incomplete")
+        return result
 
     def alias_target(self, alias: str) -> str | None:
         if not alias:

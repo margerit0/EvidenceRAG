@@ -134,6 +134,8 @@ class InvestigationStore:
         snapshot: str,
         settings: dict[str, Any],
         checkpoint: dict[str, Any],
+        library_release: str | None = None,
+        check_release: bool = False,
         actor: Principal | None = None,
         audit_id: str | None = None,
     ) -> str:
@@ -151,8 +153,8 @@ class InvestigationStore:
             inserted = db.execute(
                 """INSERT INTO runs
                 (id,created_by,library_id,create_key,request,schema_version,query,model,profile,
-                 snapshot,settings,status,version,created_at,updated_at)
-                VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,'queued',1,%s,%s)
+                 snapshot,settings,library_release,status,version,created_at,updated_at)
+                VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,'queued',1,%s,%s)
                 ON CONFLICT (created_by, create_key) DO NOTHING RETURNING id""",
                 (
                     run_id,
@@ -166,6 +168,7 @@ class InvestigationStore:
                     profile,
                     snapshot,
                     json_text(settings),
+                    library_release,
                     now,
                     now,
                 ),
@@ -179,6 +182,12 @@ class InvestigationStore:
                     raise RunConflict("idempotency_conflict")
                 run_id = str(previous["id"])
             else:
+                if check_release:
+                    current = db.execute(
+                        "SELECT active_release FROM libraries WHERE id=%s FOR SHARE", (library_id,)
+                    ).fetchone()
+                    if current is None or current["active_release"] != library_release:
+                        raise RunConflict("stale_library_release")
                 db.execute(
                     "INSERT INTO checkpoints VALUES (%s,%s,%s,%s,1)",
                     (run_id, SCHEMA_VERSION, checkpoint["phase"], json_text(checkpoint)),
@@ -498,7 +507,8 @@ class InvestigationStore:
     def pending(self) -> list[dict[str, Any]]:
         with self.database.transaction() as db:
             return db.execute(
-                "SELECT id, model, library_id FROM runs WHERE status IN ('queued','resuming') "
+                "SELECT id, model, library_id, library_release, snapshot FROM runs "
+                "WHERE status IN ('queued','resuming') "
                 "AND owner IS NULL ORDER BY created_at, id"
             ).fetchall()
 

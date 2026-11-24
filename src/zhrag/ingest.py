@@ -402,15 +402,18 @@ def read_state(path: str | Path) -> IngestState | None:
     """Load a published state, or ``None`` when this is the first build."""
     if not Path(path).is_file():
         return None
-    raw = read_json(path)
+    return parse_state(read_json(path), source=str(path))
+
+
+def parse_state(raw: object, *, source: str = "document manifest") -> IngestState:
     if not isinstance(raw, dict) or raw.get("schema") != STATE_SCHEMA:
-        raise ValueError(f"{path}: not a {STATE_SCHEMA} state file")
+        raise ValueError(f"{source}: not a {STATE_SCHEMA} state file")
     documents = raw.get("documents")
     if not isinstance(documents, dict):
-        raise ValueError(f"{path}: state has no documents mapping")
+        raise ValueError(f"{source}: state has no documents mapping")
     for key, record in documents.items():
         if not isinstance(record, dict) or not _HEX64.match(str(record.get("document_sha256"))):
-            raise ValueError(f"{path}: state entry {key!r} has no document_sha256")
+            raise ValueError(f"{source}: state entry {key!r} has no document_sha256")
     return IngestState(
         scope=str(raw.get("scope", "")),
         chunker_fingerprint=str(raw.get("chunker_fingerprint", "")),

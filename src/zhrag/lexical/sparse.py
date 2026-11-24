@@ -243,9 +243,12 @@ def write_sparse_index(path: str | Path, index: SparseIndex) -> None:
 
 def read_sparse_index(path: str | Path) -> SparseIndex:
     """Load a persisted vocabulary, rejecting anything written by other code."""
-    raw = read_json(path)
+    return parse_sparse_index(read_json(path), source=str(path))
+
+
+def parse_sparse_index(raw: object, *, source: str = "sparse vocabulary") -> SparseIndex:
     if not isinstance(raw, dict) or raw.get("schema") != SPARSE_INDEX_SCHEMA:
-        raise ValueError(f"{path}: not a {SPARSE_INDEX_SCHEMA} file")
+        raise ValueError(f"{source}: not a {SPARSE_INDEX_SCHEMA} file")
     missing = [
         name
         for name in (
@@ -260,7 +263,7 @@ def read_sparse_index(path: str | Path) -> SparseIndex:
         if name not in raw
     ]
     if missing:
-        raise ValueError(f"{path}: sparse index is missing {', '.join(missing)}")
+        raise ValueError(f"{source}: sparse index is missing {', '.join(missing)}")
     return SparseIndex(
         terms=tuple(str(term) for term in raw["terms"]),
         inverse_document_frequency=tuple(

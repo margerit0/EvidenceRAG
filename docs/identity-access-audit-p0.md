@@ -8,6 +8,9 @@
 
 ## 启动共享服务
 
+现有共享库可按[知识库受控发布](controlled-library-releases.md)登记进 PostgreSQL，
+再用 `--managed-libraries` 启用版本切换。以下步骤提供旧索引的初始装配方式。
+
 准备专用 PostgreSQL 数据库、已发布的知识库索引和供应商配置。在仓库根执行：
 
 ```powershell

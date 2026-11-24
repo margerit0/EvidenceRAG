@@ -20,6 +20,7 @@ from collections.abc import Mapping, Sequence
 from contextlib import ExitStack
 from dataclasses import asdict, dataclass
 from pathlib import Path
+from threading import Lock
 from typing import Any, Protocol
 
 from psycopg import Error as DatabaseError
@@ -28,10 +29,19 @@ from zhrag.agent import AgentSettings, DocumentAgent
 from zhrag.answering import Answerer, AnswerSettings
 from zhrag.embedding_contract import validate_embedding_cache
 from zhrag.identity import IdentityStore
-from zhrag.ingest import IngestState, read_state
+from zhrag.index_publication import (
+    DENSE_WIDTH,
+    DOCUMENT_EMBEDDING_PROFILE,  # noqa: F401 - fixture contract
+    EMBEDDING_MODEL,
+    verify_publication,
+)
+from zhrag.index_publication import investigation_snapshot as _investigation_snapshot
+from zhrag.index_publication import load_artifacts as _load_published_artifacts
+from zhrag.ingest import IngestState
 from zhrag.investigation_store import fingerprint
 from zhrag.io_utils import read_json, read_jsonl
-from zhrag.lexical import SparseIndex, read_sparse_index
+from zhrag.lexical import SparseIndex
+from zhrag.library_releases import ReleaseRegistry
 from zhrag.postgres import Postgres
 from zhrag.retrieval.online import OnlineRetriever, OnlineSettings, PassageReranker
 from zhrag.service.access import LibraryRuntime, SharedService
@@ -41,8 +51,6 @@ from zhrag.store import MilvusConfig, MilvusStore
 
 ROOT = Path(__file__).resolve().parent.parent
 ARTIFACTS = ROOT / "indexes" / "tidb"
-DENSE_WIDTH = 4096
-DOCUMENT_EMBEDDING_PROFILE = "qwen3-embedding-8b-tidb-doc-4096-v1"
 QUERY_EMBEDDING_PROFILE = "qwen3-embedding-8b-tidb-query-4096-v1"
 RERANK_PROFILE = "qwen3-reranker-8b-tidb-v1"
 NO_RERANK_PROFILE = "disabled-identity-fused-order-v1"
@@ -50,7 +58,6 @@ LIVE_PROFILE = "tidb-docs-exact-rrf10-rerank100to50-v1"
 NO_RERANK_SERVICE_PROFILE = "tidb-docs-exact-rrf10-no-rerank-v1"
 CACHED_NO_RERANK_SERVICE_PROFILE = "tidb-docs-exact-rrf10-cached-query-no-rerank-v1"
 CACHED_QUERY_EMBEDDING_PROFILE = "cached-qwen3-embedding-8b-tidb-query-4096-v1"
-EMBEDDING_MODEL = "Qwen/Qwen3-Embedding-8B"
 QUERY_PROMPT = (
     "Instruct: Given a Chinese question about TiDB, retrieve the documentation "
     "passage that answers it\nQuery:"
@@ -152,8 +159,15 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--local", action="store_true", help="run the anonymous loopback-only evaluation API"
     )
-    parser.add_argument(
+    library_mode = parser.add_mutually_exclusive_group()
+    library_mode.add_argument(
         "--libraries", type=Path, help="JSON manifest of published knowledge library indexes"
+    )
+    library_mode.add_argument(
+        "--managed-libraries",
+        nargs="+",
+        metavar="ID",
+        help="serve these PostgreSQL-managed knowledge libraries",
     )
     parser.add_argument("--origin", help="external origin, e.g. https://rag.example.com")
     parser.add_argument(
@@ -338,30 +352,6 @@ def _build_agent_models(
     return result
 
 
-def _load_published_artifacts(artifacts: Path) -> tuple[IngestState, SparseIndex]:
-    state_path = artifacts / "state.json"
-    vocabulary_path = artifacts / "sparse_index.json"
-    missing = [path.name for path in (state_path, vocabulary_path) if not path.is_file()]
-    if missing:
-        raise ValueError(
-            "published TiDB artifacts are missing: "
-            f"{', '.join(missing)}; run scripts/build_index.py --embed --publish"
-        )
-    state = read_state(state_path)
-    if state is None:
-        raise ValueError("the published TiDB state is absent")
-    index = read_sparse_index(vocabulary_path)
-    if index.fingerprint != state.sparse_fingerprint:
-        raise ValueError("sparse vocabulary does not match the published state")
-    if state.embedding_profile != DOCUMENT_EMBEDDING_PROFILE:
-        raise ValueError("published document embedding profile is incompatible with this service")
-    if not state.collection_name:
-        raise ValueError("published state has no physical collection name")
-    if len(state.chunk_ids()) != index.document_count:
-        raise ValueError("published state and sparse index disagree on chunk count")
-    return state, index
-
-
 def _settings(
     *,
     no_rerank: bool,
@@ -462,21 +452,6 @@ def _verify_store(
     return count
 
 
-def _investigation_snapshot(state: IngestState) -> str:
-    """Bind checkpoints to the complete published document/config manifest."""
-    return fingerprint(
-        {
-            "contract": "investigation-index-snapshot-v1",
-            "collection": state.collection_name,
-            "scope": state.scope,
-            "chunker": state.chunker_fingerprint,
-            "embedding": state.embedding_profile,
-            "sparse": state.sparse_fingerprint,
-            "documents": {key: dict(value) for key, value in state.documents.items()},
-        }
-    )
-
-
 def _build_retriever(
     args: argparse.Namespace,
     *,
@@ -497,7 +472,11 @@ def _build_retriever(
         SparseQueryAdapter,
     )
 
-    published_chunk_count = _verify_store(store, alias=args.alias, state=state)
+    if args.alias is None:
+        verify_publication(store, state, index)
+        published_chunk_count = index.document_count
+    else:
+        published_chunk_count = _verify_store(store, alias=args.alias, state=state)
     cached_query = args.query_cache is not None
     client_contract: dict[str, Any] = {
         "contract": "retrieval-clients-v1",
@@ -583,7 +562,9 @@ def _build_retriever(
         store=store,
         reranker=reranker,
         configuration_fingerprint=fingerprint(client_contract),
-        published_chunk_count=published_chunk_count if args.libraries is not None else None,
+        published_chunk_count=(
+            published_chunk_count if args.alias is None or args.libraries is not None else None
+        ),
     )
     return retriever, ServiceInfo(
         profile_name=settings.profile_name,
@@ -663,10 +644,48 @@ def _assemble_libraries(
     return runtimes
 
 
+class _ManagedRuntimes:
+    def __init__(self, registry: ReleaseRegistry, args: argparse.Namespace, stack: ExitStack):
+        self.registry = registry
+        self.args = argparse.Namespace(**vars(args))
+        self.args.alias = None
+        self.stack = stack
+        self.cache: dict[tuple[str, str], LibraryRuntime] = {}
+        self.lock = Lock()
+
+    def load(self, library: str, version: str) -> LibraryRuntime:
+        key = (library, version)
+        with self.lock:
+            existing = self.cache.get(key)
+            if existing is not None:
+                return existing
+            release = self.registry.get(library, version)
+            state, index = release.artifacts()
+            store = MilvusStore(MilvusConfig(release.uri, release.collection, DENSE_WIDTH))
+            with ExitStack() as opening:
+                opening.callback(store.close)
+                retriever, _ = _build_retriever(self.args, state=state, index=index, store=store)
+                models = _build_agent_models(self.args, retriever, index_identity=release.snapshot)
+                runtime = LibraryRuntime(retriever, release.snapshot, models, version)
+                self.stack.enter_context(opening.pop_all())
+            self.cache[key] = runtime
+            return runtime
+
+    def current(self, library: str) -> LibraryRuntime:
+        version = self.registry.active(library).version
+        if version is None:
+            raise ValueError("managed knowledge library has no active release")
+        return self.load(library, version)
+
+    def historical(self, library: str, version: str | None, snapshot: str) -> LibraryRuntime:
+        version = version or self.registry.version_for_snapshot(library, snapshot)
+        return self.load(library, version) if version else self.current(library)
+
+
 def _configure_app(args: argparse.Namespace, stack: ExitStack) -> tuple[ServiceInfo, Any]:
     loopback = args.host in {"127.0.0.1", "::1", "localhost"}
     if args.local:
-        if not loopback or args.libraries or args.origin:
+        if not loopback or args.libraries or args.managed_libraries or args.origin:
             raise ValueError("anonymous local mode requires a loopback bind")
         state, index = _load_published_artifacts(args.artifacts)
         store = MilvusStore(MilvusConfig(args.uri, state.collection_name, DENSE_WIDTH))
@@ -685,19 +704,27 @@ def _configure_app(args: argparse.Namespace, stack: ExitStack) -> tuple[ServiceI
         )
 
     dsn = os.environ.get("ZHRAG_DATABASE_URL")
-    if not dsn or not args.libraries:
-        raise ValueError("ZHRAG_DATABASE_URL and --libraries are required for shared service")
+    if not dsn or not (args.managed_libraries or args.libraries):
+        raise ValueError("shared service requires ZHRAG_DATABASE_URL and configured libraries")
     if not loopback and not (args.origin or "").startswith("https://"):
         raise ValueError("a non-loopback shared service requires an HTTPS origin")
     listen_host = "[::1]" if args.host == "::1" else args.host
     origin = args.origin or f"http://{listen_host}:{args.port}"
     identity = IdentityStore(Postgres(dsn))
     identity.database.migrate()
-    library_indexes = _library_indexes(args.libraries)
-    identity.require_registered_libraries({entry.id for entry in library_indexes})
-    libraries = _assemble_libraries(args, stack, library_indexes)
-    shared = SharedService(identity, libraries, origin)
-    primary = next(iter(libraries.values()))
+    registry = ReleaseRegistry(identity.database)
+    if args.managed_libraries:
+        managed = _ManagedRuntimes(registry, args, stack)
+        libraries = {library: managed.current(library) for library in args.managed_libraries}
+        shared = SharedService(identity, libraries, origin, managed.current, managed.historical)
+    else:
+        library_indexes = _library_indexes(args.libraries)
+        identity.require_registered_libraries({entry.id for entry in library_indexes})
+        if any(registry.active(entry.id).version is not None for entry in library_indexes):
+            raise ValueError("registered releases require --managed-libraries")
+        libraries = _assemble_libraries(args, stack, library_indexes)
+        shared = SharedService(identity, libraries, origin)
+    primary = next(iter(shared.libraries.values()))
     settings = primary.retriever.settings
     info = ServiceInfo(
         settings.profile_name,

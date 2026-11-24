@@ -25,7 +25,11 @@ function modelReply(prompt: Prompt) {
   if (prompt.candidates && !prompt.evidence.length) {
     return { action: 'read_passage', evidence_id: 1 };
   }
-  if (prompt.candidates && prompt.question.includes('演练班组')) {
+  if (
+    prompt.candidates &&
+    prompt.question.includes('演练班组') &&
+    !prompt.question.includes('继续原版')
+  ) {
     return { action: 'clarify', question: '请补充本次演练的班组。' };
   }
   const answer = {
@@ -153,13 +157,17 @@ export async function sharedPilot(admin: APIRequestContext, id: string, output: 
     : sourceRegistry;
   const name = `zhrag_pilot_${id}`;
   const commandOptions = { cwd: repositoryRoot, windowsHide: true, timeout: 30_000 };
-  const execute = (action: string) =>
-    run(testPython, [fixture, action, id, output], commandOptions);
+  const execute = (action: string, token?: string) =>
+    run(testPython, [fixture, action, id, output], {
+      ...commandOptions,
+      env: { ...process.env, ...(token && { ZHRAG_ADMIN_SESSION_TOKEN: token }) },
+    });
   const inputs: ProviderInputs = { embedding: 0, rerank: [], model: [], held: 0 };
   const provider = offlineProvider(inputs);
   let proxy: Server | undefined;
   let active: ReturnType<typeof backend> | undefined;
   let provisioned = false;
+  let managed = false;
 
   async function dispose() {
     try {
@@ -226,8 +234,9 @@ export async function sharedPilot(admin: APIRequestContext, id: string, output: 
         admin,
         'scripts/serve.py',
         [
-          '--libraries',
-          path.join(output, 'libraries.json'),
+          ...(managed
+            ? ['--managed-libraries', 'all-staff', 'team-handbook']
+            : ['--libraries', path.join(output, 'libraries.json')]),
           '--env',
           envPath,
           '--origin',
@@ -249,6 +258,30 @@ export async function sharedPilot(admin: APIRequestContext, id: string, output: 
       start: () => active!.start(),
       stop: () => active!.stop(),
       backupAndRestore: () => execute('restore'),
+      stageUpdate: () => execute('stage-v2'),
+      killSwitch: (token: string) => execute('kill-switch', token),
+      async startManaged() {
+        await active?.stop();
+        managed = true;
+        active = serve(sourceRegistry, name);
+        await active.start();
+      },
+      async release(token: string, ...args: string[]) {
+        try {
+          const { stdout } = await run(testPython, ['scripts/manage_libraries.py', ...args], {
+            ...commandOptions,
+            env: {
+              ...process.env,
+              ZHRAG_DATABASE_URL: databaseUrl(sourceRegistry, name),
+              ZHRAG_ADMIN_SESSION_TOKEN: token,
+            },
+          });
+          return { code: 0, receipt: JSON.parse(stdout.trim().split(/\r?\n/).at(-1)!) };
+        } catch (error) {
+          const failure = error as { code?: number; stderr?: string };
+          return { code: failure.code, stderr: failure.stderr };
+        }
+      },
       async startRestored() {
         await active?.stop();
         active = serve(restoreRegistry, `${name}_restore`);

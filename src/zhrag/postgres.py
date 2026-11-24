@@ -10,7 +10,7 @@ from psycopg.rows import DictRow, dict_row
 from zhrag.io_utils import read_text
 
 type DatabaseSession = Connection[DictRow]
-_MIGRATIONS = ("001_identity_and_investigations.sql",)
+_MIGRATIONS = ("001_identity_and_investigations.sql", "002_library_releases.sql")
 
 
 class Postgres:

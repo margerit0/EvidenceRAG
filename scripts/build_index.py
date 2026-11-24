@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+import uuid
 from pathlib import Path
 
 from zhrag.ingest import (
@@ -90,10 +91,16 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         action="store_true",
         help="allow paid embedding requests for chunks missing from the cache",
     )
-    parser.add_argument(
+    publication = parser.add_mutually_exclusive_group()
+    publication.add_argument(
         "--publish",
         action="store_true",
         help="switch the alias and persist the state after verification",
+    )
+    publication.add_argument(
+        "--stage",
+        action="store_true",
+        help="write a new physical collection and its artifacts for PostgreSQL publication",
     )
     return parser.parse_args(argv)
 
@@ -169,7 +176,7 @@ def _publish(
     scope: Scope,
     collection_name: str,
 ) -> None:
-    """Switch the alias and publish its sparse/state bundle under one lock."""
+    """Write the bundle, switching the alias only for the local index workflow."""
     sparse_target = args.artifacts / "sparse_index.json"
     state_target = args.artifacts / "state.json"
     staged_sparse = sparse_target.with_suffix(sparse_target.suffix + ".tmp")
@@ -200,7 +207,8 @@ def _publish(
         # names. Acquire the cross-artifact lock before touching the live alias so
         # a contending documentation/evaluation reader leaves the old index live.
         with exclusive_lock(args.artifacts / "eval" / ARTIFACT_LOCK):
-            store.activate_alias(args.alias)
+            if not getattr(args, "stage", False):
+                store.activate_alias(args.alias)
             replace_files(
                 (
                     (staged_sparse, sparse_target),
@@ -210,7 +218,10 @@ def _publish(
     finally:
         for path in staged:
             path.unlink(missing_ok=True)
-    print(f"published {args.alias} -> {collection_name}")
+    if getattr(args, "stage", False):
+        print(f"staged {collection_name} for PostgreSQL publication")
+    else:
+        print(f"published {args.alias} -> {collection_name}")
 
 
 def _build(
@@ -222,17 +233,6 @@ def _build(
     scope: Scope,
     collection_name: str,
 ) -> int:
-    env = load_env(ROOT / ".env")
-    client = EmbeddingClient(EmbeddingConfig.from_env(env))
-    vectors = load_or_embed(
-        args.artifacts / "dense_cache.jsonl",
-        corpus,
-        client,
-        model=client.config.model,
-        log=print,
-    )
-    records = _records(planned, vectors, sparse)
-
     store = MilvusStore(
         MilvusConfig(
             uri=args.uri,
@@ -241,8 +241,22 @@ def _build(
         )
     )
     try:
+        if args.stage and (store.collection_exists() or (args.artifacts / "state.json").exists()):
+            raise ValueError("--stage requires a new physical collection and artifact directory")
+        env = load_env(ROOT / ".env")
+        client = EmbeddingClient(EmbeddingConfig.from_env(env))
+        if args.stage and client.config.model != "Qwen/Qwen3-Embedding-8B":
+            raise ValueError("configured embedding model is incompatible with the staged profile")
+        vectors = load_or_embed(
+            args.artifacts / "dense_cache.jsonl",
+            corpus,
+            client,
+            model=client.config.model,
+            log=print,
+        )
+        records = _records(planned, vectors, sparse)
         _write_and_verify(store, records, collection_name=collection_name)
-        if not args.publish:
+        if not (args.publish or args.stage):
             print(f"built {collection_name}; re-run with --publish to switch {args.alias!r}")
             return 0
         _publish(
@@ -298,6 +312,8 @@ def main(argv: list[str] | None = None) -> int:
     print(f"dense vectors reusable by chunk id: {len(reusable):,} of {len(corpus):,}")
 
     collection_name = f"tidb_chunks_{args.version}"
+    if args.stage:
+        collection_name += f"_{uuid.uuid4().hex}"
     if args.dry_run:
         print(f"dry run: would build {collection_name} and leave the alias untouched")
         return 0

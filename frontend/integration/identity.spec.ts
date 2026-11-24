@@ -262,3 +262,254 @@ test('shared workbench: login, scoped evidence, account switch, live revocation 
     else await stop();
   }
 });
+
+test('managed library releases pin investigations and preserve authorization across rollback', async ({
+  browser,
+  page,
+  request: admin,
+}, info) => {
+  test.skip(info.project.name !== 'shared-pilot', 'requires real Milvus and PostgreSQL');
+  const output = info.outputPath('fixture');
+  const pilot = await sharedPilot(admin, randomUUID().replaceAll('-', ''), output);
+  const { url, inputs } = pilot;
+  const second = '靛蓝-842';
+  const library = 'team-handbook';
+  const a = await browser.newPage({ ignoreHTTPSErrors: true });
+  const report: { stage: string; aRerank: number; aModel: number }[] = [];
+  try {
+    await pilot.start();
+    await page.goto(`${url}/workbench/`);
+    await signIn(page, 'pilot-b');
+    await chooseHandbook(page);
+    const old = await startInvestigation(page, `${question} 请检查演练班组。`);
+    const oldPath = `${url}/api/investigations/${old.run_id}`;
+    await expect(page.locator('.answer-status')).toContainText('等待补充信息');
+    const saved = await (await page.request.get(oldPath)).json();
+    expect(saved.response.sources[0].text).toContain(clause);
+
+    for (const username of ['pilot-admin', 'pilot-a']) {
+      const request = username === 'pilot-admin' ? admin : a.request;
+      expect(
+        (
+          await request.post(`${url}/api/session/login`, {
+            data: { username, password },
+          })
+        ).status(),
+      ).toBe(200);
+    }
+    const token = (await admin.storageState()).cookies.find(
+      (c) => c.name === 'zhrag_session',
+    )!.value;
+    const regularToken = (await a.context().cookies(url)).find(
+      (c) => c.name === 'zhrag_session',
+    )!.value;
+    expect((await pilot.release(regularToken, 'status', library)).code).toBe(1);
+    const command = (...args: string[]) => pilot.release(token, ...args);
+    const receipt = async (version: string, generation: number, ...args: string[]) =>
+      expect(await command(...args)).toMatchObject({ code: 0, receipt: { version, generation } });
+    await pilot.stop();
+    for (const name of ['all-staff', library]) {
+      await receipt(
+        'v1',
+        1,
+        'register',
+        name,
+        'v1',
+        '--artifacts',
+        info.outputPath('fixture', name),
+        '--uri',
+        info.outputPath('fixture', 'milvus.db'),
+        '--alias',
+        `pilot_${name.replaceAll('-', '_')}_active`,
+        '--request-id',
+        `initial-${name}`,
+      );
+    }
+    await pilot.startManaged();
+    await page.reload();
+    await a.goto(`${url}/workbench/`);
+    await expect(a.locator('.session-user')).toHaveText('pilot-a');
+
+    async function publicOnly(stage: string) {
+      const start = [inputs.rerank.length, inputs.model.length];
+      expect(
+        (
+          await a.request.post(`${url}/api/search`, {
+            data: { query: question, library_id: library },
+          })
+        ).status(),
+      ).toBe(403);
+      await startInvestigation(a, question);
+      await expect(a.locator('.answer-body')).toContainText('各团队维护自己的备份制度');
+      const samples = [inputs.rerank.slice(start[0]), inputs.model.slice(start[1])];
+      for (const payloads of samples) {
+        expect(payloads.some((payload) => payload.includes('各团队维护自己的备份制度'))).toBe(true);
+        expect(
+          payloads.filter((payload) => payload.includes(clause) || payload.includes(second)),
+        ).toHaveLength(0);
+      }
+      report.push({ stage, aRerank: samples[0].length, aModel: samples[1].length });
+    }
+
+    async function handbook(expected: string, other: string) {
+      const start = [inputs.rerank.length, inputs.model.length];
+      await chooseHandbook(page);
+      const created = await startInvestigation(page, question);
+      expect(created.library_release).toBe(expected === clause ? 'v1' : 'v2');
+      await expect(page.locator('.answer-body')).toContainText(expected);
+      await expect(page.locator('.answer-body')).not.toContainText(other);
+      const path = `${url}/api/investigations/${created.run_id}`;
+      const citation = page.waitForResponse(`${path}/citations/1`);
+      await page.getByRole('button', { name: '查看引用 1', exact: true }).first().click();
+      const response = await citation;
+      expect(response.status()).toBe(200);
+      expect(await response.text()).toContain(expected);
+      expect(await response.text()).not.toContain(other);
+      await expect(
+        page.getByRole('heading', {
+          name: expected === clause ? '星桥团队备份制度' : '星桥团队新版备份制度',
+        }),
+      ).toBeVisible();
+      for (const payloads of [inputs.rerank.slice(start[0]), inputs.model.slice(start[1])]) {
+        expect(payloads.some((payload) => payload.includes(expected))).toBe(true);
+        expect(payloads.some((payload) => payload.includes(other))).toBe(false);
+      }
+      return path;
+    }
+
+    await publicOnly('v1');
+    await handbook(clause, second);
+    await pilot.stageUpdate();
+    expect(
+      await command(
+        'prepare',
+        library,
+        'v2',
+        '--artifacts',
+        info.outputPath('fixture', 'team-handbook-v2'),
+        '--uri',
+        info.outputPath('fixture', 'milvus-v2.db'),
+      ),
+    ).toMatchObject({ code: 0, receipt: { version: 'v2', prepared: true } });
+    const next = ['activate', library, 'v2', '--expect', 'v1', '--generation', '1', '--request-id'];
+    const race = await Promise.all(
+      ['publish-v2-a', 'publish-v2-b'].map((key) => command(...next, key)),
+    );
+    expect(race.map(({ code }) => code).sort()).toEqual([0, 1]);
+    expect(race.find(({ code }) => code === 1)?.stderr).toContain('stale_library_release');
+    const winner = ['publish-v2-a', 'publish-v2-b'][race.findIndex(({ code }) => code === 0)];
+    await receipt('v2', 2, ...next, winner);
+    await publicOnly('v2');
+    const published = await handbook(second, clause);
+    const resumed = await page.request.post(`${oldPath}/supplement`, {
+      data: {
+        request_id: 'continue-original',
+        version: saved.version,
+        wait_id: saved.wait_id,
+        text: '继续原版',
+      },
+    });
+    expect(resumed.status()).toBe(200);
+    await expect
+      .poll(async () => (await (await page.request.get(oldPath)).json()).status)
+      .toBe('completed');
+    expect(await (await page.request.get(`${oldPath}/citations/1`)).text()).toContain(clause);
+
+    await pilot.killSwitch(token);
+    await pilot.stop();
+    await pilot.start();
+    await page.reload();
+    await receipt('v2', 2, 'status', library);
+    await handbook(second, clause);
+    const rollback = [
+      'rollback',
+      library,
+      '--expect',
+      'v2',
+      '--generation',
+      '2',
+      '--request-id',
+      'kill-rollback',
+    ];
+    await receipt('v1', 3, ...rollback);
+    await receipt('v1', 3, ...rollback);
+    await receipt('v2', 2, ...next, winner);
+    expect((await command(...next, 'aba-check')).stderr).toContain('stale_library_release');
+    expect((await command('activate', library, 'v1', ...next.slice(3), winner)).stderr).toContain(
+      'idempotency_conflict',
+    );
+    await publicOnly('rollback-v1');
+    await handbook(clause, second);
+    expect(await (await page.request.get(`${published}/citations/1`)).text()).toContain(second);
+
+    await receipt(
+      'v2',
+      4,
+      'activate',
+      library,
+      'v2',
+      '--expect',
+      'v1',
+      '--generation',
+      '3',
+      '--request-id',
+      'republish-v2',
+    );
+    const { users } = await (await admin.get(`${url}/api/admin/access`)).json();
+    const { id } = users.find((user: { username: string }) => user.username === 'pilot-b');
+    expect(
+      (await admin.delete(`${url}/api/admin/libraries/${library}/members/${id}`)).status(),
+    ).toBe(204);
+    await receipt(
+      'v1',
+      5,
+      'rollback',
+      library,
+      '--expect',
+      'v2',
+      '--generation',
+      '4',
+      '--request-id',
+      'rollback-revoked',
+    );
+    await pilot.stop();
+    await pilot.backupAndRestore();
+    await pilot.startRestored();
+    const calls = [inputs.embedding, inputs.rerank.length, inputs.model.length];
+    const rejected = [
+      await page.request.post(`${url}/api/investigations`, {
+        data: { request_id: 'revoked-new', query: question, library_id: library },
+      }),
+      await page.request.get(`${published}/citations/1`),
+      await page.request.post(`${oldPath}/resume`, {
+        data: { request_id: 'revoked-resume', version: saved.version },
+      }),
+    ];
+    expect(rejected.map((response) => response.status())).toEqual([403, 403, 403]);
+    expect([inputs.embedding, inputs.rerank.length, inputs.model.length]).toEqual(calls);
+    const { events } = await (
+      await admin.get(`${url}/api/admin/audit`, {
+        params: { library_id: library, resource_type: 'library_release' },
+      })
+    ).json();
+    expect(
+      events
+        .filter((event: { action: string }) => event.action !== 'library.prepare')
+        .map((event: { action: string; resource_id: string; request_id: string }) => [
+          event.action,
+          event.resource_id,
+          event.request_id,
+        ]),
+    ).toEqual([
+      ['library.rollback', 'v1', 'rollback-revoked'],
+      ['library.activate', 'v2', 'republish-v2'],
+      ['library.rollback', 'v1', 'kill-rollback'],
+      ['library.activate', 'v2', winner],
+      ['library.register', 'v1', 'initial-team-handbook'],
+    ]);
+    console.log(JSON.stringify(report));
+  } finally {
+    await a.close();
+    await pilot.dispose();
+  }
+});

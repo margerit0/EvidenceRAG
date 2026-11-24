@@ -6,6 +6,8 @@ import argparse
 import os
 import re
 import subprocess
+import sys
+import time
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -17,7 +19,7 @@ from zhrag.ingest import IngestState, document_sha256, write_state
 from zhrag.io_utils import write_json
 from zhrag.lexical import build_sparse_index, write_sparse_index
 from zhrag.postgres import Postgres
-from zhrag.service.identity_demo import PILOT_DOCUMENTS, seed_pilot
+from zhrag.service.identity_demo import PILOT_DOCUMENTS, TEAM_LIBRARY, seed_pilot
 from zhrag.store import ChunkRecord, MilvusConfig, MilvusStore
 
 TABLES = (
@@ -27,6 +29,8 @@ TABLES = (
     "library_members",
     "sessions",
     "audit_events",
+    "library_releases",
+    "library_release_commands",
     "runs",
     "checkpoints",
     "events",
@@ -36,21 +40,32 @@ TABLES = (
 type DatabaseTarget = tuple[str, str]
 
 
-def _publish(output: Path) -> None:
+def _publish(output: Path, *, update: bool = False) -> None:
     """Create two physical collections at one URI, with one BM25 vocabulary each."""
     _direct_loopback()
     manifest = []
     dense = (1.0,) + (0.0,) * (DENSE_WIDTH - 1)
-    for library, title, text in PILOT_DOCUMENTS:
-        directory = output / library
+    for library, original_title, original_text in PILOT_DOCUMENTS:
+        if update and library != TEAM_LIBRARY:
+            continue
+        text = (
+            original_text.replace("琥珀-713", "靛蓝-842").replace("备份制度", "新版备份制度")
+            if update
+            else original_text
+        )
+        title = "星桥团队新版备份制度" if update else original_title
+        directory = output / (f"{library}-v2" if update else library)
         directory.mkdir()
         collection = f"pilot_{library.replace('-', '_')}"
+        if update:
+            collection += "_v2"
         alias = f"{collection}_active"
         doc_id = f"{library}-synthetic"
         source = f"synthetic:{library}"
         digest = document_sha256(text.encode("utf-8"))
         sparse = build_sparse_index({doc_id: text})
-        store = MilvusStore(MilvusConfig(str(output / "milvus.db"), collection, DENSE_WIDTH))
+        uri = "milvus-v2.db" if update else "milvus.db"
+        store = MilvusStore(MilvusConfig(str(output / uri), collection, DENSE_WIDTH))
         try:
             store.ensure_collection()
             store.upsert(
@@ -67,7 +82,8 @@ def _publish(output: Path) -> None:
                     )
                 ]
             )
-            store.activate_alias(alias)
+            if not update:
+                store.activate_alias(alias)
         finally:
             store.close()
         write_sparse_index(directory / "sparse_index.json", sparse.index)
@@ -83,7 +99,8 @@ def _publish(output: Path) -> None:
             ),
         )
         manifest.append({"id": library, "artifacts": library, "uri": "milvus.db", "alias": alias})
-    write_json(output / "libraries.json", manifest)
+    if not update:
+        write_json(output / "libraries.json", manifest)
 
 
 def _drop_databases(targets: Sequence[DatabaseTarget]) -> None:
@@ -139,9 +156,72 @@ def _restore(targets: tuple[DatabaseTarget, DatabaseTarget], output: Path) -> No
                 raise RuntimeError(f"restored PostgreSQL table differs: {table}")
 
 
+def _kill_switch(dsn: str) -> None:
+    """Kill the actual CLI after it updates the pointer and before it writes audit."""
+    lock = 792091
+    with connect(dsn, autocommit=True) as db:
+        db.execute("""
+            CREATE FUNCTION hold_release_audit() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN
+                IF NEW.request_id = 'kill-rollback' THEN
+                    PERFORM pg_advisory_xact_lock(792091);
+                END IF;
+                RETURN NEW;
+            END $$;
+            CREATE TRIGGER hold_release_audit BEFORE INSERT ON audit_events
+            FOR EACH ROW EXECUTE FUNCTION hold_release_audit();
+        """)
+        try:
+            db.execute("SELECT pg_advisory_lock(%s)", (lock,))
+            command = [
+                sys.executable,
+                str(Path(__file__).with_name("manage_libraries.py")),
+                "rollback",
+                TEAM_LIBRARY,
+                "--expect",
+                "v2",
+                "--generation",
+                "2",
+                "--request-id",
+                "kill-rollback",
+            ]
+            with subprocess.Popen(command, env={**os.environ, "ZHRAG_DATABASE_URL": dsn}) as child:
+                try:
+                    deadline = time.monotonic() + 4.5
+                    while time.monotonic() < deadline and child.poll() is None:
+                        if db.execute(
+                            "SELECT 1 FROM pg_locks WHERE locktype='advisory' AND objid=%s "
+                            "AND NOT granted",
+                            (lock,),
+                        ).fetchone():
+                            break
+                        time.sleep(0.025)
+                    else:
+                        raise RuntimeError("release command did not reach the audit boundary")
+                finally:
+                    if child.poll() is None:
+                        child.kill()
+                    child.wait(timeout=5)
+        finally:
+            db.execute("SELECT pg_advisory_unlock(%s)", (lock,))
+            db.execute("DROP TRIGGER hold_release_audit ON audit_events")
+            db.execute("DROP FUNCTION hold_release_audit()")
+        assert db.execute(
+            "SELECT active_release, release_generation FROM libraries WHERE id=%s", (TEAM_LIBRARY,)
+        ).fetchone() == ("v2", 2)
+        for table in ("audit_events", "library_release_commands"):
+            assert not db.execute(
+                sql.SQL("SELECT 1 FROM {} WHERE request_id='kill-rollback'").format(
+                    sql.Identifier(table)
+                )
+            ).fetchone()
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("prepare", "restore", "cleanup"))
+    parser.add_argument(
+        "action", choices=("prepare", "stage-v2", "kill-switch", "restore", "cleanup")
+    )
     parser.add_argument("run_id")
     parser.add_argument("output", type=Path)
     args = parser.parse_args()
@@ -153,6 +233,10 @@ def main() -> None:
     targets = ((registry, name), (restore_registry, f"{name}_restore"))
     if args.action == "prepare":
         _prepare(targets, args.output.resolve())
+    elif args.action == "stage-v2":
+        _publish(args.output.resolve(), update=True)
+    elif args.action == "kill-switch":
+        _kill_switch(make_conninfo(registry, dbname=name))
     elif args.action == "restore":
         _restore(targets, args.output.resolve())
     else:

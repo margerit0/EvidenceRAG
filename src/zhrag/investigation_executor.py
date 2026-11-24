@@ -312,6 +312,7 @@ class BoundaryExecution:
 class InvestigationProfile:
     snapshot: str
     models: Mapping[str, DocumentAgent]
+    version: str | None = None
 
 
 class InvestigationExecutor:
@@ -322,8 +323,11 @@ class InvestigationExecutor:
         store: InvestigationStore,
         profiles: Mapping[str, InvestigationProfile],
         admission: Admission,
+        *,
+        historical_profile: Callable[[str, str | None, str], InvestigationProfile] | None = None,
     ):
         self.store, self.profiles, self.admission = store, dict(profiles), admission
+        self.historical_profile = historical_profile
         self.owner = uuid.uuid4().hex
         self.stop = threading.Event()
         self.lock = threading.Lock()
@@ -377,6 +381,10 @@ class InvestigationExecutor:
             profile = self.profiles.get(row["library_id"])
             if profile is None:
                 continue
+            if self.historical_profile:
+                profile = self.historical_profile(
+                    row["library_id"], row["library_release"], row["snapshot"]
+                )
             if not self.admission.try_acquire():
                 break
             run_id = row["id"]
@@ -466,8 +474,9 @@ class InvestigationExecutor:
         created_by: str,
         actor: Principal | None = None,
         audit_id: str | None = None,
+        selected: InvestigationProfile | None = None,
     ) -> str:
-        profile = self.profiles.get(library_id)
+        profile = selected or self.profiles.get(library_id)
         if profile is None:
             raise RunConflict("investigation_unavailable", 503)
         agent = profile.models.get(model)
@@ -485,4 +494,6 @@ class InvestigationExecutor:
             audit_id=audit_id,
             settings=asdict(agent.settings),
             checkpoint=new_checkpoint(query),
+            library_release=profile.version,
+            check_release=self.historical_profile is not None,
         )

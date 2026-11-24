@@ -17,7 +17,11 @@ from pydantic import BaseModel, ConfigDict, Field
 from zhrag.agent import AgentOutcome, _Run
 from zhrag.agent_checkpoint import unpack
 from zhrag.identity import AccessDenied, Principal
-from zhrag.investigation_executor import InvestigationExecutor, outcome_response
+from zhrag.investigation_executor import (
+    InvestigationExecutor,
+    InvestigationProfile,
+    outcome_response,
+)
 from zhrag.investigation_store import RunConflict
 from zhrag.service.access import SharedService, correlation, principal
 
@@ -73,6 +77,7 @@ def public_run(
         "schema_version": row["schema_version"],
         "run_id": run_id,
         "library_id": row["library_id"],
+        "library_release": row["library_release"],
         "created_by": row["created_by"],
         "query": row["query"],
         "model": row["model"],
@@ -110,20 +115,30 @@ def install_investigations(
     @router.post("", status_code=201)
     def create(payload: CreateRun, request: Request) -> dict[str, Any]:
         actor = principal(request)
-        library = shared.select(actor, payload.library_id)
-        model = payload.model or library.default_model
-        if model is None:
-            raise RunConflict("investigation_unavailable", 503)
-        run_id = executor.create(
-            payload.request_id,
-            payload.query,
-            model,
-            library_id=payload.library_id,
-            created_by=actor.id,
-            actor=actor,
-            audit_id=correlation(request),
-        )
-        return public_run(executor, run_id, actor=actor)
+        for attempt in range(2):
+            library = shared.select(actor, payload.library_id)
+            model = payload.model or library.default_model
+            if model is None:
+                raise RunConflict("investigation_unavailable", 503)
+            try:
+                run_id = executor.create(
+                    payload.request_id,
+                    payload.query,
+                    model,
+                    library_id=payload.library_id,
+                    created_by=actor.id,
+                    actor=actor,
+                    audit_id=correlation(request),
+                    selected=InvestigationProfile(
+                        library.snapshot, library.models, library.version
+                    ),
+                )
+            except RunConflict as exc:
+                if exc.code != "stale_library_release" or attempt:
+                    raise
+            else:
+                return public_run(executor, run_id, actor=actor)
+        raise AssertionError("investigation retry did not return or raise")
 
     @router.get("")
     def listing(request: Request) -> dict[str, Any]:
