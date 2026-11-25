@@ -659,6 +659,38 @@ git log -1 --format=%H -- docs/knowledge-ingestion-plan.md
 真实云盘验收还需确认应用权限和发布状态，并取得已授权给该应用的测试文件夹及可修改文档。
 租户令牌成功只验证了应用凭据。需用文件夹和文档接口实测应用权限及资源读取，再进行首发和更新。
 
+#### 飞书应用 1.0.0 已发布，待验证文件夹读取（2026-11-25）
+
+飞书开放平台显示 `EvidenceRAG 试点` 的 1.0.0 已发布并启用，版本可用范围为「选定成员」。
+权限清单显示 `drive:drive:readonly` 和 `docx:document:readonly`。已启用机器人供专用测试群使用。
+本机复查 `/readyz` 为 `200`，飞书接入 worker 在运行，启动错误日志为空。
+试点管理员和员工登录均为 `200`。管理员访问接入清单为 `200`，飞书来源数为 0。
+员工访问同一管理接口为 `403`。
+
+- 云盘需要资料负责人提供专用测试文件夹入口，租户管理员或文件夹负责人仅对测试资料授予应用读取权限。
+  先用一篇可编辑的合成文档确认文件夹清单和文档正文都能读取，再补含金额和日期的表格及可下载的附件，
+  用真实返回值确认表格与附件权限。自动审批阻止打开可能展示私人文件清单的云盘首页。
+- Wiki 仍需要获准测试的子树及应用访问权限。由飞书租户管理员和资料负责人确认后独立复验。
+- 云盘与 Wiki 的真实首发和更新均为 0 次，远端修订、待审延迟、解析错误、发布版本、员工引用和原件、
+  以及撤权发现和生效均待实测。
+
+从原来的知识接入 worktree 复查本机健康状态。在工作台的「资料管理」中为 `m5-pilot` 登记飞书来源，
+填写应用 ID、云盘文件夹 Token 和租户文档域名。点「立即核对」，从待审差异确认首批快照并发布。
+在同一文档上修改后等一次定时核对，记录源端变更和待审首次出现的 UTC 时间，按上文流程发布第二版，
+用员工账号打开新引用和旧原件，再撤销测试资源权限并复验工作台隔离和历史访问。
+
+```powershell
+(Invoke-WebRequest -Uri 'http://127.0.0.1:8000/readyz' -NoProxy -TimeoutSec 10).StatusCode
+git diff --check 0636476
+git log -1 --format=%H -- docs/knowledge-ingestion-plan.md
+```
+
+应用与测试代码沿用上轮版本。用上文回环 PostgreSQL、离线模型及门禁命令复查。
+全量 pytest 通过 1,863 项，跳过未配置 OpenSSL 的临时密钥签名测试。
+设置 `ZHRAG_PILOT_OPENSSL` 后单独补跑 `tests/test_github_ingestion.py::test_jwt_signed_with_ephemeral_key`，通过 1 项。
+Ruff 检查及格式、mypy、前端 37 项单测、格式与生产构建均通过。Git 差异检查通过。
+临时测试 PostgreSQL 已停止。此前 M5 联合验收和独立 Standalone 恢复结果继续沿用。
+
 ## 实施参考
 
 - 飞桨官方接口提供 Token、文档解析模型及结果字段说明。WeKnora 的固定版本实现可用于核对云任务的提交、轮询和结果下载。[PaddleOCR 官方 API](https://www.paddleocr.ai/latest/en/version3.x/inference_deployment/serving/paddleocr_official_api/cli.html) · [WeKnora v0.9.1 云解析适配](https://github.com/Tencent/WeKnora/blob/v0.9.1/internal/infrastructure/docparser/paddleocr_vl_cloud_converter.go)
