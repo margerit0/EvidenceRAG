@@ -752,3 +752,75 @@ Wiki 子树、GitHub App 与 Webhook、AI Studio 的待补条件和责任人仍�
 - 解析格式和公式缓存以项目文档为准。[Docling 格式](https://docling-project.github.io/docling/usage/supported_formats/) · [openpyxl 读取工作簿](https://openpyxl.readthedocs.io/en/stable/tutorial.html)
 - GitHub 接口的安装身份、树截断及失败投递说明。[安装令牌](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-an-installation-access-token-for-a-github-app) · [Git Trees](https://docs.github.com/en/rest/git/trees) · [Webhook 失败投递](https://docs.github.com/en/webhooks/using-webhooks/handling-failed-webhook-deliveries)
 - 飞书目录节点和内容对象的授权、标识及读取方式。[云文档概述](https://open.feishu.cn/document/server-docs/docs/docs-overview) · [获取子节点列表](https://open.feishu.cn/document/server-docs/docs/wiki-v2/space-node/list) · [获取文档所有块](https://open.feishu.cn/document/server-docs/docs/docs/docx-v1/document/list)
+
+#### M5 真实来源续验（2026-11-25）
+
+从 `0440c31` 续接 `codex/knowledge-ingestion`。起始工作树干净，沿用已运行的
+`m5-pilot`、已登记的云盘来源和已发布的飞书应用。`D:/rag` 的 `main` 仍在 `54c49c7`。
+
+**本机实测**
+
+- `18:49:47.264 UTC`，`/readyz` 返回 `200`。独立接入 worker 在运行，云盘
+  按 300 秒周期核对。工作台随后读到最近成功核对时间 `18:49:55.182 UTC`，
+  来源无错误、未隔离。应用凭据在运行中的 worker 中可用。
+- `18:50:43.368 UTC` 完成复查。管理员和员工登录均为 `200`，读取接入清单分别为 `200`
+  和 `403`。清单有 1 个云盘来源、0 个 Wiki 来源和 0 个 GitHub 来源。云盘最近采集快照与
+  已发布快照一致，当前版本 `import-962c528bebc868842655ba51365b5171`，发布代次 5。
+- 复用两条已保存的员工调查。修订 6（`import-c3bbd6c821a8afba8f456a5a7fa2cc86`）
+  和修订 7（`import-962c528bebc868842655ba51365b5171`）的调查、引用、原文页和
+  下载均返回 `200`。下载分别为 722 和 788 字节，SHA-256 与各自发布收据关联的采集原件相等。
+  两份下载用匿名会话均返回 `401`。本次读取本机 API，时间为检查完成时间。
+- 本机批次只有 `feishu_docx`，三次采集各 1 份且均已就绪，其中一次是恢复权限后的重复快照。
+  本轮新增首发、更新、解析样本和撤权计时均为 0。上节的远端变更、待审、发布及撤权实测继续有效。
+
+**仍需完成的真实验收**
+
+| 项目 | 条件与负责人 | 到位后复验 |
+| --- | --- | --- |
+| 飞书云盘表格和附件 | 浏览器自动审查拦截云盘首页，理由是可能展示专用测试夹之外的私人文件。自动审查也拦截从本机配置提取直达地址。资料负责人在已登录的飞书中打开「EvidenceRAG 测试资料」，创建合成原生表格并上传本机首版 PDF。飞书管理员核对已发布应用的表格读取和附件下载权限，资源读取沿用原应用。 | 复用工作台中的云盘来源。点「立即核对」，分别核对表格单元格中的金额、单位、日期及 PDF 页码和下载摘要。首发后修改同一张表，替换 PDF；如附件用移动来变更路径，记录对象身份及变更方式。第二轮再采集、审阅、发布，用员工会话打开新旧引用及原件。 |
+| 飞书云盘单文件撤权 | 资料负责人选择已发布的合成文件，对现有应用撤销该文件的有效读权限，保留文件夹授权及另一个对照文件。若云盘只能将对象移出，记录为移出，单文件撤权继续待测。 | 撤权前保存两版员工引用和下载摘要。记源端操作 UTC 范围，点「立即核对」。比较显式错误与清单缺失。若静默缺失，立即人工隔离，分别记录缺失发现和隔离生效时间。核对员工旧调查、引用、原文页和下载的 HTTP 状态。恢复该文件授权后重新核对，管理员确认历史权限后恢复访问并比对原件。 |
+| 飞书 Wiki | 本机未登记 Wiki。飞书租户管理员和资料负责人提供获准测试的子树、应用对节点及对象的读取权限及可编辑合成样本，并核对 Wiki 只读应用权限。 | 用同一应用在 `m5-pilot` 新登记 Wiki，首发后编辑正文或移动节点再更新。核对快照、块和挂载、员工引用及原件。按 M4 记录节点和应用撤权的供应商表现、隔离与恢复。 |
+| GitHub App | 本机未登记 GitHub 来源。检查当前 shell、用户和机器环境及旧版 `.env`，均未发现 App ID 和 PEM 路径配置。运维注入凭据，GitHub 安装管理员提供只读安装和获准私有仓库、分支、目录，仓库维护者准备一次测试提交。 | 先从工作台验手动首发、定时更新和固定 commit 引用，再按 M3 核对刷新、目录边界、仓库或安装撤销与恢复。 |
+| GitHub Webhook | 未发现接收端部署或签名配置。运维及接收端维护者提供 GitHub 可达的 HTTPS 入口、接收端和签名密钥，GitHub 安装管理员配置事件。 | 条件齐备后复验合法签名、拒绝错误签名、重复 delivery、乱序和漏投。GitHub App 轮询可独立验收。 |
+| AI Studio | 当前 worker 未按库启用 OCR。检查当前 shell、用户和机器环境及旧版 `.env`，未发现 Access Token。运维在 worker 配置令牌和库日预算，资料负责人提供获准外发的合成截图、拍摄件及表格图片。 | 在同一目录来源上传首版并更新，按 M2 核对真实任务 ID 和重启续查、额度、字段和布局、金额日期和否定词、员工新旧原图引用。 |
+
+合成附件两版已在本机准备并检查页面及提取文本。文件位于 Git 忽略目录
+`D:/rag/.research_tmp/m5-live-drive-samples/output/pdf/v1/` 和 `v2/`，同名
+`EvidenceRAG-M5-attachment.pdf`，各 1 页、1,773 字节。可以先上传 v1，首发后再使用 v2。
+表格首版可用 `619.50 CNY` 和 `2026-12-01`，更新改为 `742.80 CNY` 和 `2026-12-08`。
+日期按日期单元格设置，金额按数字格式设置并保留单位列。
+
+| 本机 PDF | SHA-256 |
+| --- | --- |
+| v1 | `7a19d65951b8af7e4b5ff6762200c728803bd5d7d1b608b775b711358a7dc1cc` |
+| v2 | `571d41340bc5e2998ce06dce3d1882f4425056ccf7507406292478f161bab3ad` |
+
+**复验**
+
+从知识接入 worktree 执行下列只读检查。新样本按[试点资料负责人操作说明](knowledge-ingestion-pilot-operations.md)
+在工作台核对。每轮记远端修订、源端变更 UTC、首次看到已解析待审的 UTC、解析数和错误、发布版本与收据，
+以及员工引用和原件状态。源端没有准确时间时记操作起止和首次观测时间。批次入库时间和工作台首次观测时间分别记录。
+
+```powershell
+(Invoke-WebRequest -Uri 'http://127.0.0.1:8000/readyz' -NoProxy -TimeoutSec 10).StatusCode
+$pilot = Get-Content -LiteralPath 'indexes/m5-local-pilot/runtime.json' -Raw -Encoding utf8 | ConvertFrom-Json
+$sql = @"
+SET TIME ZONE 'UTC';
+SELECT kind, last_checked, interval_seconds, error, error_step, isolated
+FROM feishu_sources WHERE library_id='m5-pilot';
+SELECT b.remote_kind, b.remote_commit, b.created_at, f.remote_format, f.status, count(*)
+FROM directory_batches b JOIN directory_files f ON (f.library_id,f.batch_id)=(b.library_id,b.id)
+WHERE b.library_id='m5-pilot' GROUP BY 1,2,3,4,5 ORDER BY 3;
+SELECT active_release, release_generation FROM libraries WHERE id='m5-pilot';
+SELECT occurred_at, action, result FROM audit_events
+WHERE library_id='m5-pilot' AND (action LIKE 'feishu.source.%' OR result='denied') ORDER BY id;
+"@
+& 'D:/PostgreSQL/server/bin/psql.exe' -X --no-password "--dbname=$($pilot.database_url)" -c $sql
+Get-FileHash -Algorithm SHA256 'D:/rag/.research_tmp/m5-live-drive-samples/output/pdf/*/EvidenceRAG-M5-attachment.pdf'
+git diff --check 0440c31 HEAD
+git log -1 --format=%H -- docs/knowledge-ingestion-plan.md
+```
+
+本轮改动为交接文档。沿用 `0440c31` 的全量 1,864 项后端测试、Ruff、mypy、前端 37 项单测、
+格式和构建门禁，以及上文 M5 离线联合验收和独立 Milvus Standalone 整包恢复实测。
+本轮增量验证为本机就绪、定时核对、角色和历史原件复查、PDF 提取与渲染检查及 Git 差异检查。
