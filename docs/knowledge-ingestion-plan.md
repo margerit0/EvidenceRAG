@@ -288,6 +288,100 @@ npm.cmd --prefix frontend run test:pilot
   验证签名、delivery ID 去重及漏投后重新核对。
 - M2 的真实 AI Studio 账号、样本和验收项继续使用上一节交接记录。
 
+### M4 开发交接（2026-11-25）
+
+分支 `codex/knowledge-ingestion`，从 M3 交接 `455fc23` 继续。实现提交 `692016e`。
+迁移 007 保存飞书来源、核对租约和分页检查点、挂载、隔离状态及已发布来源收据。
+`D:\rag` 的 `main` 仍在 `54c49c7`，可继续运行旧版。
+
+**配置与运行**
+
+- 为只含授权读者的试点库添加飞书来源。核对库成员能访问所选范围及拟保留的历史资料。
+  在「资料管理 → 飞书接入」选择「Wiki 子树」或「云盘文件夹」，填写应用 ID、根 Token 和租户文档域名。
+  Wiki 使用 `/wiki/` 链接里的节点 Token，云盘使用 `/drive/folder/` 链接里的文件夹 Token。
+  权限检查随首次后台核对执行。工作台区分列目录、读正文或表格、下载附件和复核清单。
+- 在飞书发布企业自建应用并开通 Wiki、云盘清单、文档读取、电子表格读取和附件下载所需的只读权限。
+  为应用授予目标节点或文件夹以及引用对象的实际读取权。App Secret 只配置在 worker 的部署环境。
+  worker 读取 `ZHRAG_FEISHU_APP_ID` 和 `ZHRAG_FEISHU_APP_SECRET`。一个 worker 环境使用一个企业自建应用，
+  可服务同一应用下的多个来源。连接登记时固定应用 ID 和范围。
+- 服务端沿用 `--directory-originals` 和 `--web-import-uri`。服务与 worker 使用同一目标 PostgreSQL
+  和原件目录。启动服务应用迁移后，通过
+  `uv run --no-sync python scripts/directory_ingestion_worker.py --originals <独立原件目录>`
+  启动 worker。默认每五分钟核对，也可手动触发。工作台显示最近成功核对、已采集和已发布快照，
+  管理员打开最新差异并确认发布。
+- 以固定应用 ID 为租户边界，按对象类型和 Token 去重，单独保存可见挂载节点及路径。改名和移动保留对象身份。
+  Wiki 快捷方式读取其挂载对象，云盘支持文件快捷方式。云盘文件夹快捷方式列为跳过。
+  只剩无受支持扩展名的文件挂载时，保留已发布资料，并在清单中显示跳过原因。
+  文档读取当前版本的块，抓取前后核对修订号，快照保留块结构及表格行位置。
+  电子表格按工作表和 A1 范围读取格式化值，保存快照和单元格位置。
+  已上传文件、文档内文件及 PNG/JPEG 图片进入共用的格式解析流程。原生快照为 JSON，
+  历史引用可读取采集时的快照或附件。多维表格、旧版原生文档及其他未支持类型显示跳过原因。
+  每批最多 50 份受支持资料、64 MiB。
+- 列表逐页检查点写入 PostgreSQL。单个对象下载失败，已成功的对象保留在该次核对中，
+  待补抓对象及失败阶段显示在工作台。文档正文分页中断时重抓该对象。
+  下载完成后复列全部目录并比较挂载、路径和可用修改标识。清单完整一致才生成新待审批次及移除候选。
+  游标失效、清单变化或超过 30 分钟的老检查点触发重新列目录。
+- 应用停用、确认撤权或无法解释的 403/404 触发库隔离。网络和限流在原清单上重试。
+  隔离期间检索、调查、当前及历史原件、发布和回滚均受约束。重新授权后点击「重新核对权限」，
+  完成新清单后确认库成员仍获授权查看历史资料，再点击「确认恢复访问」。隔离前的草稿需重新准备。
+
+**本机离线验收**
+
+使用独立 PostgreSQL 17.12（回环 55434），各用例使用专用 Milvus Lite 3.2.0 及原件目录。
+飞书 HTTP、嵌入、重排和回答由替身提供。Wiki 与云盘各经工作台登记、采集、审批和发布。
+专项覆盖文档标题和表格行、电子表格坐标、二进制附件、改名和移动、多挂载、分页中断和 worker
+重启、单项下载失败、正文并发编辑、完整清单后才生成移除候选，以及撤权隔离、重新授权、
+人工确认恢复、历史原件和回滚。浏览器验证已发布资料可搜索，隔离后搜索和原件均拒绝。
+
+从知识接入 worktree 执行。首次验收创建独立 PostgreSQL 数据目录，复验时已有实例可跳过创建和启动。
+
+```powershell
+$pg = 'D:/PostgreSQL/server/bin'
+$m4 = 'D:/rag/.research_tmp/m4-pg'
+& "$pg/initdb.exe" -D $m4 -U m4 -A trust -E UTF8
+& "$pg/pg_ctl.exe" -D $m4 -l 'D:/rag/.research_tmp/m4-pg.log' -o '-h 127.0.0.1 -p 55434' -w start
+$env:ZHRAG_TEST_DATABASE_URL = 'postgresql://m4@127.0.0.1:55434/postgres'
+$env:ZHRAG_PILOT_PG_BIN = $pg
+$env:ZHRAG_PILOT_OPENSSL = 'D:/Git/usr/bin/openssl.exe'
+$env:ZHRAG_DOCLING_MODELS = 'D:/rag/.research_tmp/m2-models'
+$env:ZHRAG_TEST_CJK_FONT = 'C:/Windows/Fonts/simsun.ttc'
+$env:HF_HUB_OFFLINE = '1'
+$env:OMP_NUM_THREADS = '2'
+$env:MKL_NUM_THREADS = '2'
+$env:NO_PROXY = '127.0.0.1,localhost'
+uv run --no-sync pytest tests/test_feishu_ingestion.py tests/test_github_ingestion.py tests/test_directory_ingestion.py --basetemp=D:/rag/.research_tmp/m4-target-final --durations=6
+uv run --no-sync pytest --basetemp=D:/rag/.research_tmp/m4-complete
+uv run --no-sync ruff check src tests scripts
+uv run --no-sync ruff format --check src tests scripts
+uv run --no-sync mypy
+npm.cmd --prefix frontend test
+npm.cmd --prefix frontend run format:check
+npm.cmd --prefix frontend run build
+npm.cmd --prefix frontend run test:pilot -- --grep 'Feishu workbench' --output D:/rag/.research_tmp/m4-pilot-target
+npm.cmd --prefix frontend run test:pilot
+git diff --check 455fc23
+```
+
+专项 pytest 通过 15 项，全量通过 1,858 项。Ruff 检查及格式、mypy、前端格式、37 项前端单测、
+生产构建和 Git 差异检查均通过。飞书浏览器专项单独通过，完整 Chromium 共享试点通过 7 项。
+全量 pytest 输出 7 条依赖弃用提示。前端构建输出 Zod 的注释位置提示。
+
+**真实飞书账号待验证**
+
+- 在授权的真实租户分别连接 Wiki 子树和云盘文件夹。确认租户凭据刷新、分页字段、快捷方式及链接，
+  核对一篇含标题、表格和附件的飞书新版文档、含金额和日期的电子表格、PDF 或图片附件的真实快照及引用。
+  用服务端接口实际要求的只读权限和资源授权复验三个阶段。可从飞书官方的
+  [Wiki 子节点](https://open.feishu.cn/document/server-docs/docs/wiki-v2/space-node/list)、
+  [云盘文件清单](https://open.feishu.cn/document/server-docs/docs/drive-v1/folder/list)、
+  [文档块](https://open.feishu.cn/document/server-docs/docs/docs/docx-v1/document/list)、
+  [电子表格范围](https://open.feishu.cn/document/server-docs/docs/sheets-v3/data-operation/reading-a-single-range)和
+  [下载素材](https://open.feishu.cn/document/server-docs/docs/drive-v1/media/download)接口核对。
+- 分别撤销文件、文件夹、Wiki 节点和应用的实际权限，记录错误形态、发现时间及隔离生效时间。
+  重点确认供应商是否会静默隐藏失去权限的对象。此时清单缺失无法区分普通移除与撤权，
+  资料负责人发现读者范围收窄时须先在工作台隔离，再核对成员和历史授权。
+- 重新授权后获取新清单并人工确认恢复访问，复验允许访问的历史原件。
+  飞书试点目前使用定时和手动核对。M3 的真实 GitHub App、Webhook 和 M2 的真实 AI Studio 按各自交接跟进。
+
 ## 实施参考
 
 - 飞桨官方接口提供 Token、文档解析模型及结果字段说明。WeKnora 的固定版本实现可用于核对云任务的提交、轮询和结果下载。[PaddleOCR 官方 API](https://www.paddleocr.ai/latest/en/version3.x/inference_deployment/serving/paddleocr_official_api/cli.html) · [WeKnora v0.9.1 云解析适配](https://github.com/Tencent/WeKnora/blob/v0.9.1/internal/infrastructure/docparser/paddleocr_vl_cloud_converter.go)
