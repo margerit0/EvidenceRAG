@@ -211,6 +211,83 @@ npm.cmd --prefix frontend run test:pilot
 否定词和行列识别，并从回答打开对应原图。业务 PDF/DOCX/XLSX 样本的人工抽查和
 内存峰值测量也待安排。试点代码停在 M2。
 
+### M3 开发交接（2026-11-25）
+
+分支 `codex/knowledge-ingestion`，基于 M2 交接 `7e342f6`。实现提交为 `443f7f0`。
+迁移 006 记录 GitHub 来源、核对租约、待采集 commit、已采集批次、发布来源收据和隔离状态。
+这批改动沿用解析、原件存储、草稿、发布代次和回滚。GitHub 文件路径区分大小写。原件由 Git blob
+和本地 SHA-256 双重校验。普通改名显示为两个路径的移除和新增。历史引用指向受保护的原件和
+文件采集时的 GitHub commit。内容相同的文件可复用原件、解析修订和采集时的链接。
+
+在受管库的「资料管理 → GitHub 接入」中输入安装 ID、仓库 ID、所有者、仓库名、分支和目录。
+选择成员制试点库，先核对读者对该来源及其历史的权限，再登记来源。目录留空表示仓库根。
+登记时固定连接范围。安装令牌限制在指定仓库和 `Contents: read`，目录范围由接入服务执行。
+支持的文件沿用 M2 解析器和试点上限，
+每批最多 50 个文件、64 MiB。符号链接、子模块和受支持文件中的 Git LFS 指针列为跳过。
+
+服务端使用 `--directory-originals` 启用工作台接入。使用相同数据库和原件目录运行现有 worker。
+在 worker 的部署环境提供 `ZHRAG_GITHUB_APP_ID` 和 `ZHRAG_GITHUB_PRIVATE_KEY_FILE`，
+后者为仅 worker 可读的 GitHub App PEM 路径。系统无可用的 `openssl` 命令时，设置
+`ZHRAG_GITHUB_OPENSSL` 为可执行文件绝对路径。安装 ID 为工作台配置。工作台展示最后成功核对、
+已采集和已发布 commit。默认五分钟核对一次，可立即核对。解析失败时重试后再准备 GitHub 批次，
+预览须包含完整移除候选。相同内容没有新草稿，后台不会自动发布。
+
+安装访问待核实或人工发现读者范围收窄时，隔离整个试点库。隔离状态保存在 PostgreSQL，检索、
+调查、草稿、当前和历史原件及回滚均受约束。更新 GitHub 权限后，在工作台「重新核对权限」。
+完成新快照后，由管理员核对库成员对历史资料的权限并确认恢复访问。网络、限流和不完整子树保留
+上次完整快照。若子树遍历中断，重列同一 commit 的树。清单落库后的下载中断继续未完成的 blob。
+
+**本机离线验收**
+
+使用独立 PostgreSQL 17.12（回环 55433）、试点专用 Milvus Lite 3.2.0 和原件目录。
+GitHub HTTP 合同、嵌入、重排、回答和 AI Studio 用替身。App JWT 用即时生成的 RSA 密钥
+和 OpenSSL 验证。合成 Git 仓库使用固定提交、树和实际 Git blob 摘要，分支包含斜杠。
+验收覆盖目录边界、同名大小写、递归和非递归树截断、租约失效续跑、强推、轮询发现漏事件、
+增改删预览、并发草稿过期重算、历史原件和撤权隔离。浏览器覆盖来源录入、预览、发布、
+发布后的搜索和隔离后的搜索及原件拒绝。
+
+从知识接入 worktree 执行。全量门禁沿用 M2 的模型目录和字体。首次验收可使用下列命令
+创建独立的 PostgreSQL 数据目录。复验使用同一实例时跳过 `initdb`。
+
+```powershell
+$pg = 'D:/PostgreSQL/server/bin'
+$m3 = 'D:/rag/.research_tmp/m3-pg'
+& "$pg/initdb.exe" -D $m3 -U m3 -A trust -E UTF8
+& "$pg/pg_ctl.exe" -D $m3 -l 'D:/rag/.research_tmp/m3-pg.log' -o '-h 127.0.0.1 -p 55433' -w start
+$env:ZHRAG_TEST_DATABASE_URL = 'postgresql://m3@127.0.0.1:55433/postgres'
+$env:ZHRAG_PILOT_PG_BIN = $pg
+$env:ZHRAG_PILOT_OPENSSL = 'D:/Git/usr/bin/openssl.exe'
+$env:ZHRAG_DOCLING_MODELS = 'D:/rag/.research_tmp/m2-models'
+$env:ZHRAG_TEST_CJK_FONT = 'C:/Windows/Fonts/simsun.ttc'
+$env:HF_HUB_OFFLINE = '1'
+$env:OMP_NUM_THREADS = '2'
+$env:MKL_NUM_THREADS = '2'
+$env:NO_PROXY = '127.0.0.1,localhost'
+uv run --no-sync pytest tests/test_github_ingestion.py tests/test_directory_ingestion.py --durations=6
+uv run --no-sync pytest
+uv run --no-sync ruff check src tests scripts
+uv run --no-sync ruff format --check src tests scripts
+uv run --no-sync mypy
+npm.cmd --prefix frontend test
+npm.cmd --prefix frontend run format:check
+npm.cmd --prefix frontend run build
+npm.cmd --prefix frontend run test:pilot -- --grep 'GitHub workbench'
+npm.cmd --prefix frontend run test:pilot
+```
+
+全量 pytest 通过 1,855 项，GitHub 与目录导入专项通过 12 项。Ruff 检查及格式、mypy、前端格式、37 项前端单测和生产构建均通过。
+完整 Chromium 共享试点 6 项通过（6.8 分钟），GitHub 浏览器专项也单独通过。
+
+**真实账号待验证**
+
+- 按试点仓库配置 GitHub App 的只读内容权限，验证实际安装令牌的仓库和权限字段、令牌刷新、
+  受限目录、私有仓库的 commit 链接及强推后的本地原件。
+- 从试点安装中移除仓库和撤销安装，分别记录真实 HTTP 响应、后台发现时间和访问隔离时间。
+  恢复权限后核对同一范围，经过管理员确认再恢复访问。
+- Webhook 取决于联调环境。当前交付的触发方式为定时核对及手动核对。后续如有公网回调，
+  验证签名、delivery ID 去重及漏投后重新核对。
+- M2 的真实 AI Studio 账号、样本和验收项继续使用上一节交接记录。
+
 ## 实施参考
 
 - 飞桨官方接口提供 Token、文档解析模型及结果字段说明。WeKnora 的固定版本实现可用于核对云任务的提交、轮询和结果下载。[PaddleOCR 官方 API](https://www.paddleocr.ai/latest/en/version3.x/inference_deployment/serving/paddleocr_official_api/cli.html) · [WeKnora v0.9.1 云解析适配](https://github.com/Tencent/WeKnora/blob/v0.9.1/internal/infrastructure/docparser/paddleocr_vl_cloud_converter.go)
