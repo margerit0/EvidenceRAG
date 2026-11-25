@@ -123,6 +123,26 @@ npm.cmd --prefix frontend run test:pilot
 
 > 请在 D:\rag 实施 docs/knowledge-ingestion-plan.md。先读 CLAUDE.md，检查 git status、git log 和当前代码，对照计划第 2 节确认基线。先完成 M1，从工作台上传包含同名文件的两个目录并验证发布、重试、回滚和旧入口，再按里程碑推进。图片走飞桨 AI Studio 的 PaddleOCR-VL；PDF/DOCX 走本地 Docling，XLSX 用 openpyxl；GitHub App 和飞书自建应用仅做只读采集。沿用现有知识库发布和访问控制。在交接记录里写明已完成阶段、可复验命令及仍待真实凭据验证的环节。
 
+### M1 开发交接（2026-11-25）
+
+开发分支为 `codex/knowledge-ingestion`，从本地 `main@54c49c7` 创建独立 worktree。
+M1 新增 PostgreSQL 迁移 004、按来源隔离的路径身份、逐文件流式上传、原件摘要校验和
+独立解析 worker。工作台可以补传、查看原件和解析文本、重试失败项，并通过现有草稿完成发布及回滚。
+启动方式和单批限制见[网页资料管理](web-library-import.md#目录导入知识接入-m1)。
+
+```powershell
+uv run --extra dev --extra service pytest tests/test_directory_ingestion.py tests/test_library_release_migration.py
+npm.cmd --prefix frontend run build
+npm.cmd --prefix frontend run test:pilot -- --grep "admin resumes and publishes two directory sources"
+```
+
+复验用独立 PostgreSQL、Milvus Lite 和回环 HTTPS Chromium，嵌入服务由离线替身提供。
+按[共享试点测试环境](identity-access-audit-p0.md#共享试点联合验收)准备测试数据库、Chromium 和 OpenSSL。
+本机全量 pytest 通过 1,845 项，Ruff、mypy、前端格式、37 项前端单测、生产构建和 4 项共享试点浏览器用例均通过。
+M1 浏览器用例验证了服务重启后补传、同名资料共存、部分更新、旧入口、过期草稿、回滚和授权读取。
+版本化原件引用和多格式解析进入 M2。飞桨 AI Studio、GitHub App 和飞书真实凭据对应后续阶段。
+原件目录在 M1 与 PostgreSQL、Milvus 一起单独备份。自动打包和恢复演练纳入联合试点。
+
 ## 实施参考
 
 - 飞桨官方接口提供 Token、文档解析模型及结果字段说明。WeKnora 的固定版本实现可用于核对云任务的提交、轮询和结果下载。[PaddleOCR 官方 API](https://www.paddleocr.ai/latest/en/version3.x/inference_deployment/serving/paddleocr_official_api/cli.html) · [WeKnora v0.9.1 云解析适配](https://github.com/Tencent/WeKnora/blob/v0.9.1/internal/infrastructure/docparser/paddleocr_vl_cloud_converter.go)

@@ -24,6 +24,7 @@ from zhrag.library_releases import ReleaseState
 from zhrag.service.access import correlation, principal
 
 if TYPE_CHECKING:
+    from zhrag.directory_ingestion import DirectoryIngestion
     from zhrag.library_imports import LibraryImports
 
 _MAX_BODY = 6 * MAX_TOTAL_BYTES + 16_384
@@ -77,7 +78,12 @@ async def _body[T: BaseModel](request: Request, model: type[T], code: str) -> T:
         raise ImportErrorResponse(code) from None
 
 
-def install_library_imports(app: FastAPI, imports: LibraryImports, libraries: set[str]) -> None:
+def install_library_imports(
+    app: FastAPI,
+    imports: LibraryImports,
+    libraries: set[str],
+    directories: DirectoryIngestion | None = None,
+) -> None:
     prefix = "/api/admin/imports"
 
     def check(library: str) -> None:
@@ -97,7 +103,10 @@ def install_library_imports(app: FastAPI, imports: LibraryImports, libraries: se
         actor = principal(request)
         imports.authorize(actor)
         check(library)
-        return imports.status(actor, library)
+        value = imports.status(actor, library)
+        if directories is not None:
+            value["directory_ingestion"] = True
+        return value
 
     async def prepare_draft(
         request: Request,
@@ -125,6 +134,11 @@ def install_library_imports(app: FastAPI, imports: LibraryImports, libraries: se
             )
             raise ImportErrorResponse("import_failed", 502) from None
         return asdict(draft)
+
+    if directories is not None:
+        from zhrag.service.directory_ingestion import install_directory_ingestion  # noqa: PLC0415
+
+        install_directory_ingestion(app, directories, imports, libraries, prepare_draft)
 
     @app.post(prefix + "/{library}/rollback")
     async def rollback(request: Request, library: str) -> dict[str, Any]:

@@ -294,6 +294,7 @@ def plan_document(
     verify_blob_sha1: bool = True,
     namespace: str = DEFAULT_NAMESPACE,
     identity_path: str | None = None,
+    original_sha256: str | None = None,
 ) -> DocumentPlan:
     """Verify one document's bytes against the manifest, then chunk it."""
     if len(data) != document.size:
@@ -313,6 +314,8 @@ def plan_document(
         "path": document.path,
         "source_url": document.source_url,
     }
+    if original_sha256 is not None:
+        metadata["original_sha256"] = original_sha256
     chunks = chunk_markdown(
         data.decode("utf-8"),
         target_tokens=target_tokens,

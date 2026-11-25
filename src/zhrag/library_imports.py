@@ -51,7 +51,7 @@ MAX_NEW_CHUNKS = 300
 PERSONAL_LIBRARY_SCOPE = scope_fingerprint(Scope(include_collections=frozenset({"upload"})))
 _DRAFT = re.compile(r"import-[0-9a-f]{32}")
 _INVALID_NAME = re.compile(r'[/\\<>:"|?*\x00-\x1f\x7f]')
-_CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+_CONTROL = re.compile(rb"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 
 
 class ImportErrorResponse(Exception):
@@ -65,6 +65,54 @@ class ImportErrorResponse(Exception):
 class ImportedFile:
     name: str
     text: str
+
+
+def _text_bytes(name: str, text: str) -> bytes:
+    try:
+        raw = text.removeprefix("\ufeff").encode("utf-8")
+    except UnicodeError:
+        raise ImportErrorResponse("invalid_text", filename=name) from None
+    if len(raw) > MAX_FILE_BYTES:
+        raise ImportErrorResponse("file_too_large", 413, name)
+    return raw
+
+
+def plan_import_text(
+    name: str,
+    text: str,
+    *,
+    namespace: str,
+    identity: str,
+    original_sha256: str,
+) -> DocumentPlan:
+    return _plan_import_bytes(
+        name,
+        _text_bytes(name, text),
+        namespace=namespace,
+        identity=identity,
+        original_sha256=original_sha256,
+    )
+
+
+def _plan_import_bytes(
+    name: str,
+    raw: bytes,
+    *,
+    namespace: str,
+    identity: str,
+    original_sha256: str | None = None,
+) -> DocumentPlan:
+    if not raw or _CONTROL.search(raw):
+        raise ImportErrorResponse("invalid_text", filename=name)
+    manifest = ManifestDocument(
+        name, git_blob_sha1(raw), len(raw), "upload", "upload", "upload", ""
+    )
+    plan = plan_document(
+        manifest, raw, namespace=namespace, identity_path=identity, original_sha256=original_sha256
+    )
+    if not plan.chunks:
+        raise ImportErrorResponse("empty_document", filename=name)
+    return plan
 
 
 def _plan(files: Sequence[ImportedFile]) -> tuple[DocumentPlan, ...]:
@@ -85,24 +133,11 @@ def _plan(files: Sequence[ImportedFile]) -> tuple[DocumentPlan, ...]:
         if key in seen:
             raise ImportErrorResponse("duplicate_filename", filename=name)
         seen.add(key)
-        try:
-            raw = file.text.removeprefix("\ufeff").encode("utf-8")
-        except UnicodeError:
-            raise ImportErrorResponse("invalid_text", filename=name) from None
-        if len(raw) > MAX_FILE_BYTES:
-            raise ImportErrorResponse("file_too_large", 413, name)
+        raw = _text_bytes(name, file.text)
         total += len(raw)
         if total > MAX_TOTAL_BYTES:
             raise ImportErrorResponse("import_too_large", 413)
-        if not raw or _CONTROL.search(file.text):
-            raise ImportErrorResponse("invalid_text", filename=name)
-        manifest = ManifestDocument(
-            name, git_blob_sha1(raw), len(raw), "upload", "upload", "upload", ""
-        )
-        plan = plan_document(manifest, raw, namespace="upload", identity_path=key)
-        if not plan.chunks:
-            raise ImportErrorResponse("empty_document", filename=name)
-        plans.append(plan)
+        plans.append(_plan_import_bytes(name, raw, namespace="upload", identity=key))
     if sum(len(plan.chunks) for plan in plans) > MAX_NEW_CHUNKS:
         raise ImportErrorResponse("too_many_chunks", 413)
     return tuple(plans)
@@ -224,6 +259,41 @@ class LibraryImports:
             actor, library, version, base_generation, request=request, plans=plans
         )
 
+    def prepare_directory(
+        self,
+        actor: Principal,
+        library: str,
+        version: str,
+        base_generation: int,
+        *,
+        plans: tuple[DocumentPlan, ...],
+        removing: frozenset[str],
+        skipped: tuple[str, ...],
+    ) -> ImportDraft:
+        if sum(len(plan.chunks) for plan in plans) > MAX_NEW_CHUNKS:
+            raise ImportErrorResponse("too_many_chunks", 413)
+        request = fingerprint(
+            [
+                "directory",
+                base_generation,
+                sorted(removing),
+                skipped,
+                sorted(
+                    (plan.key, plan.document_sha256, plan.metadata_fingerprint) for plan in plans
+                ),
+            ]
+        )
+        return self._prepare_change(
+            actor,
+            library,
+            version,
+            base_generation,
+            request=request,
+            plans=plans,
+            removing=removing,
+            skipped=skipped,
+        )
+
     def prepare_removal(
         self,
         actor: Principal,
@@ -250,6 +320,7 @@ class LibraryImports:
         request: str,
         plans: tuple[DocumentPlan, ...] = (),
         removing: frozenset[str] = frozenset(),
+        skipped: tuple[str, ...] = (),
     ) -> ImportDraft:
         # Do not hold account locks while documents are sent to the embedder.
         with self.registry.database.transaction() as lock:
@@ -275,6 +346,8 @@ class LibraryImports:
                     raise ImportErrorResponse("stale_library_release", 409)
             previous = self.registry.get(library, base.version) if base.version else None
             release, summary = self._build(previous, plans, removing=removing)
+            if skipped:
+                summary["skipped"] = list(skipped)
             draft = ImportDraft(version, base.version, base.generation, summary)
             with self.registry.database.transaction() as db:
                 require_session(db, actor, admin=True)
@@ -359,7 +432,7 @@ class LibraryImports:
                 documents.update(state.documents)
                 scope = state.scope
                 params = index.params
-                if removing:
+                if removing and not plans:
                     chunker = state.chunker_fingerprint
                 connection = self.connections.resolve(previous.uri)
                 source = stack.enter_context(
@@ -434,22 +507,30 @@ class LibraryImports:
             return release, {"files": files, "documents": len(documents), "chunks": len(corpus)}
 
 
+def change_action(former: Mapping[str, object] | None, candidate: Mapping[str, object]) -> str:
+    if former is None:
+        return "added"
+    comparable = ("document_sha256", "metadata_fingerprint")
+    if all(former.get(key) == candidate[key] for key in comparable):
+        return "unchanged"
+    return "updated"
+
+
 def _apply_changes(
     documents: dict[str, Mapping[str, object]],
     source: MilvusStore | None,
     plans: tuple[DocumentPlan, ...],
     removing: frozenset[str],
 ) -> tuple[list[dict[str, str | int]], list[tuple[DocumentPlan, Mapping[str, object]]]]:
+    files: list[dict[str, str | int]] = []
     if removing:
         if source is None or not removing.issubset(documents):
             raise ImportErrorResponse("document_not_found", 404)
         removed = {key: documents.pop(key) for key in removing}
-        return [
+        files.extend(
             {"name": document.name, "action": "removed", "chunks": document.chunks}
             for document in _published_documents(removed, source)
-        ], []
-
-    files: list[dict[str, str | int]] = []
+        )
     changed: list[tuple[DocumentPlan, Mapping[str, object]]] = []
     for plan in plans:
         former = documents.get(plan.key)
@@ -459,17 +540,22 @@ def _apply_changes(
             "chunk_ids": list(plan.chunk_ids),
         }
         entry = {**row, "name": plan.path}
-        if former is None:
-            action = "added"
-        elif former in (row, entry):
-            action = "unchanged"
+        original = plan.metadata.get("original_sha256")
+        if original is None:
+            if former is None:
+                action = "added"
+            elif former in (row, entry):
+                action = "unchanged"
+            else:
+                action = "updated"
         else:
-            action = "updated"
+            entry["original_sha256"] = original
+            action = change_action(former, entry)
         files.append({"name": plan.path, "action": action, "chunks": len(plan.chunks)})
         if action != "unchanged":
             documents.pop(plan.key, None)
             changed.append((plan, entry))
-    if not changed:
+    if not changed and not removing:
         raise ImportErrorResponse("nothing_changed", 409)
     return files, changed
 

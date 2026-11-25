@@ -2,6 +2,8 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { FolderCog } from 'lucide-react';
 import { z } from 'zod';
 import { ApiError } from '../lib/api';
+import { draftSchema, messages, type Draft } from '../lib/libraryImport';
+import { DirectoryIngestion } from './DirectoryIngestion';
 import { Button, Dialog } from './ui';
 
 const librarySchema = z.object({ id: z.string(), name: z.string() });
@@ -10,46 +12,13 @@ const releaseSchema = z.object({
   previous_version: z.string().nullable(),
   generation: z.number(),
 });
-const draftSchema = z.object({
-  version: z.string(),
-  base_version: z.string().nullable(),
-  summary: z.object({
-    files: z.array(
-      z.object({
-        name: z.string(),
-        action: z.enum(['added', 'updated', 'unchanged', 'removed']),
-        chunks: z.number(),
-      }),
-    ),
-    documents: z.number(),
-    chunks: z.number(),
-  }),
-});
 const statusSchema = z.object({
   current: releaseSchema,
   documents: z.array(z.object({ id: z.string(), name: z.string(), chunks: z.number() })),
   drafts: z.array(draftSchema),
+  directory_ingestion: z.boolean().optional(),
 });
-type Draft = z.infer<typeof draftSchema>;
 
-const messages: Record<string, string> = {
-  authentication_required: '登录已过期，请重新登录。',
-  access_denied: '只有管理员可以管理知识库资料。',
-  unsupported_file: '请选择文件名有效的 .md 或 .txt 文件。',
-  duplicate_filename: '同一批次中有重复的文件名。',
-  invalid_text: '文件须为 UTF-8 文本，且正文不能为空。',
-  empty_document: '文件中没有可建立索引的正文。',
-  file_too_large: '单个文件不能超过 128 KiB。',
-  import_too_large: '一批资料不能超过 512 KiB。',
-  too_many_chunks: '这批资料产生的段落太多，请分批导入。',
-  nothing_changed: '选中的资料与当前版本相同。',
-  import_busy: '这个库正在准备另一批资料，请稍后重试。',
-  stale_library_release: '知识库已切换版本，请刷新后再操作。',
-  idempotency_conflict: '请求与原操作不同，请刷新版本后重试。',
-  document_not_found: '当前版本没有所选资料，请刷新版本。',
-  embedding_failed: '嵌入服务未返回完整结果。请检查服务后重试。',
-  import_failed: '索引准备失败。请检查嵌入服务和向量数据库后重试。',
-};
 const actionLabels = { added: '新增', updated: '更新', unchanged: '未变化', removed: '移除' };
 
 async function importRequest<T>(
@@ -111,6 +80,7 @@ function LibraryImportForm({ preferredLibrary }: { preferredLibrary?: string }) 
   });
   const [rollbackId, setRollbackId] = useState<string>();
   const [busy, setBusy] = useState<'prepare' | 'remove' | 'publish' | 'rollback'>();
+  const [directoryBusy, setDirectoryBusy] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState<string>();
   const [revision, setRevision] = useState(0);
@@ -152,7 +122,6 @@ function LibraryImportForm({ preferredLibrary }: { preferredLibrary?: string }) 
   }, [library, path, revision]);
 
   function refresh() {
-    setStatus(undefined);
     setDraft(undefined);
     setError('');
     setVersion(newVersion());
@@ -281,8 +250,9 @@ function LibraryImportForm({ preferredLibrary }: { preferredLibrary?: string }) 
           知识库
           <select
             value={library}
-            disabled={!!busy}
+            disabled={!!busy || directoryBusy}
             onChange={(event) => {
+              setStatus(undefined);
               setLibrary(event.target.value);
               setFiles([]);
               setNotice(undefined);
@@ -318,7 +288,7 @@ function LibraryImportForm({ preferredLibrary }: { preferredLibrary?: string }) 
                       <input
                         type="checkbox"
                         checked={removal.ids.includes(document.id)}
-                        disabled={!!busy}
+                        disabled={!!busy || directoryBusy}
                         onChange={(event) => {
                           setRemoval({
                             ids: event.target.checked
@@ -343,7 +313,7 @@ function LibraryImportForm({ preferredLibrary }: { preferredLibrary?: string }) 
                 <Button
                   type="button"
                   onClick={() => void prepareRemoval()}
-                  disabled={!removal.ids.length || !!busy}
+                  disabled={!removal.ids.length || !!busy || directoryBusy}
                 >
                   {busy === 'remove' ? '正在准备…' : '准备移除'}
                 </Button>
@@ -352,7 +322,7 @@ function LibraryImportForm({ preferredLibrary }: { preferredLibrary?: string }) 
                 <Button
                   variant="ghost"
                   type="button"
-                  disabled={!!busy || !!rollbackId}
+                  disabled={!!busy || directoryBusy || !!rollbackId}
                   onClick={() => {
                     setRollbackId('rollback-' + crypto.randomUUID().replaceAll('-', ''));
                     setError('');
@@ -361,7 +331,12 @@ function LibraryImportForm({ preferredLibrary }: { preferredLibrary?: string }) 
                   回滚版本
                 </Button>
               )}
-              <Button variant="ghost" type="button" onClick={refresh} disabled={!!busy}>
+              <Button
+                variant="ghost"
+                type="button"
+                onClick={refresh}
+                disabled={!!busy || directoryBusy}
+              >
                 刷新版本
               </Button>
             </div>
@@ -373,13 +348,17 @@ function LibraryImportForm({ preferredLibrary }: { preferredLibrary?: string }) 
                 当前版本 {status.current.version}，将切回 {status.current.previous_version}。
               </p>
               <div className="library-import-actions">
-                <Button type="button" disabled={!!busy} onClick={() => void rollback()}>
+                <Button
+                  type="button"
+                  disabled={!!busy || directoryBusy}
+                  onClick={() => void rollback()}
+                >
                   {busy === 'rollback' ? '正在回滚…' : '确认回滚'}
                 </Button>
                 <Button
                   variant="ghost"
                   type="button"
-                  disabled={!!busy}
+                  disabled={!!busy || directoryBusy}
                   onClick={() => {
                     setRollbackId(undefined);
                     setError('');
@@ -398,7 +377,7 @@ function LibraryImportForm({ preferredLibrary }: { preferredLibrary?: string }) 
               id="library-import-files"
               multiple
               accept=".md,.txt"
-              disabled={!!busy}
+              disabled={!!busy || directoryBusy}
               aria-describedby="library-import-file-help"
               onChange={(event) => {
                 setFiles(Array.from(event.target.files ?? []));
@@ -410,17 +389,32 @@ function LibraryImportForm({ preferredLibrary }: { preferredLibrary?: string }) 
               UTF-8 的 .md 或 .txt。准备时会把新增和更新文件的正文发送给设置的嵌入服务。
             </p>
             <div className="library-import-actions">
-              <Button type="submit" disabled={!files.length || !!busy}>
+              <Button type="submit" disabled={!files.length || !!busy || directoryBusy}>
                 {busy === 'prepare' ? '正在准备…' : '准备导入'}
               </Button>
             </div>
           </form>
+          {status.directory_ingestion && (
+            <DirectoryIngestion
+              key={library}
+              library={library}
+              documents={status.documents}
+              generation={status.current.generation}
+              disabled={!!busy}
+              onBusy={setDirectoryBusy}
+              onDraft={(result) => {
+                setNotice(undefined);
+                showDraft(result, status);
+              }}
+              onRefresh={refresh}
+            />
+          )}
           {status.drafts.length > 1 && (
             <label>
               待发布版本
               <select
                 value={draft?.version ?? ''}
-                disabled={!!busy}
+                disabled={!!busy || directoryBusy}
                 onChange={(event) => {
                   setDraft(status.drafts.find((item) => item.version === event.target.value));
                   setError('');
@@ -451,10 +445,17 @@ function LibraryImportForm({ preferredLibrary }: { preferredLibrary?: string }) 
                   </li>
                 ))}
               </ul>
+              {!!draft.summary.skipped?.length && (
+                <p>本次跳过失败文件，保留原有版本：{draft.summary.skipped.join('、')}</p>
+              )}
               <p>
                 发布后的知识库共有 {draft.summary.documents} 份文档、{draft.summary.chunks} 个段落。
               </p>
-              <Button type="button" disabled={!!busy} onClick={() => void publish()}>
+              <Button
+                type="button"
+                disabled={!!busy || directoryBusy}
+                onClick={() => void publish()}
+              >
                 {busy === 'publish' ? '正在发布…' : '确认发布'}
               </Button>
             </section>

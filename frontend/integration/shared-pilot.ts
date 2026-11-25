@@ -165,6 +165,7 @@ export async function sharedPilot(
   output: string,
   fullRestore = false,
   webImport = false,
+  directoryIntake = false,
 ) {
   const sourceRegistry = testRegistry('ZHRAG_TEST_DATABASE_URL');
   const restoreRegistry = process.env.ZHRAG_PILOT_RESTORE_DATABASE_URL
@@ -243,6 +244,7 @@ export async function sharedPilot(
     const envPath = path.join(output, 'provider.env');
     const keyPath = path.join(output, 'key.pem');
     const certPath = path.join(output, 'cert.pem');
+    const originals = path.join(output, 'directory-originals');
     const localProvider = `http://${host}:${await listen(provider)}`;
     await writeFile(
       envPath,
@@ -300,6 +302,7 @@ export async function sharedPilot(
                 'all-staff',
                 'team-handbook',
                 ...(webImport ? ['--web-import-uri', path.join(output, 'web-import.db')] : []),
+                ...(directoryIntake ? ['--directory-originals', originals] : []),
               ]
             : ['--libraries', path.join(output, 'libraries.json')]),
           '--env',
@@ -334,6 +337,15 @@ export async function sharedPilot(
       indexUri: (filename: string) => (standalone ? 'milvus://pilot' : path.join(output, filename)),
       initialAlias: (library: string) =>
         `pilot_${library.replaceAll('-', '_')}${standalone ? '_' + id.slice(0, 12) : ''}_active`,
+      processDirectoryQueue: () =>
+        run(
+          testPython,
+          ['scripts/directory_ingestion_worker.py', '--originals', originals, '--once'],
+          {
+            ...commandOptions,
+            env: { ...fixtureEnv, ZHRAG_DATABASE_URL: databaseUrl(sourceRegistry, name) },
+          },
+        ),
       stageUpdate: () => execute('stage-v2'),
       killSwitch: (token: string) => execute('kill-switch', token),
       async webReleaseState() {

@@ -1,5 +1,7 @@
 import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
 import { randomUUID } from 'node:crypto';
+import { mkdir, writeFile } from 'node:fs/promises';
+import path from 'node:path';
 import { backend } from './backend';
 import { sharedPilot, unknownQuestion } from './shared-pilot';
 
@@ -834,6 +836,144 @@ test('admin imports, lists, removes and rolls back published documents in the wo
     );
   } finally {
     await Promise.all([reader.close(), guest.close()]);
+    await pilot.dispose();
+  }
+});
+
+test('admin resumes and publishes two directory sources with the same filename', async ({
+  browser,
+  page,
+  request,
+}, info) => {
+  test.skip(info.project.name !== 'shared-pilot', 'requires real Milvus and PostgreSQL');
+  const pilot = await sharedPilot(
+    request,
+    randomUUID().replaceAll('-', ''),
+    info.outputPath('fixture'),
+    false,
+    true,
+    true,
+  );
+  const reader = await browser.newPage({ ignoreHTTPSErrors: true });
+  const admin = '/api/admin/imports/team-handbook';
+  const intake = '/api/admin/directory-ingestion/team-handbook';
+  const dialog = page.getByRole('dialog', { name: '资料管理' });
+  const section = dialog.getByRole('region', { name: '目录导入' });
+  const inventory = dialog.getByRole('region', { name: '已发布资料' });
+  const first = info.outputPath('北岸');
+  const second = info.outputPath('南岸');
+  const firstText = '# 北岸\n北岸的合成校验代号是蓝桦-127。';
+  const nextText = '# 北岸\n北岸的合成校验代号改为春杉-174。';
+  const secondText = '# 南岸\n南岸的合成校验代号是紫柳-323。';
+  const filename = '制度.md';
+  const input = section.locator('input[type=file]');
+
+  async function openIntake() {
+    await page.getByRole('button', { name: '资料管理' }).click();
+    await dialog.getByLabel('知识库').selectOption('team-handbook');
+    await expect(section.getByLabel('目录来源')).toBeVisible();
+  }
+
+  async function prepare() {
+    const received = page.waitForResponse(
+      (response) => response.url().includes(intake) && response.url().endsWith('/prepare'),
+    );
+    await section.getByRole('button', { name: '准备发布', exact: true }).click();
+    const response = await received;
+    expect(response.status(), await response.text()).toBe(201);
+    return response.json();
+  }
+
+  async function publish(version: string) {
+    const received = page.waitForResponse(pilot.url + admin + '/' + version + '/publish');
+    await dialog.getByRole('button', { name: '确认发布' }).click();
+    const response = await received;
+    expect(response.status(), await response.text()).toBe(200);
+    await expect(inventory.getByText('当前版本 ' + version)).toBeVisible();
+  }
+
+  try {
+    await Promise.all([first, second].map((folder) => mkdir(folder, { recursive: true })));
+    await writeFile(path.join(first, filename), firstText, 'utf8');
+    await writeFile(path.join(second, filename), secondText, 'utf8');
+    await pilot.startManaged();
+    expect((await request.get(pilot.url + intake)).status()).toBe(401);
+    await page.goto(pilot.url + '/workbench/');
+    await signIn(page, 'pilot-admin');
+    await reader.goto(pilot.url + '/workbench/');
+    await signIn(reader, 'pilot-b');
+    expect((await reader.request.get(pilot.url + intake)).status()).toBe(403);
+    await openIntake();
+
+    await page.route('**/directory-ingestion/**/files/0', (route) => route.abort(), { times: 1 });
+    await input.setInputFiles(first);
+    await section.getByRole('button', { name: '上传文件夹' }).click();
+    await expect(section.getByText('待上传', { exact: true })).toBeVisible();
+
+    await pilot.stop();
+    await pilot.start();
+    await page.reload();
+    await openIntake();
+    await section.getByRole('button', { name: '继续上传' }).click();
+    await input.setInputFiles(first);
+    await section.getByRole('button', { name: '补传待上传文件' }).click();
+    await expect(section.getByText('排队中', { exact: true })).toBeVisible();
+    await pilot.processDirectoryQueue();
+    await section.getByRole('button', { name: '查看解析文本' }).click();
+    await expect(section.getByRole('region', { name: '解析文本' })).toContainText('蓝桦-127');
+    const original = await section.getByRole('link', { name: '下载原件' }).getAttribute('href');
+    expect(await (await page.request.get(pilot.url + original)).text()).toBe(firstText);
+    expect((await request.get(pilot.url + original)).status()).toBe(401);
+    expect((await reader.request.get(pilot.url + original)).status()).toBe(403);
+    const v1 = await prepare();
+    await publish(v1.version);
+
+    await section.getByLabel('目录来源').selectOption('');
+    await input.setInputFiles(second);
+    await section.getByRole('button', { name: '上传文件夹' }).click();
+    await expect(section.getByText('排队中', { exact: true })).toBeVisible();
+    await pilot.processDirectoryQueue();
+    const v2 = await prepare();
+    expect(v2.summary.files).toEqual([{ name: '南岸/制度.md', action: 'added', chunks: 1 }]);
+    await publish(v2.version);
+    await expect(inventory.getByRole('checkbox', { name: '北岸/制度.md' })).toBeVisible();
+    await expect(inventory.getByRole('checkbox', { name: '南岸/制度.md' })).toBeVisible();
+
+    await writeFile(path.join(first, filename), nextText, 'utf8');
+    await section.getByLabel('目录来源').selectOption({ label: '北岸' });
+    await input.setInputFiles(first);
+    await section.getByRole('button', { name: '上传文件夹' }).click();
+    await expect(section.getByText('排队中', { exact: true })).toBeVisible();
+    await pilot.processDirectoryQueue();
+    const v3 = await prepare();
+    expect(v3.summary.files).toEqual([{ name: '北岸/制度.md', action: 'updated', chunks: 1 }]);
+
+    const legacy = 'import-' + randomUUID().replaceAll('-', '');
+    const legacyDraft = await page.request.post(pilot.url + admin + '/' + legacy, {
+      data: {
+        base_generation: 2,
+        files: [{ name: '制度.md', text: '平行保留的旧入口合成资料。' }],
+      },
+    });
+    expect(legacyDraft.status(), await legacyDraft.text()).toBe(201);
+    await publish(v3.version);
+    const stale = await page.request.post(pilot.url + admin + '/' + legacy + '/publish');
+    expect(stale.status()).toBe(409);
+    expect(await stale.json()).toMatchObject({ code: 'stale_library_release' });
+    await expect(inventory.getByRole('checkbox', { name: '南岸/制度.md' })).toBeVisible();
+    await inventory.getByRole('button', { name: '回滚版本' }).click();
+    await dialog.getByRole('button', { name: '确认回滚' }).click();
+    await expect(inventory.getByText('当前版本 ' + v2.version)).toBeVisible();
+    await expect(inventory.getByRole('checkbox', { name: '北岸/制度.md' })).toBeVisible();
+    const search = await reader.request.post(pilot.url + '/api/search', {
+      data: { library_id: 'team-handbook', query: '北岸 南岸 合成校验代号' },
+    });
+    expect(search.status(), await search.text()).toBe(200);
+    expect(await search.text()).toContain('蓝桦-127');
+    expect(await search.text()).toContain('紫柳-323');
+    expect(await search.text()).not.toContain('春杉-174');
+  } finally {
+    await reader.close();
     await pilot.dispose();
   }
 });

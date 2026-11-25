@@ -20,6 +20,7 @@ from zhrag.investigation_store import InvestigationStore
 from zhrag.retrieval.online import OnlineRetriever
 
 if TYPE_CHECKING:
+    from zhrag.directory_ingestion import DirectoryIngestion
     from zhrag.library_imports import LibraryImports
 
 _COOKIE = "zhrag_session"
@@ -53,6 +54,7 @@ class SharedService:
     historical_runtime: Callable[[str, str | None, str], LibraryRuntime] | None = None
     readiness: Callable[[], None] | None = None
     library_imports: LibraryImports | None = None
+    directory_ingestion: DirectoryIngestion | None = None
 
     def __post_init__(self) -> None:
         parsed = urlsplit(self.origin)

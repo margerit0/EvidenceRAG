@@ -1,0 +1,193 @@
+"""Authenticated streaming uploads and review of directory intake batches."""
+
+from __future__ import annotations
+
+import hashlib
+from typing import TYPE_CHECKING, Annotated, Any
+from urllib.parse import quote
+
+from fastapi import FastAPI, Path, Request, Response
+from pydantic import BaseModel, ConfigDict, Field
+from starlette.concurrency import run_in_threadpool
+
+from zhrag.directory_ingestion import MAX_DIRECTORY_FILES, DirectoryIngestion, UploadFile
+from zhrag.io_utils import seal_binary, staged_binary
+from zhrag.library_imports import ImportErrorResponse
+from zhrag.service.access import principal
+from zhrag.service.library_imports import Generation, _body
+
+if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
+
+    from zhrag.identity import Principal
+    from zhrag.library_imports import ImportDraft, LibraryImports
+
+
+type Identifier = Annotated[str, Path(pattern=r"^[0-9a-f]{32}$")]
+type Ordinal = Annotated[int, Path(ge=0, lt=MAX_DIRECTORY_FILES)]
+
+
+class SourceInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: Annotated[str, Field(min_length=1, max_length=150)]
+
+
+class FileInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    path: Annotated[str, Field(min_length=1, max_length=512)]
+    size: Annotated[int, Field(strict=True, ge=0)]
+
+
+class BatchInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    source_id: Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")]
+    files: Annotated[list[FileInput], Field(min_length=1, max_length=MAX_DIRECTORY_FILES)]
+
+
+class PrepareInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    base_generation: Generation
+    skip_failed: bool = False
+    remove: Annotated[list[Annotated[str, Field(max_length=1024)]], Field(max_length=50)] = Field(
+        default_factory=list
+    )
+
+
+async def _receive(
+    request: Request,
+    directories: DirectoryIngestion,
+    actor: Principal,
+    library: str,
+    batch: str,
+    *,
+    ordinal: int,
+) -> None:
+    if request.headers.get("content-type") != "application/octet-stream":
+        raise ImportErrorResponse("invalid_directory_upload", 415)
+    size = await run_in_threadpool(directories.upload_size, actor, library, batch, ordinal)
+    digest = hashlib.sha256()
+    received = 0
+    try:
+        with staged_binary(directories.originals) as (path, stream):
+            async for chunk in request.stream():
+                received += len(chunk)
+                if received > size:
+                    raise ImportErrorResponse("upload_size_mismatch", 413)
+                digest.update(chunk)
+                await run_in_threadpool(stream.write, chunk)
+            if received != size:
+                raise ImportErrorResponse("upload_size_mismatch")
+            await run_in_threadpool(seal_binary, stream)
+            await run_in_threadpool(
+                directories.accept_upload,
+                actor,
+                library,
+                batch,
+                ordinal,
+                staged=path,
+                digest=digest.hexdigest(),
+            )
+    except OSError:
+        raise ImportErrorResponse("original_unavailable", 503) from None
+
+
+def install_directory_ingestion(
+    app: FastAPI,
+    directories: DirectoryIngestion,
+    imports: LibraryImports,
+    libraries: set[str],
+    prepare_draft: Callable[
+        [Request, Principal, str, str, Callable[[], ImportDraft]], Awaitable[dict[str, Any]]
+    ],
+) -> None:
+    prefix = "/api/admin/directory-ingestion/{library}"
+
+    def actor_for(request: Request, library: str) -> Principal:
+        actor = principal(request)
+        imports.authorize(actor)
+        if library not in libraries:
+            raise ImportErrorResponse("library_not_found", 404)
+        return actor
+
+    @app.get(prefix)
+    def catalog(request: Request, library: str) -> dict[str, Any]:
+        return directories.catalog(actor_for(request, library), library)
+
+    @app.post(prefix + "/sources/{source}", status_code=204)
+    async def source_create(request: Request, library: str, source: Identifier) -> None:
+        actor = await run_in_threadpool(actor_for, request, library)
+        body = await _body(request, SourceInput, "invalid_directory_source")
+        await run_in_threadpool(directories.create_source, actor, library, source, body.name)
+
+    @app.post(prefix + "/batches/{batch}", status_code=204)
+    async def batch_create(request: Request, library: str, batch: Identifier) -> None:
+        actor = await run_in_threadpool(actor_for, request, library)
+        body = await _body(request, BatchInput, "invalid_directory_batch")
+        files = [UploadFile.normalize(file.path, file.size) for file in body.files]
+        await run_in_threadpool(
+            directories.create_batch, actor, library, batch, body.source_id, files
+        )
+
+    @app.get(prefix + "/batches/{batch}")
+    def batch_status(request: Request, library: str, batch: Identifier) -> dict[str, Any]:
+        return directories.status(actor_for(request, library), library, batch)
+
+    @app.put(prefix + "/batches/{batch}/files/{ordinal}", status_code=204)
+    async def upload(request: Request, library: str, batch: Identifier, ordinal: Ordinal) -> None:
+        actor = await run_in_threadpool(actor_for, request, library)
+        await _receive(request, directories, actor, library, batch, ordinal=ordinal)
+
+    @app.get(prefix + "/batches/{batch}/files/{ordinal}/original")
+    def original(request: Request, library: str, batch: Identifier, ordinal: Ordinal) -> Response:
+        name, raw = directories.original(actor_for(request, library), library, batch, ordinal)
+        return Response(
+            raw,
+            media_type="application/octet-stream",
+            headers={
+                "Content-Disposition": f"attachment; filename*=UTF-8''{quote(name, safe='')}",
+                "X-Content-Type-Options": "nosniff",
+                "Cache-Control": "no-store",
+            },
+        )
+
+    @app.get(prefix + "/batches/{batch}/files/{ordinal}/preview")
+    def preview(request: Request, library: str, batch: Identifier, ordinal: Ordinal) -> Response:
+        value = directories.preview(actor_for(request, library), library, batch, ordinal)
+        return Response(
+            value,
+            media_type="text/plain",
+            headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"},
+        )
+
+    @app.post(prefix + "/batches/{batch}/retry", status_code=204)
+    def retry(request: Request, library: str, batch: Identifier) -> None:
+        directories.retry(actor_for(request, library), library, batch)
+
+    @app.post(prefix + "/batches/{batch}/prepare", status_code=201)
+    async def prepare(request: Request, library: str, batch: Identifier) -> dict[str, Any]:
+        actor = await run_in_threadpool(actor_for, request, library)
+        body = await _body(request, PrepareInput, "invalid_directory_batch")
+        change = await run_in_threadpool(
+            directories.preparation,
+            actor,
+            library,
+            batch,
+            body.base_generation,
+            skip_failed=body.skip_failed,
+            remove=body.remove,
+        )
+        return await prepare_draft(
+            request,
+            actor,
+            library,
+            change.version,
+            lambda: imports.prepare_directory(
+                actor,
+                library,
+                change.version,
+                body.base_generation,
+                plans=change.plans,
+                removing=change.removing,
+                skipped=change.skipped,
+            ),
+        )

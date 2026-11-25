@@ -27,6 +27,7 @@ from psycopg import Error as DatabaseError
 
 from zhrag.agent import AgentSettings, DocumentAgent
 from zhrag.answering import Answerer, AnswerSettings
+from zhrag.directory_ingestion import DirectoryIngestion
 from zhrag.embedding_contract import validate_embedding_cache
 from zhrag.identity import IdentityStore
 from zhrag.index_publication import (
@@ -181,6 +182,9 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument("--origin", help="external origin, e.g. https://rag.example.com")
     parser.add_argument("--web-import-uri", help="enable admin uploads into this Milvus locator")
+    parser.add_argument(
+        "--directory-originals", type=Path, help="persistent directory for folder-upload originals"
+    )
     parser.add_argument(
         "--web-import-writer-connections",
         type=Path,
@@ -802,6 +806,7 @@ def _configure_app(args: argparse.Namespace, stack: ExitStack) -> tuple[ServiceI
             or args.origin
             or args.web_import_uri is not None
             or args.web_import_writer_connections is not None
+            or args.directory_originals is not None
         ):
             raise ValueError("anonymous local mode requires a loopback bind")
         state, index = _load_published_artifacts(args.artifacts)
@@ -832,6 +837,11 @@ def _configure_app(args: argparse.Namespace, stack: ExitStack) -> tuple[ServiceI
     registry = ReleaseRegistry(identity.database)
     connections = MilvusConnections.from_env()
     imports = _configure_imports(args, registry, connections)
+    directories = None
+    if args.directory_originals is not None:
+        if imports is None:
+            raise ValueError("--directory-originals requires --web-import-uri")
+        directories = DirectoryIngestion(registry, args.directory_originals)
     if args.managed_libraries:
         managed = _ManagedRuntimes(registry, args, stack, connections, imports)
         libraries = {library: managed.current(library) for library in args.managed_libraries}
@@ -843,6 +853,7 @@ def _configure_app(args: argparse.Namespace, stack: ExitStack) -> tuple[ServiceI
             managed.historical,
             managed.readiness,
             library_imports=imports,
+            directory_ingestion=directories,
         )
     else:
         library_indexes = _library_indexes(args.libraries)

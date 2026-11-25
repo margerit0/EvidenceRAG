@@ -31,9 +31,9 @@ import shutil
 import sqlite3
 import tempfile
 from collections.abc import Iterable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
 import yaml
 
@@ -163,6 +163,31 @@ def replace_files(staged: Iterable[tuple[str | Path, str | Path]]) -> None:
     for _target, backup in published:
         if backup is not None:
             backup.unlink(missing_ok=True)
+
+
+@contextmanager
+def staged_binary(directory: Path) -> Iterator[tuple[Path, BinaryIO]]:
+    """Stage a stream on the same volume as its final content-addressed file."""
+    directory.mkdir(parents=True, exist_ok=True)
+    descriptor, name = tempfile.mkstemp(prefix=".upload-", dir=directory)
+    path = Path(name)
+    try:
+        with os.fdopen(descriptor, "wb") as stream:
+            yield path, stream
+    finally:
+        path.unlink(missing_ok=True)
+
+
+def seal_binary(stream: BinaryIO) -> None:
+    stream.flush()
+    os.fsync(stream.fileno())
+    stream.close()
+
+
+def publish_binary(staged: Path, target: Path) -> None:
+    """Expose the sealed bytes once without replacing another writer's blob."""
+    with suppress(FileExistsError):
+        os.link(staged, target)
 
 
 def read_bytes(path: str | Path) -> bytes:

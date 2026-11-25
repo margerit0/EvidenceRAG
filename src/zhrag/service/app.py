@@ -506,7 +506,9 @@ def create_app(  # noqa: PLR0912, PLR0915
         if shared.library_imports is not None:
             from zhrag.service.library_imports import install_library_imports  # noqa: PLC0415
 
-            install_library_imports(app, shared.library_imports, set(shared.libraries))
+            install_library_imports(
+                app, shared.library_imports, set(shared.libraries), shared.directory_ingestion
+            )
         historical_runtime = shared.historical_runtime
 
         def historical_profile(
