@@ -1,4 +1,4 @@
-"""Durable intake of administrator-supplied Markdown and text directories."""
+"""Durable intake of administrator-supplied directories."""
 
 from __future__ import annotations
 
@@ -6,10 +6,21 @@ import hashlib
 import re
 import unicodedata
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from psycopg.types.json import Jsonb
+
+from zhrag.directory_parsers import (
+    IMAGE_SUFFIXES,
+    SUPPORTED_SUFFIXES,
+    TEXT_SUFFIXES,
+    Block,
+    ParsedFile,
+    parse_local,
+    validate_image,
+)
 from zhrag.identity import AuditEvent, Principal, require_session
 from zhrag.ingest import DocumentPlan, source_key
 from zhrag.investigation_store import fingerprint
@@ -21,13 +32,15 @@ from zhrag.library_imports import (
     plan_import_text,
 )
 from zhrag.library_releases import ReleaseRegistry
+from zhrag.paddle_ocr import PaddleOCR
 from zhrag.postgres import DatabaseSession
 
 MAX_DIRECTORY_FILES = 50
-MAX_DIRECTORY_BYTES = 2 * 1024 * 1024
+MAX_DIRECTORY_BYTES = 64 * 1024 * 1024
+MAX_BINARY_BYTES = 16 * 1024 * 1024
 _PARSER = "directory-text-v1"
 _INVALID_COMPONENT = re.compile(r'[/\\<>:"|?*\x00-\x1f\x7f]')
-_LEASE_SECONDS = 60
+_LEASE_SECONDS = 300
 _ACTIVE = ("awaiting_upload", "queued", "processing")
 
 
@@ -60,13 +73,17 @@ class UploadFile:
     def normalize(cls, path: str, size: int) -> UploadFile:
         try:
             name = "/".join(_component(part) for part in path.split("/"))
-            supported = PurePosixPath(name).suffix.lower() in {".md", ".txt"}
-            if len(name.encode("utf-8")) > 512 or not supported:
+            suffix = PurePosixPath(name).suffix.lower()
+            if suffix in {".doc", ".xls"}:
+                raise ImportErrorResponse("convert_office_file", filename=name)
+            if len(name.encode("utf-8")) > 512 or suffix not in SUPPORTED_SUFFIXES:
                 raise ImportErrorResponse("unsupported_file")
         except UnicodeError:
             raise ImportErrorResponse("invalid_directory_path") from None
-        if not 0 <= size <= MAX_FILE_BYTES:
-            raise ImportErrorResponse("file_too_large", 413, name)
+        limit = MAX_FILE_BYTES if suffix in TEXT_SUFFIXES else MAX_BINARY_BYTES
+        if not 0 <= size <= limit:
+            code = "file_too_large" if suffix in TEXT_SUFFIXES else "binary_file_too_large"
+            raise ImportErrorResponse(code, 413, name)
         return cls(name, size)
 
 
@@ -75,12 +92,21 @@ def _namespace(source: str) -> str:
 
 
 def _plan(row: Mapping[str, Any], text: str) -> DocumentPlan:
+    result = row.get("parsed_result")
+    blocks = None
+    if result:
+        blocks = [
+            f"# {block['label']}\n\n{block['text']}" if block.get("indexed", True) else ""
+            for block in result["blocks"]
+        ]
     return plan_import_text(
         f"{row['source_name']}/{row['path']}",
         text,
         namespace=_namespace(row["source_id"]),
         identity=row["normalized_path"],
         original_sha256=row["original_sha256"],
+        revision_id=row.get("revision_id"),
+        blocks=blocks,
     )
 
 
@@ -93,9 +119,22 @@ class DirectoryPreparation:
 
 
 class DirectoryIngestion:
-    def __init__(self, registry: ReleaseRegistry, originals: Path):
+    def __init__(
+        self,
+        registry: ReleaseRegistry,
+        originals: Path,
+        *,
+        paddle: PaddleOCR | None = None,
+        paddle_libraries: frozenset[str] = frozenset(),
+        paddle_budget: int = 0,
+        paddle_concurrency: int = 1,
+    ):
         self.registry = registry
         self.originals = originals.resolve()
+        self.paddle = paddle
+        self.paddle_libraries = paddle_libraries
+        self.paddle_budget = paddle_budget
+        self.paddle_concurrency = paddle_concurrency
 
     def _blob(self, library: str, digest: str) -> Path:
         key = hashlib.sha256(f"{library}:{digest}".encode()).hexdigest()
@@ -270,12 +309,52 @@ class DirectoryIngestion:
             raise ImportErrorResponse("directory_file_not_ready", 409)
         return str(row["parsed_text"]).removeprefix("\ufeff")
 
+    def review(self, actor: Principal, library: str, batch: str, ordinal: int) -> dict[str, Any]:
+        with self.registry.database.transaction() as db:
+            self._batch(db, actor, library, batch)
+            return self._file(db, library, batch, ordinal)
+
+    def cited_file(
+        self, library: str, release: str, source: str, chunk: str
+    ) -> dict[str, Any] | None:
+        entry = self.registry.get(library, release).artifacts()[0].documents.get(source)
+        ids = entry.get("chunk_ids") if entry else None
+        if not entry or not isinstance(ids, list) or chunk not in ids:
+            return None
+        digest = entry.get("original_sha256")
+        if not digest or not source.startswith("directory-"):
+            return None
+        namespace, _, path = source.partition(":")
+        with self.registry.database.transaction() as db:
+            return db.execute(
+                """SELECT f.* FROM directory_files f JOIN directory_batches b
+                    ON (b.library_id,b.id)=(f.library_id,f.batch_id)
+                WHERE f.library_id=%s AND b.source_id=%s AND f.normalized_path=%s
+                    AND f.original_sha256=%s AND f.status='ready'
+                    AND f.revision_id IS NOT DISTINCT FROM %s
+                    AND f.metadata_fingerprint=%s
+                ORDER BY b.created_at, f.batch_id LIMIT 1""",
+                (
+                    library,
+                    namespace.removeprefix("directory-"),
+                    path,
+                    digest,
+                    entry.get("revision_id"),
+                    entry.get("metadata_fingerprint"),
+                ),
+            ).fetchone()
+
+    def read_original(self, row: Mapping[str, Any]) -> bytes:
+        return self._read_original(row)
+
     def retry(self, actor: Principal, library: str, batch: str) -> None:
         with self.registry.database.transaction() as db:
             self._batch(db, actor, library, batch)
             cursor = db.execute(
-                """UPDATE directory_files SET status='queued', error=NULL
-                WHERE library_id=%s AND batch_id=%s AND status='failed'""",
+                """UPDATE directory_files SET status='queued', error=NULL, next_attempt='epoch',
+                    cloud_job=CASE WHEN error='paddle_job_failed' THEN NULL ELSE cloud_job END
+                WHERE library_id=%s AND batch_id=%s AND status='failed'
+                    AND cloud_job IS DISTINCT FROM ''""",
                 (library, batch),
             )
             if cursor.rowcount:
@@ -384,7 +463,7 @@ class DirectoryIngestion:
                     FROM directory_files f
                     JOIN directory_batches b ON (b.library_id,b.id)=(f.library_id,f.batch_id)
                     JOIN directory_sources s ON (s.library_id,s.id)=(b.library_id,b.source_id)
-                    WHERE f.status='queued'
+                    WHERE (f.status='queued' AND f.next_attempt <= clock_timestamp())
                         OR (f.status='processing' AND f.lease_until <= clock_timestamp())
                     ORDER BY b.created_at,f.ordinal
                     FOR UPDATE OF f SKIP LOCKED LIMIT 1
@@ -398,33 +477,159 @@ class DirectoryIngestion:
             ).fetchone()
         if row is None:
             return False
-        result = self._parse(row)
-        with self.registry.database.transaction() as db:
-            db.execute(
-                """UPDATE directory_files SET status=%s,error=%s,parsed_text=%s,parser_version=%s,
-                    document_sha256=%s,metadata_fingerprint=%s,chunks=%s,lease_until=NULL
-                WHERE library_id=%s AND batch_id=%s AND ordinal=%s AND attempt=%s
-                    AND status='processing' AND lease_until > clock_timestamp()""",
-                (*result, row["library_id"], row["batch_id"], row["ordinal"], row["attempt"]),
-            )
+        try:
+            suffix = PurePosixPath(row["path"]).suffix.lower()
+            raw = self._read_original(row)
+            parsed = self._parse(row, suffix, raw)
+            if parsed is not None:
+                self._complete(row, suffix, parsed)
+        except ImportErrorResponse as exc:
+            self._update_job(row, {"status": "failed", "error": exc.code})
+        except ModuleNotFoundError:
+            self._update_job(row, {"status": "failed", "error": "parser_dependency_missing"})
+        except (UnicodeError, ValueError, OSError):
+            code = "invalid_text" if suffix in TEXT_SUFFIXES else "invalid_document"
+            self._update_job(row, {"status": "failed", "error": code})
         return True
 
-    def _parse(
-        self, row: dict[str, Any]
-    ) -> tuple[str, str | None, str | None, str | None, str | None, str | None, int | None]:
+    def _update_job(self, row: Mapping[str, Any], values: dict[str, Any]) -> None:
+        # The update keys are internal and mapped to SQL identifiers, never interpolated.
+        from psycopg import sql  # noqa: PLC0415
+
+        fields = sql.SQL(", ").join(sql.SQL("{}=%s").format(sql.Identifier(key)) for key in values)
+        with self.registry.database.transaction() as db:
+            db.execute(
+                sql.SQL("""UPDATE directory_files SET {},lease_until=NULL
+                WHERE library_id=%s AND batch_id=%s AND ordinal=%s AND attempt=%s
+                    AND status='processing' AND lease_until > clock_timestamp()""").format(fields),
+                (
+                    *values.values(),
+                    row["library_id"],
+                    row["batch_id"],
+                    row["ordinal"],
+                    row["attempt"],
+                ),
+            )
+
+    def _complete(self, row: dict[str, Any], suffix: str, parsed: ParsedFile) -> None:
+        text = "\n\n".join(block.text for block in parsed.blocks)
+        snapshot = asdict(parsed)
+        if not text.strip() and parsed.warnings:
+            self._update_job(
+                row,
+                {"status": "failed", "error": "empty_document", "parsed_result": Jsonb(snapshot)},
+            )
+            return
+        row["revision_id"] = fingerprint(
+            [row["source_id"], row["source_name"], row["path"], row["original_sha256"], snapshot]
+        )
+        if suffix not in TEXT_SUFFIXES:
+            row["parsed_result"] = snapshot
+        plan = _plan(row, text)
+        snapshot["positions"] = {
+            chunk.chunk_id: chunk.block for chunk in plan.chunks if chunk.block is not None
+        }
+        self._update_job(
+            row,
+            {
+                "status": "ready",
+                "error": None,
+                "parsed_text": text,
+                "parser_version": parsed.parser,
+                "parsed_result": Jsonb(snapshot) if suffix not in TEXT_SUFFIXES else None,
+                "revision_id": row["revision_id"],
+                "document_sha256": plan.document_sha256,
+                "metadata_fingerprint": plan.metadata_fingerprint,
+                "chunks": len(plan.chunks),
+            },
+        )
+
+    def _parse(self, row: dict[str, Any], suffix: str, raw: bytes) -> ParsedFile | None:
+        if suffix in TEXT_SUFFIXES:
+            return ParsedFile(_PARSER, (Block("原件正文", raw.decode("utf-8")),))
+        if suffix not in IMAGE_SUFFIXES:
+            return parse_local(suffix, raw)
+        return self._parse_image(row, suffix, raw)
+
+    def _parse_image(self, row: dict[str, Any], suffix: str, raw: bytes) -> ParsedFile | None:
+        if row["cloud_job"] == "":
+            raise ImportErrorResponse("paddle_submission_unknown")
+        if row["library_id"] not in self.paddle_libraries:
+            raise ImportErrorResponse("paddle_library_disabled")
+        paddle = self.paddle
+        if paddle is None:
+            raise ImportErrorResponse("paddle_credentials")
+        if job := row["cloud_job"]:
+            return self._poll_image(paddle, job, row)
+        validate_image(suffix, raw)
+        reason = self._reserve_submission(row, paddle.model)
+        if reason:
+            self._defer(row, seconds=60, error=reason)
+            return None
         try:
-            text = self._read_original(row).decode("utf-8")
-            plan = _plan(row, text)
-        except UnicodeError:
-            return ("failed", "invalid_text", None, None, None, None, None)
+            job = paddle.submit(suffix, raw)
         except ImportErrorResponse as exc:
-            return ("failed", str(exc), None, None, None, None, None)
-        return (
-            "ready",
-            None,
-            text,
-            _PARSER,
-            plan.document_sha256,
-            plan.metadata_fingerprint,
-            len(plan.chunks),
+            if exc.code == "paddle_quota":
+                self._defer(row, seconds=300, error=exc.code, cloud_job=None)
+            elif exc.code != "paddle_submission_unknown":
+                self._update_job(row, {"status": "failed", "error": exc.code, "cloud_job": None})
+            else:
+                raise
+        else:
+            self._defer(row, seconds=5, cloud_job=job)
+        return None
+
+    def _poll_image(self, paddle: PaddleOCR, job: str, row: dict[str, Any]) -> ParsedFile | None:
+        try:
+            parsed = paddle.poll(job)
+        except ImportErrorResponse as exc:
+            if exc.code not in {"paddle_quota", "paddle_request_failed"}:
+                raise
+            self._defer(row, seconds=60, error=exc.code)
+            return None
+        if parsed is not None:
+            return ParsedFile(f"aistudio-{row['cloud_model']}", parsed.blocks, parsed.warnings)
+        self._defer(row, seconds=5)
+        return None
+
+    def _reserve_submission(self, row: Mapping[str, Any], model: str) -> str | None:
+        with self.registry.database.transaction() as db:
+            db.execute("SELECT pg_advisory_xact_lock(1146113869)")
+            running = db.execute(
+                """SELECT count(*) AS total FROM directory_files
+                WHERE status IN ('queued','processing') AND cloud_job IS NOT NULL"""
+            ).fetchone()
+            assert running is not None
+            if running["total"] >= self.paddle_concurrency:
+                return "paddle_capacity"
+            spent = db.execute(
+                """INSERT INTO directory_ocr_budget(day,submitted)
+                SELECT (clock_timestamp() AT TIME ZONE 'UTC')::date, 1 WHERE %s > 0
+                ON CONFLICT(day) DO UPDATE SET submitted=directory_ocr_budget.submitted+1
+                WHERE directory_ocr_budget.submitted < %s RETURNING submitted""",
+                (self.paddle_budget, self.paddle_budget),
+            ).fetchone()
+            if spent is None:
+                return "paddle_daily_budget"
+            cursor = db.execute(
+                """UPDATE directory_files SET cloud_job='',cloud_model=%s
+                WHERE (library_id,batch_id,ordinal,attempt)=(%s,%s,%s,%s)
+                    AND status='processing' AND lease_until > clock_timestamp()""",
+                (model, row["library_id"], row["batch_id"], row["ordinal"], row["attempt"]),
+            )
+            return None if cursor.rowcount else "paddle_capacity"
+
+    def _defer(
+        self, row: Mapping[str, Any], *, seconds: int, error: str | None = None, **values: Any
+    ) -> None:
+        from datetime import UTC, datetime, timedelta  # noqa: PLC0415
+
+        self._update_job(
+            row,
+            {
+                "status": "queued",
+                "error": error,
+                "next_attempt": datetime.now(UTC) + timedelta(seconds=seconds),
+                **values,
+            },
         )

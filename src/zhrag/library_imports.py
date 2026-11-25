@@ -57,6 +57,7 @@ _CONTROL = re.compile(rb"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 class ImportErrorResponse(Exception):
     def __init__(self, code: str, status: int = 422, filename: str | None = None):
         super().__init__(code)
+        self.code = code
         self.status = status
         self.filename = filename
 
@@ -84,13 +85,17 @@ def plan_import_text(
     namespace: str,
     identity: str,
     original_sha256: str,
+    revision_id: str | None = None,
+    blocks: Sequence[str] | None = None,
 ) -> DocumentPlan:
     return _plan_import_bytes(
         name,
-        _text_bytes(name, text),
+        _text_bytes(name, text) if blocks is None else text.encode("utf-8"),
         namespace=namespace,
         identity=identity,
         original_sha256=original_sha256,
+        revision_id=revision_id,
+        blocks=blocks,
     )
 
 
@@ -101,14 +106,24 @@ def _plan_import_bytes(
     namespace: str,
     identity: str,
     original_sha256: str | None = None,
+    revision_id: str | None = None,
+    blocks: Sequence[str] | None = None,
 ) -> DocumentPlan:
+    if blocks is not None and len(raw) > 512 * 1024:
+        raise ImportErrorResponse("parsed_text_too_large", 413, name)
     if not raw or _CONTROL.search(raw):
         raise ImportErrorResponse("invalid_text", filename=name)
     manifest = ManifestDocument(
         name, git_blob_sha1(raw), len(raw), "upload", "upload", "upload", ""
     )
     plan = plan_document(
-        manifest, raw, namespace=namespace, identity_path=identity, original_sha256=original_sha256
+        manifest,
+        raw,
+        namespace=namespace,
+        identity_path=identity,
+        original_sha256=original_sha256,
+        revision_id=revision_id,
+        blocks=blocks,
     )
     if not plan.chunks:
         raise ImportErrorResponse("empty_document", filename=name)
@@ -550,6 +565,8 @@ def _apply_changes(
                 action = "updated"
         else:
             entry["original_sha256"] = original
+            if revision := plan.metadata.get("revision_id"):
+                entry["revision_id"] = revision
             action = change_action(former, entry)
         files.append({"name": plan.path, "action": action, "chunks": len(plan.chunks)})
         if action != "unchanged":

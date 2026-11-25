@@ -1,8 +1,9 @@
 import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
+import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { backend } from './backend';
+import { backend, testPython } from './backend';
 import { sharedPilot, unknownQuestion } from './shared-pilot';
 
 const password = 'synthetic-pilot-password';
@@ -972,6 +973,117 @@ test('admin resumes and publishes two directory sources with the same filename',
     expect(await search.text()).toContain('蓝桦-127');
     expect(await search.text()).toContain('紫柳-323');
     expect(await search.text()).not.toContain('春杉-174');
+  } finally {
+    await reader.close();
+    await pilot.dispose();
+  }
+});
+
+test('directory workbook citations retain the past original, range and access checks', async ({
+  browser,
+  page,
+  request,
+}, info) => {
+  test.skip(info.project.name !== 'shared-pilot', 'requires real Milvus and PostgreSQL');
+  const pilot = await sharedPilot(
+    request,
+    randomUUID().replaceAll('-', ''),
+    info.outputPath('fixture'),
+    false,
+    true,
+    true,
+  );
+  const reader = await browser.newPage({ ignoreHTTPSErrors: true });
+  const library = 'team-handbook';
+  const intake = '/api/admin/directory-ingestion/' + library;
+  const imports = '/api/admin/imports/' + library;
+  const file = info.outputPath('差旅.xlsx');
+  const source = randomUUID().replaceAll('-', '');
+  const workbook = [
+    'import sys',
+    'from openpyxl import Workbook',
+    'book = Workbook()',
+    'sheet = book.active',
+    'sheet.title = "差旅标准"',
+    'sheet.append(["地区", "报销限额（元）"])',
+    'sheet.append(["北岸", int(sys.argv[2])])',
+    'book.save(sys.argv[1])',
+  ].join('\n');
+
+  async function publish(amount: number, generation: number) {
+    execFileSync(testPython, ['-c', workbook, file, String(amount)], {
+      windowsHide: true,
+    });
+    const raw = await readFile(file);
+    const batch = intake + '/batches/' + randomUUID().replaceAll('-', '');
+    const registered = await page.request.post(pilot.url + batch, {
+      data: { source_id: source, files: [{ path: '差旅.xlsx', size: raw.length }] },
+    });
+    expect(registered.status(), await registered.text()).toBe(204);
+    const uploaded = await page.request.put(pilot.url + batch + '/files/0', {
+      headers: { 'Content-Type': 'application/octet-stream' },
+      data: raw,
+    });
+    expect(uploaded.status()).toBe(204);
+    await pilot.processDirectoryQueue();
+    const review = await page.request.get(pilot.url + batch + '/files/0/review');
+    expect(await review.text()).toContain('差旅标准!A2:B2');
+    const prepared = await page.request.post(pilot.url + batch + '/prepare', {
+      data: { base_generation: generation },
+    });
+    expect(prepared.status(), await prepared.text()).toBe(201);
+    const { version } = await prepared.json();
+    expect(
+      (await page.request.post(pilot.url + imports + '/' + version + '/publish')).status(),
+    ).toBe(200);
+    return { raw, version };
+  }
+
+  try {
+    await pilot.startManaged();
+    await page.goto(pilot.url + '/workbench/');
+    await signIn(page, 'pilot-admin');
+    await reader.goto(pilot.url + '/workbench/');
+    await signIn(reader, 'pilot-b');
+    expect(
+      (
+        await page.request.post(pilot.url + intake + '/sources/' + source, {
+          data: { name: '北岸差旅' },
+        })
+      ).status(),
+    ).toBe(204);
+    const first = await publish(528, 0);
+    await chooseHandbook(reader);
+    const answered = await startInvestigation(reader, '北岸报销限额是多少元？');
+    await expect(reader.locator('.answer-body')).toContainText('528');
+    const launch = reader.waitForEvent('popup');
+    await reader.getByRole('button', { name: '查看引用 1', exact: true }).first().click();
+    await reader.getByRole('link', { name: '打开版本原件' }).click();
+    const view = await launch;
+    await expect(view.locator('section.selected')).toContainText('差旅标准!A2:B2');
+    await expect(view.locator('section.selected')).toContainText('528');
+    await expect(view.locator('main')).toContainText(first.version);
+    const original = view.url().replace(/\/document$/, '/original');
+    const updated = await publish(619, 1);
+    const fresh = await startInvestigation(reader, '北岸报销限额是多少元？');
+    expect(fresh.library_release).toBe(updated.version);
+    await expect(reader.locator('.answer-body')).toContainText('619');
+    await view.reload();
+    await expect(view.locator('section.selected')).toContainText('528');
+    expect(await (await reader.request.get(original)).body()).toEqual(first.raw);
+    expect((await page.request.get(original)).status()).toBe(404);
+    const { users } = await (await page.request.get(pilot.url + '/api/admin/access')).json();
+    const member = users.find((user: { username: string }) => user.username === 'pilot-b');
+    expect(
+      (
+        await page.request.delete(
+          pilot.url + '/api/admin/libraries/' + library + '/members/' + member.id,
+        )
+      ).status(),
+    ).toBe(204);
+    expect((await reader.request.get(original)).status()).toBe(403);
+    expect((await reader.request.get(view.url())).status()).toBe(403);
+    expect(answered.library_release).toBe(first.version);
   } finally {
     await reader.close();
     await pilot.dispose();

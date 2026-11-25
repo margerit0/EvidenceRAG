@@ -70,7 +70,7 @@ function selectionFrom(files: File[], source: string): Selection | undefined {
   if (!files.length) return undefined;
   const name = files[0].webkitRelativePath.split('/')[0];
   const supported = files
-    .filter((file) => /\.(md|txt)$/i.test(file.name))
+    .filter((file) => /\.(md|txt|pdf|docx|xlsx|png|jpe?g)$/i.test(file.name))
     .map((file) => ({
       path: file.webkitRelativePath.slice(name.length + 1).normalize('NFC'),
       file,
@@ -315,7 +315,8 @@ export function DirectoryIngestion({
       </label>
       {selection && (
         <p className="muted">
-          {selection.name} · {selection.files.length} 个 MD/TXT 文件
+          {selection.name} · {selection.files.length} 个支持的文件
+          {selection.ignored > 0 && '（旧版 .doc/.xls 请转换为 .docx/.xlsx）'}
           {selection.ignored > 0 && ' · 跳过 ' + selection.ignored + ' 个其他格式'}
         </p>
       )}
@@ -364,6 +365,17 @@ export function DirectoryIngestion({
                 <div>
                   <span>{file.path}</span>
                   <div className="library-import-actions">
+                    {file.has_original && (
+                      <a
+                        href={
+                          prefix + '/batches/' + batch.id + '/files/' + file.ordinal + '/review'
+                        }
+                        target="_blank"
+                        rel="noopener noreferrer"
+                      >
+                        核对原件与解析结果
+                      </a>
+                    )}
                     {file.has_original && (
                       <a
                         href={

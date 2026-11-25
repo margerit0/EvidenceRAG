@@ -38,6 +38,11 @@ service = [
     "psycopg[binary]>=3.2.10,<4",
 ]
 
+ingestion = [
+    "docling[rapidocr]==2.152.0",
+    "openpyxl==3.1.5",
+]
+
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"

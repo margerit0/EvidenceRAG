@@ -6,6 +6,7 @@ export const sourceSchema = z.object({
   title: z.string(),
   text: z.string(),
   source_url: z.string().nullable(),
+  original_available: z.boolean().optional(),
 });
 export const decisionSchema = z.discriminatedUnion('action', [
   z.object({ action: z.literal('search_docs'), query: z.string().min(1) }),

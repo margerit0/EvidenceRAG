@@ -29,7 +29,7 @@ URL = f"/api/admin/directory-ingestion/{LIBRARY}"
 
 
 @pytest.mark.parametrize(
-    "path", ["/a.txt", "C:/a.txt", "../a.txt", "中/../a.txt", "a//b.txt", "x\\a.txt", "x/a.pdf"]
+    "path", ["/a.txt", "C:/a.txt", "../a.txt", "中/../a.txt", "a//b.txt", "x\\a.txt", "x/a.exe"]
 )
 def test_invalid_directory_paths(path: str) -> None:
     with pytest.raises(ImportErrorResponse):

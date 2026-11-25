@@ -15,6 +15,7 @@ _MIGRATIONS = (
     "002_library_releases.sql",
     "003_library_imports.sql",
     "004_directory_ingestion.sql",
+    "005_directory_formats.sql",
 )
 
 

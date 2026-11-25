@@ -101,13 +101,23 @@ function timeLabel(run: Run) {
   return new Date(run.started).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
 }
 
-function Evidence({ source }: { source: Source }) {
+function Evidence({ source, run }: { source: Source; run?: string | undefined }) {
   const url = safeSourceUrl(source.source_url);
   return (
     <article className="evidence-detail">
       <div className="section-kicker">证据 {String(source.citation_id).padStart(2, '0')}</div>
       <h3>{source.title || '未命名文档'}</h3>
       <div className="evidence-text">{source.text}</div>
+      {source.original_available && run && (
+        <a
+          className="text-link"
+          href={`/api/investigations/${encodeURIComponent(run)}/citations/${source.citation_id}/document`}
+          target="_blank"
+          rel="noopener noreferrer"
+        >
+          打开版本原件 <ExternalLink size={13} />
+        </a>
+      )}
       {url && (
         <a className="text-link" href={url} target="_blank" rel="noopener noreferrer">
           打开原文 <ExternalLink size={13} />
@@ -1420,7 +1430,7 @@ function Workbench({ shared }: { shared?: WorkbenchSession }) {
                               >
                                 展开阅读 <ExternalLink size={13} />
                               </Button>
-                              <Evidence source={evidence} />
+                              <Evidence source={evidence} run={current?.id} />
                             </div>
                           ) : (
                             <p className="evidence-prompt">选择一份证据，阅读完整段落。</p>
@@ -1545,7 +1555,7 @@ function Workbench({ shared }: { shared?: WorkbenchSession }) {
             evidenceOrigin.current?.focus({ preventScroll: true });
           }}
         >
-          {evidence && <Evidence source={evidence} />}
+          {evidence && <Evidence source={evidence} run={current?.id} />}
         </Dialog>
       </TooltipProvider>
     </MotionConfig>

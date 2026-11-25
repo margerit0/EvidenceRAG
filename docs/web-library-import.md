@@ -27,29 +27,47 @@ npm.cmd --prefix frontend run build
 
 本机可以指定独立的 Milvus Lite 文件。使用独立的 Milvus 服务时，`--web-import-uri` 填与读连接配置相同的逻辑定位符，再传入 `--web-import-writer-connections` 指向同一实例与数据库的写连接配置。常规检索仍使用读连接配置。通过反向代理时，将上传请求体上限设置为至少 4 MiB，以容纳 JSON 传输开销。保持原有 HTTPS、Cookie 与 SSE 设置。
 
-## 目录导入（知识接入 M1）
+## 目录导入
 
 用独立的测试 PostgreSQL 和 Milvus 数据启动新版本。在已有的受控库服务命令中加入
-`--directory-originals`，等服务应用迁移 004 后，用同一个 `ZHRAG_DATABASE_URL` 和原件路径启动独立 worker。
+`--directory-originals`，等服务应用迁移 005 后，用同一个 `ZHRAG_DATABASE_URL` 和原件路径启动独立 worker。
 以下示例从仓库根目录运行，假定测试库 `personal` 和管理员已按上节创建。
 
 ```powershell
 $python = '.venv/Scripts/python.exe'
 New-Item -ItemType Directory -Force indexes | Out-Null
 npm.cmd --prefix frontend run build
-& $python scripts/serve.py --managed-libraries personal --web-import-uri indexes/ingestion-m1.db --directory-originals indexes/directory-originals --port 8011 --enable-agent --enable-generation
+& $python scripts/serve.py --managed-libraries personal --web-import-uri indexes/ingestion-m2.db --directory-originals indexes/directory-originals --port 8011 --enable-agent --enable-generation
 ```
 
 在另一个终端使用同一测试数据库配置，再执行：
 
 ```powershell
+uv sync --locked --extra dev --extra service --extra milvus --extra ingestion --python 3.13
+uv pip install milvus-lite==3.2.0
+& .venv/Scripts/docling-tools.exe models download --output-dir indexes/docling-models --rapidocr-backend-lang onnxruntime:ch layout tableformer rapidocr
+$env:ZHRAG_DOCLING_MODELS = (Resolve-Path indexes/docling-models).Path
+$env:HF_HUB_OFFLINE = '1'
 & .venv/Scripts/python.exe scripts/directory_ingestion_worker.py --originals indexes/directory-originals
 ```
 
 日常由进程管理器运行 worker。`--once` 会处理当前可领取的任务后退出，适合离线复验。
-上传使用 UTF-8 的 MD/TXT。单批最多 50 个文件，每个最多 128 KiB，合计最多 2 MiB，
-准备发布最多 300 个新段落。工作台会提示跳过的其他格式。原件目录应是持久化存储，
-只交给服务和 worker 使用。共享部署时两者需要访问同一个目录。
+目录接收 UTF-8 MD/TXT、PDF、DOCX、XLSX、PNG 和 JPEG。单批最多 50 个文件及 64 MiB。
+文本每份最多 128 KiB，其余格式每份最多 16 MiB。准备发布最多 300 个新段落。PDF 最多
+100 页，每边最多 2,500 PDF points。Office 解包上限为 64 MiB 和 4,000 个成员，XLSX
+每表最多扫描 100,000 个单元格，图片上限为 1,600 万像素。反向代理的单请求上限应覆盖
+16 MiB 流式上传。原件目录由 Web 服务和 worker 共用，使用持久化存储。
+
+PDF 使用本地 Docling 和中文 RapidOCR。DOCX 的位置以标题、段落和表格顺序显示。XLSX
+按可见工作表和行解析，数据行携带表头语义及单元格范围。公式使用文件中已保存的计算值，
+缺少缓存时显示「公式结果未知」。
+
+经批准可向 AI Studio 发送图片的知识库，可在 worker 环境配置
+`PADDLEOCR_ACCESS_TOKEN`，启动时增加 `--paddle-library personal --paddle-daily-budget 20`。
+这个预算示例按 UTC 日期限制提交次数。可重复传入 `--paddle-library` 指定多个库，并用
+`--paddle-concurrency`、`--paddle-timeout`、`--paddle-model` 控制并发、单次请求超时及模型。
+等待额度时任务留在队列。已有任务 ID 会在重启后继续查询。提交结果未知时，先在 AI Studio
+检查账号任务和用量，再决定是否提交新批次。
 
 1. 打开「资料管理」并选择知识库。在「目录导入」中选择新目录来源，再选择文件夹并上传。
    更新同一来源时在下拉框选回原来源。身份按来源和规范化相对路径区分。
@@ -60,7 +78,10 @@ npm.cmd --prefix frontend run build
 4. 点击「准备发布」并核对新增、更新、未变化和移除，再点击「确认发布」。
    如果生效版本已切换，刷新批次与版本后重新准备。回滚沿用已发布资料区的操作。
 
-M1 的原件下载与解析预览由创建批次的管理员访问。发布后的段落和引用沿用已有知识库授权。
+「核对原件与解析结果」显示解析位置、待复核页面及失败原因。批次原件由创建批次的管理员复核。
+发布后，有权查看调查的成员可从答案点击引用，再点「打开版本原件」。PDF 打开到引用页，
+DOCX 和 XLSX 显示对应的标题、段落、表格或单元格范围，并提供该修订的原件下载。图片显示当时原图。
+只有旧文本证据时，页面会注明定位精度。
 备份时暂停 Web 写入和 worker，将 PostgreSQL、Milvus 与配置的原件目录一起备份，
 恢复时把原件目录交给两个进程，并通过下载端点校验可读性和摘要。原件目录需要单独复制，
 现有整套备份命令只导出 PostgreSQL 和 Milvus。

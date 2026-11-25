@@ -9,7 +9,7 @@ from collections.abc import AsyncIterator
 from contextlib import suppress
 from typing import Annotated, Any
 
-from fastapi import APIRouter, FastAPI, Header, Query, Request
+from fastapi import APIRouter, FastAPI, Header, Query, Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
 from psycopg import Error as DatabaseError
 from pydantic import BaseModel, ConfigDict, Field
@@ -24,6 +24,7 @@ from zhrag.investigation_executor import (
 )
 from zhrag.investigation_store import RunConflict
 from zhrag.service.access import SharedService, correlation, principal
+from zhrag.service.document_view import document_view, original_response
 
 
 class CreateRun(BaseModel):
@@ -50,6 +51,15 @@ def public_run(
     audit_id: str | None = None,
 ) -> dict[str, Any]:
     row, events, attempts = executor.store.snapshot(run_id, actor=actor, audit_id=audit_id)
+    return _run_response(run_id, row, events, attempts)
+
+
+def _run_response(
+    run_id: str,
+    row: dict[str, Any],
+    events: list[dict[str, Any]],
+    attempts: list[dict[str, Any]],
+) -> dict[str, Any]:
     state: _Run = unpack(row["checkpoint"]["state"])
     progress = [
         {**item["payload"], "seq": item["seq"], "run_id": run_id}
@@ -100,6 +110,66 @@ def public_run(
     }
 
 
+def _install_citations(
+    router: APIRouter, executor: InvestigationExecutor, shared: SharedService
+) -> None:
+    def citation_details(
+        run_id: str, citation_id: int, request: Request
+    ) -> tuple[dict[str, Any], str | None, dict[str, Any] | None, str | None]:
+        actor = principal(request)
+        saved, events, attempts = executor.store.snapshot(
+            run_id, actor=actor, audit_id=correlation(request)
+        )
+        row = _run_response(run_id, saved, events, attempts)
+        source = next(
+            (item for item in row["response"]["sources"] if item["citation_id"] == citation_id),
+            None,
+        )
+        if source is None:
+            raise RunConflict("citation_not_found", 404)
+        release = row["library_release"]
+        directories = shared.directory_ingestion
+        if not release or directories is None:
+            return dict(source), None, None, None
+        state: _Run = unpack(saved["checkpoint"]["state"])
+        evidence = next(
+            (item for item in state.evidence.values() if item.citation_id == citation_id), None
+        )
+        if evidence is None or not evidence.ranked.passage.source_key.startswith("directory-"):
+            return dict(source), None, None, None
+        passage = evidence.ranked.passage
+        original = directories.cited_file(
+            row["library_id"], release, passage.source_key, passage.doc_id
+        )
+        return dict(source), release, original, passage.doc_id
+
+    @router.get("/{run_id}/citations/{citation_id}")
+    def citation(run_id: str, citation_id: int, request: Request) -> dict[str, Any]:
+        source, _, row, _ = citation_details(run_id, citation_id, request)
+        if row is not None:
+            source["original_available"] = True
+        return source
+
+    @router.get("/{run_id}/citations/{citation_id}/document")
+    def citation_document(run_id: str, citation_id: int, request: Request) -> Response:
+        source, release, row, chunk = citation_details(run_id, citation_id, request)
+        if row is None:
+            raise RunConflict("original_not_found", 404)
+        return document_view(
+            row, "./original", release=release, chunk=chunk, excerpt=source["text"]
+        )
+
+    @router.get("/{run_id}/citations/{citation_id}/original")
+    def citation_original(
+        run_id: str, citation_id: int, request: Request, inline: bool = False
+    ) -> Response:
+        _, _, row, _ = citation_details(run_id, citation_id, request)
+        directories = shared.directory_ingestion
+        if row is None or directories is None:
+            raise RunConflict("original_not_found", 404)
+        return original_response(row["path"], directories.read_original(row), inline=inline)
+
+
 def install_investigations(
     app: FastAPI,
     executor: InvestigationExecutor,
@@ -148,13 +218,7 @@ def install_investigations(
     def get(run_id: str, request: Request) -> dict[str, Any]:
         return public_run(executor, run_id, actor=principal(request), audit_id=correlation(request))
 
-    @router.get("/{run_id}/citations/{citation_id}")
-    def citation(run_id: str, citation_id: int, request: Request) -> dict[str, Any]:
-        row = public_run(executor, run_id, actor=principal(request), audit_id=correlation(request))
-        for source in row["response"]["sources"]:
-            if source["citation_id"] == citation_id:
-                return dict(source)
-        raise RunConflict("citation_not_found", 404)
+    _install_citations(router, executor, shared)
 
     @router.post("/{run_id}/{action}")
     def command(run_id: str, action: str, payload: RunCommand, request: Request) -> dict[str, Any]:

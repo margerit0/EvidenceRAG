@@ -233,6 +233,7 @@ class ChunkPlan:
     contextual_text: str
     heading_path: tuple[str, ...]
     approx_tokens: int
+    block: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -295,6 +296,8 @@ def plan_document(
     namespace: str = DEFAULT_NAMESPACE,
     identity_path: str | None = None,
     original_sha256: str | None = None,
+    revision_id: str | None = None,
+    blocks: Sequence[str] | None = None,
 ) -> DocumentPlan:
     """Verify one document's bytes against the manifest, then chunk it."""
     if len(data) != document.size:
@@ -316,13 +319,17 @@ def plan_document(
     }
     if original_sha256 is not None:
         metadata["original_sha256"] = original_sha256
-    chunks = chunk_markdown(
-        data.decode("utf-8"),
-        target_tokens=target_tokens,
-        hard_max_tokens=hard_max_tokens,
-    )
+    if revision_id is not None:
+        metadata["revision_id"] = revision_id
     key = source_key(identity_path or document.path, namespace=namespace)
-    planned = tuple(_plan_chunk(key, chunk) for chunk in chunks)
+    planned_chunks: list[ChunkPlan] = []
+    for block, text in enumerate(blocks if blocks is not None else (data.decode("utf-8"),)):
+        chunks = chunk_markdown(text, target_tokens=target_tokens, hard_max_tokens=hard_max_tokens)
+        for chunk in chunks:
+            planned_chunks.append(
+                _plan_chunk(key, chunk, len(planned_chunks), block if blocks is not None else None)
+            )
+    planned = tuple(planned_chunks)
     ids = [chunk.chunk_id for chunk in planned]
     if len(set(ids)) != len(ids):
         raise ValueError(f"{document.path}: chunking produced duplicate chunk ids")
@@ -336,14 +343,15 @@ def plan_document(
     )
 
 
-def _plan_chunk(key: str, chunk: Chunk) -> ChunkPlan:
+def _plan_chunk(key: str, chunk: Chunk, ordinal: int, block: int | None) -> ChunkPlan:
     text = chunk.contextual_text
     return ChunkPlan(
-        chunk_id=chunk_id(key, chunk.ordinal, text),
-        ordinal=chunk.ordinal,
+        chunk_id=chunk_id(key, ordinal, text),
+        ordinal=ordinal,
         contextual_text=text,
         heading_path=chunk.heading_path,
         approx_tokens=chunk.approx_tokens,
+        block=block,
     )
 
 

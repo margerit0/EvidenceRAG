@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import hashlib
 from typing import TYPE_CHECKING, Annotated, Any
-from urllib.parse import quote
 
 from fastapi import FastAPI, Path, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
@@ -14,6 +13,7 @@ from zhrag.directory_ingestion import MAX_DIRECTORY_FILES, DirectoryIngestion, U
 from zhrag.io_utils import seal_binary, staged_binary
 from zhrag.library_imports import ImportErrorResponse
 from zhrag.service.access import principal
+from zhrag.service.document_view import document_view, original_response
 from zhrag.service.library_imports import Generation, _body
 
 if TYPE_CHECKING:
@@ -138,17 +138,18 @@ def install_directory_ingestion(
         await _receive(request, directories, actor, library, batch, ordinal=ordinal)
 
     @app.get(prefix + "/batches/{batch}/files/{ordinal}/original")
-    def original(request: Request, library: str, batch: Identifier, ordinal: Ordinal) -> Response:
+    def original(
+        request: Request, library: str, batch: Identifier, ordinal: Ordinal, inline: bool = False
+    ) -> Response:
         name, raw = directories.original(actor_for(request, library), library, batch, ordinal)
-        return Response(
-            raw,
-            media_type="application/octet-stream",
-            headers={
-                "Content-Disposition": f"attachment; filename*=UTF-8''{quote(name, safe='')}",
-                "X-Content-Type-Options": "nosniff",
-                "Cache-Control": "no-store",
-            },
-        )
+        return original_response(name, raw, inline=inline)
+
+    @app.get(prefix + "/batches/{batch}/files/{ordinal}/review")
+    def review(request: Request, library: str, batch: Identifier, ordinal: Ordinal) -> Response:
+        row = directories.review(actor_for(request, library), library, batch, ordinal)
+        if row["original_sha256"] is None:
+            raise ImportErrorResponse("original_not_found", 404)
+        return document_view(row, "./original")
 
     @app.get(prefix + "/batches/{batch}/files/{ordinal}/preview")
     def preview(request: Request, library: str, batch: Identifier, ordinal: Ordinal) -> Response:
