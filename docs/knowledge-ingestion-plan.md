@@ -382,6 +382,104 @@ git diff --check 455fc23
 - 重新授权后获取新清单并人工确认恢复访问，复验允许访问的历史原件。
   飞书试点目前使用定时和手动核对。M3 的真实 GitHub App、Webhook 和 M2 的真实 AI Studio 按各自交接跟进。
 
+### M5 开发交接（2026-11-25）
+
+分支 `codex/knowledge-ingestion`，从 M4 交接 `00d4033` 继续，实现提交 `a51ac11`。
+`D:\rag` 的 `main@54c49c7` 供旧版运行。部署、暂停写入和恢复步骤见
+[内网试点与整套备份恢复](managed-pilot-deployment.md)，验收及日常操作入口见
+[试点资料负责人操作说明](knowledge-ingestion-pilot-operations.md)。
+
+**离线联合试点**
+
+使用 PostgreSQL 17.12 两个独立回环实例、源和恢复端各自的 Milvus Lite 3.2.0 文件及原件目录。
+Chromium 经 HTTPS 使用 `pilot-admin` 和 `pilot-b`，在同一受限知识库接入目录上传、GitHub 仓库目录和飞书 Wiki 子树。
+GitHub、飞书、嵌入、重排和回答使用离线替身。重排替身基于合成证据文本匹配。
+目录首批达到 50 个文件的上限，六个批次共观察 67 个文件处理结果。三个来源各完成首次发布和一次内容更新，从待审差异经管理员确认，
+员工检索并打开引用。六次发布均核对版本收据和审计。解析错误使用一个故意无效的 UTF-8 文件，
+工作台准备接口拒绝默认发布，经管理员明确排除后发布成功项。
+
+| 来源 | 首批文件数 / 待审耗时 | 更新批文件数 / 待审耗时 | 解析错误 |
+| --- | ---: | ---: | --- |
+| 目录上传 | 50 / 17.884 秒 | 1 / 1.199 秒 | `invalid_text` 1 |
+| GitHub | 2 / 2.394 秒 | 2 / 2.156 秒 | 0 |
+| 飞书 Wiki | 6 / 3.978 秒 | 6 / 3.949 秒 | 0 |
+
+表中是 M5 单独验收从创建批次或触发核对到首次读取已解析差异的墙钟时间，含上传或核对、worker 启动和排队处理。
+GitHub 与飞书首批从后台开始处理已登记的任务计时。实测为合成材料单轮结果，供应商实际同步、调度等待、
+OCR 错误率及生产吞吐需在业务试点继续测量。
+
+- 管理员回滚飞书更新，员工新检索看到上一版。模拟飞书资源撤权至检索确认拒绝用时 1.078 秒。
+  三条旧调查及其引用、原件下载和事件接口均返回 `403`，列表隐藏这些调查，隔离时管理员也不能回滚。
+  被拒请求对嵌入、重排和回答的调用增量均为 0。
+- 隔离期间停止源 Web 进程，使用 PostgreSQL 快照归档、Milvus 集合和受管原件做整包备份与恢复。
+  逐表比较账号、会话、版本、审计、调查和接入队列，逐段比较向量和正文。共恢复 6 个集合、
+  64 份原件（4,006 字节），包大小 7,793,537 字节，备份与恢复耗时 11.618 秒。
+  把源原件目录和源 Milvus 文件移离原路径后，恢复端通过就绪检查并继续拒绝访问。
+- 恢复端后台重新核对飞书权限并经管理员确认后，三条历史引用及文档视图恢复访问，下载字节与源端一致。
+  管理员撤销员工库成员资格后，旧答案和引用再次返回 `403`。审计可追溯来源登记、手动核对、
+  发布、回滚、发现撤权、恢复访问和成员撤权。
+- 恢复预检阻挡缺失或被篡改的原件、越界键、重复键、缺少目标和目标已占用。飞书分页或下载中断时
+  已落检查点的原件也进入备份，下一次核对可沿用原来的续抓状态。
+- 用同一份合成快照复验 CLI 兼容路径，v1 清单配合单独恢复的原件目录成功导入 6 个集合，并按 PostgreSQL 引用校验原件。
+
+**复验命令**
+
+从知识接入 worktree 执行。下列命令使用本机 M2 同一套 Docling 和中文 OCR 模型。若试点实例已存在，
+跳过 `initdb` 和已运行实例的启动。Playwright 需要事先安装 Chromium。
+
+```powershell
+$pg = 'D:/PostgreSQL/server/bin'
+$root = 'D:/rag/.research_tmp/m5'
+$run = Get-Date -Format 'yyyyMMdd-HHmmss'
+New-Item -ItemType Directory -Force $root | Out-Null
+foreach ($side in @('source','target')) {
+    $port = if ($side -eq 'source') { 55435 } else { 55436 }
+    & "$pg/initdb.exe" -D "$root/pg-$side" -U m5 -A trust -E UTF8 --no-locale
+    & "$pg/pg_ctl.exe" -D "$root/pg-$side" -l "$root/pg-$side.log" -o "-h 127.0.0.1 -p $port" -w start
+}
+$env:ZHRAG_TEST_DATABASE_URL = 'postgresql://m5@127.0.0.1:55435/postgres'
+$env:ZHRAG_PILOT_RESTORE_DATABASE_URL = 'postgresql://m5@127.0.0.1:55436/postgres'
+$env:ZHRAG_PILOT_PG_BIN = $pg
+$env:ZHRAG_PG_BIN = $pg
+$env:ZHRAG_PILOT_OPENSSL = 'D:/Git/usr/bin/openssl.exe'
+$env:ZHRAG_DOCLING_MODELS = 'D:/rag/.research_tmp/m2-models'
+$env:ZHRAG_TEST_CJK_FONT = 'C:/Windows/Fonts/simsun.ttc'
+$env:HF_HUB_OFFLINE = '1'
+$env:OMP_NUM_THREADS = '2'
+$env:MKL_NUM_THREADS = '2'
+$env:NO_PROXY = '127.0.0.1,localhost'
+uv run --no-sync pytest tests/test_deployment_backup.py tests/test_feishu_ingestion.py tests/test_github_ingestion.py tests/test_directory_ingestion.py --basetemp="$root/target-$run" --durations=6
+uv run --no-sync pytest --basetemp="$root/backend-$run"
+uv run --no-sync ruff check src tests scripts
+uv run --no-sync ruff format --check src tests scripts
+uv run --no-sync mypy
+npm.cmd --prefix frontend test
+npm.cmd --prefix frontend run format:check
+npm.cmd --prefix frontend run build
+npm.cmd --prefix frontend run test:e2e -- --output "$root/e2e-$run"
+npm.cmd --prefix frontend run test:persistence -- --output "$root/persistence-$run"
+npm.cmd --prefix frontend run test:pilot -- --grep 'M5 joint intake' --output "$root/joint-$run"
+npm.cmd --prefix frontend run test:pilot -- --output "$root/pilot-$run"
+git diff --check 00d4033
+```
+
+专项 pytest 23 项及全量 pytest 1,864 项通过，Ruff 检查及格式、mypy、Git diff 检查、
+前端 37 项单测、格式和构建通过。浏览器 E2E 53 项及持久化 2 项通过，
+持久化配置跳过 7 项专属共享试点的用例。M5 单独验收及完整共享试点 均通过，完整共享试点 8 项，用时 8.6 分钟。
+联合用例在标准输出和 Playwright 的 `m5-metrics` 附件报告聚合数值。原件和备份产物留在 Git 忽略的验收输出目录。
+
+**真实账号与部署环境待验证**
+
+本次环境缺少三个外部服务的真实账号凭据，且未提供 GitHub 可达回调或独立 Milvus Standalone 试点配置。下列项目保留给真实试点。
+
+| 项目 | 真实试点复验 |
+| --- | --- |
+| 飞书 | 按 M4 交接，用已发布自建应用验证真实 Wiki 与云盘，覆盖应用和资源权限、令牌刷新、正文/表格/附件、移动与撤权。特别记录应用是否收到可区分于移除的错误、人工隔离及授权恢复延迟。 |
+| GitHub App | 按 M3 交接，用获准的私有仓库验证令牌权限与刷新、指定路径、固定 commit 链接、漏事件后的轮询和移除仓库或安装后的隔离。 |
+| GitHub Webhook | 当前入口为手动和定时核对。如果试点提供可达回调并接入 webhook，需验签、校验 delivery ID 去重、复验乱序和漏投后收敛。 |
+| AI Studio | 按 M2 交接，用获准外发的中文截图、拍摄通知及表格图片验证任务续查、额度、金额、单位、日期、否定词、布局及原图引用。 |
+| 业务样本与部署形态 | 让资料负责人抽查真实 PDF、DOCX、XLSX 和图片。记录实际规模、耗时、解析错误和内存峰值。按内网部署指南在试点的两套 Milvus Standalone 上复演完整恢复。 |
+
 ## 实施参考
 
 - 飞桨官方接口提供 Token、文档解析模型及结果字段说明。WeKnora 的固定版本实现可用于核对云任务的提交、轮询和结果下载。[PaddleOCR 官方 API](https://www.paddleocr.ai/latest/en/version3.x/inference_deployment/serving/paddleocr_official_api/cli.html) · [WeKnora v0.9.1 云解析适配](https://github.com/Tencent/WeKnora/blob/v0.9.1/internal/infrastructure/docparser/paddleocr_vl_cloud_converter.go)
