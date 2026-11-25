@@ -659,7 +659,7 @@ git log -1 --format=%H -- docs/knowledge-ingestion-plan.md
 真实云盘验收还需确认应用权限和发布状态，并取得已授权给该应用的测试文件夹及可修改文档。
 租户令牌成功只验证了应用凭据。需用文件夹和文档接口实测应用权限及资源读取，再进行首发和更新。
 
-#### 飞书应用 1.0.0 已发布，待验证文件夹读取（2026-11-25）
+#### 飞书应用 1.0.0 发布及授权前准备（2026-11-25）
 
 飞书开放平台显示 `EvidenceRAG 试点` 的 1.0.0 已发布并启用，版本可用范围为「选定成员」。
 权限清单显示 `drive:drive:readonly` 和 `docx:document:readonly`。已启用机器人供专用测试群使用。
@@ -691,6 +691,60 @@ git log -1 --format=%H -- docs/knowledge-ingestion-plan.md
 设置 `ZHRAG_PILOT_OPENSSL` 后单独补跑 `tests/test_github_ingestion.py::test_jwt_signed_with_ephemeral_key`，通过 1 项。
 Ruff 检查及格式、mypy、前端 37 项单测、格式与生产构建均通过。Git 差异检查通过。
 临时测试 PostgreSQL 已停止。此前 M5 联合验收和独立 Standalone 恢复结果继续沿用。
+
+#### 飞书云盘合成文档真实联调（2026-11-25）
+
+用户确认后，在专用测试文件夹的共享面板把 `EvidenceRAG 试点` 加为「Can view」。
+同一个应用能够列出文件夹并读取新版文档正文。样本由本轮生成，文件夹内只有一篇合成文档。
+联调前本机试点 PostgreSQL 因 Windows 内存不足退出，工作台登录返回 `503`。
+用原数据目录和端口重启 PostgreSQL，将 `shared_buffers` 设为 `32MB`、
+`max_connections` 设为 `30`，原 Web 和 worker 继续运行，`/readyz` 恢复为 `200`。
+
+| 检查 | 首发 | 更新 |
+| --- | --- | --- |
+| 飞书文档修订与采集快照 | 修订 6，`11a55de6f41b378c143ba11cdd76f2e1e77c737d22b475301d315f7f4eee5e22` | 修订 7，`02475a26d5c8424f0a4b757adcf667df7ee358fbd93356fa872342231af6a591` |
+| 源端变更 UTC | 首次编辑的准确时刻未取得。手动核对请求时间为 16:44:31.946 | 飞书编辑动作在 16:56:59.348 至 16:57:20.778 之间完成。服务商的单点修改时间未取得 |
+| 工作台待审 UTC | 批次在 16:44:40.482 入库，接入清单在 16:44:40.794 首次被轮询读到，距手动请求 8.848 秒 | 由定时核对发现。批次在 17:00:08.016 入库，接入清单在 17:00:50.640 首次被轮询读到。距编辑动作约 210–231 秒 |
+| 解析与原件 | 1 份文档就绪，0 解析错误、0 跳过。样本文字与 722 字节原件一致 | 1 份文档就绪，0 解析错误、0 跳过。更新文字与 788 字节原件一致，管理员复查首版原件的 SHA-256 未变 |
+| 管理员发布 | 16:46:35.930，`import-c3bbd6c821a8afba8f456a5a7fa2cc86`，代次 1 | 17:10:54.223，`import-962c528bebc868842655ba51365b5171`，代次 2 |
+
+工作台时间取同一管理界面的接入清单接口，未测页面首次渲染。员工检索两版均返回 `200`
+并命中对应正文。两次首版调查因 `no_read_evidence` 未产出引用，第二版首次调查返回
+`generation_timeout`。改用明确要求先检索、再打开原文段落的提问后，两版均生成有效的保存调查及引用。
+为生成首版的历史引用，临时回滚到首版，创建锁定首版的员工调查后立即切回第二版。
+当前发布仍为第二版，登记代次为 5。两条完成调查的引用、原文页及原件均返回 `200`，
+下载原件与各自采集快照的 SHA-256 一致。
+
+- **撤销文件夹授权**。飞书移除应用读取权限的操作在 17:26:33.271 至 17:27:01.486 UTC 完成。
+  17:28:45.419 手动核对。17:28:47.934，worker 在列目录时判定 `feishu_access_unverified`，
+  自动隔离试点库，距手动核对约 2.515 秒。17:28:50.238 起，员工检索及两版保存调查
+  均返回 `403`。单文件撤权仍待补测。
+- **重新授权**。给同一应用恢复同一文件夹只读权限，17:35:56.648 UTC 手动复查。
+  首次遇到 `feishu_network`，worker 自动重试，于 17:37:08.207 核对完成，快照与已发布第二版一致。
+  管理员在 17:38:18.206 确认恢复访问。员工复测检索及两版保存调查均返回 `200`，检索命中更新正文。
+- **撤销试点员工成员资格**。管理员请求在 17:45:31.522 UTC 返回 `204`。截至 17:45:32.530，
+  两版有效调查、引用、原文页和原件下载均返回 `403`。恢复成员资格后在 17:45:33.996 前
+  同一组接口均恢复为 `200`，两份下载仍和各自版本字节一致。
+
+**复验**。保留已经登记的云盘来源，按[试点资料负责人操作说明](knowledge-ingestion-pilot-operations.md)
+在工作台核对差异、准备和发布。复验撤权时只移除该合成文件夹对试点应用的授权，
+点「立即核对」，对照接入状态和员工会话，再重新授权、核对并确认恢复。
+从本 worktree 执行下列只读检查。时间统一按 UTC 查询，凭据沿用本机配置。
+
+```powershell
+(Invoke-WebRequest -Uri 'http://127.0.0.1:8000/readyz' -NoProxy -TimeoutSec 10).StatusCode
+$pilot = Get-Content -LiteralPath 'indexes/m5-local-pilot/runtime.json' -Raw -Encoding utf8 | ConvertFrom-Json
+$sql = "SET TIME ZONE 'UTC'; SELECT occurred_at, action, result FROM audit_events WHERE library_id='m5-pilot' AND (action LIKE 'feishu.source.%' OR result='denied') ORDER BY id;"
+& 'D:/PostgreSQL/server/bin/psql.exe' -X --no-password "--dbname=$($pilot.database_url)" -c $sql
+git diff --check 979343f HEAD
+git log -1 --format=%H -- docs/knowledge-ingestion-plan.md
+```
+
+由资料负责人准备获准的表格与附件，再按 M4 复验云盘文件清单、单文件撤权、表格金额日期与附件下载。
+Wiki 子树、GitHub App 与 Webhook、AI Studio 的待补条件和责任人仍见本节上方列表。
+本轮应用与测试代码沿用原版本。用独立临时 PostgreSQL、离线模型和 OpenSSL 重跑全部后端用例，
+1,864 项通过。Ruff 检查及格式、mypy、前端 37 项单测、格式和生产构建均通过。
+临时测试数据库已停止，保留试点服务并沿用此前 M5 离线联合验收及独立恢复记录。
 
 ## 实施参考
 
