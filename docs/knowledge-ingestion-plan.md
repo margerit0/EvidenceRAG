@@ -480,6 +480,85 @@ git diff --check 00d4033
 | AI Studio | 按 M2 交接，用获准外发的中文截图、拍摄通知及表格图片验证任务续查、额度、金额、单位、日期、否定词、布局及原图引用。 |
 | 业务样本与部署形态 | 让资料负责人抽查真实 PDF、DOCX、XLSX 和图片。记录实际规模、耗时、解析错误和内存峰值。按内网部署指南在试点的两套 Milvus Standalone 上复演完整恢复。 |
 
+### M5 真实联调续接（2026-11-25）
+
+从交接提交 `73d75fd` 开始，知识接入 worktree 位于 `codex/knowledge-ingestion`，
+起始工作区干净。`D:/rag` 的 `main@54c49c7` 仍供旧版运行。
+
+#### 独立 Milvus Standalone 整包恢复通过
+
+在本机 Ubuntu-24.04 WSL2 用现有 Compose 配置启动两套 Milvus Standalone 2.6.7，
+分别使用独立容器、数据卷和端口。Windows 侧使用两个独立的 PostgreSQL 17.12 实例。
+四份 `milvus://pilot` 配置将源、恢复端分别指向各自的读写身份。
+Chromium 经回环 HTTPS 运行既有 M5 联合用例。资料为合成样本，GitHub、飞书、嵌入、
+重排和回答继续使用 M5 离线替身。
+
+| 指标 | Standalone 实测 |
+| --- | --- |
+| 备份及恢复 | 18.727 秒，整包 7,790,544 字节 |
+| 恢复内容 | 6 个 Milvus 集合逐段校验，64 份原件共 4,006 字节，恢复后逐表比对 PostgreSQL |
+| 管理员发布 | 目录、GitHub 替身和飞书 Wiki 替身各发布两版，共 6 次，核对发布收据及审计 |
+| 待审耗时 | 目录首批 / 更新为 13.219 / 1.158 秒，GitHub 替身为 1.770 / 1.697 秒，飞书 Wiki 替身为 2.574 / 2.443 秒。6 批共 67 个处理结果，预置 `invalid_text` 1 次 |
+| 撤权及恢复 | 模拟飞书撤权到首次检索拒绝 1.011 秒。恢复后 3 条旧调查的引用、原件和事件端点继续返回 `403`。重新核对且经管理员确认后，3 条旧引用及原件返回 `200`，下载字节与源端一致。撤销员工库成员资格后，旧引用及原件再次返回 `403`，被拒请求的嵌入、重排和回答调用增量为 0 |
+
+备份前停止源 Web，恢复后移动源原件目录再启动恢复端。源 Milvus 仍在线，
+恢复服务的连接配置指向独立的目标 Milvus。源端只读身份的写入探针被 Milvus 拒绝。
+本轮独立验收 1 项通过，用时 2.1 分钟。本机聚合报告见
+`D:/rag/.research_tmp/m5-standalone/joint-20261125-211545/` 中的 `recovery-metrics.json`
+及用例的 `m5-metrics` 输出。试点业务数据、外部供应商同步及正式环境切换待实测。
+
+从知识接入 worktree 复验。按[部署指南](managed-pilot-deployment.md#联合验收)准备
+两个可丢弃的 PostgreSQL 实例、两个独立 Milvus Standalone 及四份 Milvus 配置。
+配置的读写身份经 `scripts/configure_milvus_roles.py` 建立，令牌从服务端环境读取。
+本机源、目标的 PostgreSQL 端口为 `55447`、`55448`，Milvus 端口为 `19589`、`19590`。
+在 Windows 从 WSL2 访问 Docker 时，验收全程保持一个前台 WSL 会话，使用 Windows
+回环地址探测两端的健康端口。将 `ZHRAG_TEST_DATABASE_URL` 和 `ZHRAG_PILOT_RESTORE_DATABASE_URL` 分别设为两套独立测试实例的连接配置，
+沿用上节 PostgreSQL 客户端、OpenSSL 和本地模型环境设置。
+
+```powershell
+$profiles = '<四份 Milvus 配置所在目录>'
+$env:ZHRAG_PILOT_MILVUS_SOURCE_READER = Join-Path $profiles 'SOURCE-READER.json'
+$env:ZHRAG_PILOT_MILVUS_SOURCE_WRITER = Join-Path $profiles 'SOURCE-WRITER.json'
+$env:ZHRAG_PILOT_MILVUS_TARGET_READER = Join-Path $profiles 'TARGET-READER.json'
+$env:ZHRAG_PILOT_MILVUS_TARGET_WRITER = Join-Path $profiles 'TARGET-WRITER.json'
+$run = Get-Date -Format 'yyyyMMdd-HHmmss'
+npm.cmd --prefix frontend run test:pilot -- --grep 'M5 joint intake' --output "D:/rag/.research_tmp/m5-standalone/joint-$run"
+git diff --check 73d75fd
+```
+
+#### 外部来源待验证
+
+检查了当前进程及本机用户、机器环境中的试点配置，并对 `D:/rag/.env` 仅核对变量名。
+旧版配置有 embedding、rerank 和 LLM 参数。现有知识接入 worktree 缺少飞书、GitHub App
+和 AI Studio 的 worker 凭据，未发现外部来源试点连接配置或已部署的 GitHub 回调。以下来源的真实
+远端版本、延迟、解析错误、发布、员工引用与撤权结果均待测。
+
+| 项目 | 仍需提供 | 到位后复验 |
+| --- | --- | --- |
+| 飞书 Wiki | 已发布自建应用的 `ZHRAG_FEISHU_APP_ID`、`ZHRAG_FEISHU_APP_SECRET`，获准测试的 Wiki 子树、文档域名与资源读权限 | 首次发布后，由资料负责人修改正文或移动节点，检查租户令牌刷新、分页、块和挂载。撤销节点与应用访问，记录显式错误或静默缺失，以及隔离和恢复访问结果。 |
+| 飞书云盘 | 同一应用对获准云盘文件夹、电子表格和附件的实际读权限，以及云盘文件夹 Token | 首次发布后修改表格并移动或替换一份附件。在更新差异核对金额、日期和附件原件；分别撤销文件及文件夹的读取许可，复验历史引用与重新授权。 |
+| GitHub App | `ZHRAG_GITHUB_APP_ID`、部署私钥文件 `ZHRAG_GITHUB_PRIVATE_KEY_FILE`、只读应用安装 ID，以及获准改动的私有仓库、分支、目录 | 由仓库维护者推送一次改动，验证定时核对、安装令牌刷新、目录边界和固定 commit 引用。再按 M3 验证强推、仓库移除、安装撤销和重新授权。 |
+| GitHub Webhook | 可达 HTTPS 回调、已部署的接收端、签名密钥与应用事件配置 | 先按 M3 验证定时核对。接入后验签、按 delivery ID 去重，并补测乱序或漏投后核对分支头的结果。 |
+| AI Studio | `PADDLEOCR_ACCESS_TOKEN`、已单独批准外发的中文截图、拍摄通知和表格图片、目标库和正数日预算 | 为该库设置 `--paddle-library`、`--paddle-daily-budget`。通过目录入口在同一路径首次上传并更新图片，复验已提交任务重启后续查、布局、金额、单位、日期、否定词、原图及成员撤权。 |
+
+凭据由运维注入服务端。试点 Web 与 worker 使用相同 PostgreSQL 和原件目录。
+[/readyz 对应的启动和部署参数](managed-pilot-deployment.md#知识接入部署)及
+[资料负责人的发布、引用和撤权步骤](knowledge-ingestion-pilot-operations.md)沿用 M5。
+账号与库就绪后，在该部署环境使用以下命令启动独立 worker，图片预算以实际批准值为准。
+
+```powershell
+$python = '.venv/Scripts/python.exe'
+& $python scripts/directory_ingestion_worker.py --originals $originals
+# AI Studio 测试库为同一个 worker 增加参数，按实际配置赋值。
+& $python scripts/directory_ingestion_worker.py --originals $originals --paddle-library $imageLibrary --paddle-daily-budget $imageBudget
+```
+
+每个来源保留一次真实首发及一次真实更新。记录源端变更 UTC 时间、工作台首次呈现待审
+差异的 UTC 时间和两者差值，区分手动触发和定时等待。记录 GitHub SHA、飞书快照修订，
+或图片修订与 OCR 任务状态，以及库版本、发布收据、解析错误分类和处理结果。
+再用试点员工账户打开更新后的引用和旧原件，记录撤权动作、发现时间及首次拒绝时间。
+业务 PDF、DOCX、XLSX 样本的准确性和内存峰值仍由资料负责人协同抽查。
+
 ## 实施参考
 
 - 飞桨官方接口提供 Token、文档解析模型及结果字段说明。WeKnora 的固定版本实现可用于核对云任务的提交、轮询和结果下载。[PaddleOCR 官方 API](https://www.paddleocr.ai/latest/en/version3.x/inference_deployment/serving/paddleocr_official_api/cli.html) · [WeKnora v0.9.1 云解析适配](https://github.com/Tencent/WeKnora/blob/v0.9.1/internal/infrastructure/docparser/paddleocr_vl_cloud_converter.go)
