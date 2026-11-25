@@ -567,7 +567,7 @@ $python = '.venv/Scripts/python.exe'
 
 | 检查项 | 本轮状态 | 责任人及待补条件 |
 | --- | --- | --- |
-| 试点 Web、存储、账号 | 未发现运行中的接入 Web 或对应的 HTTPS 入口配置。上轮 Standalone 使用的 PostgreSQL 与 Milvus 端口无监听，WSL 无运行中的发行版。上轮的 Standalone 连接配置及恢复报告仍在本机，属于合成验收环境。试点 PostgreSQL、Milvus 读写配置、原件目录、受限库及管理员和员工授权均待确认。 | 运维提供试点 HTTPS 入口和服务端存储配置，知识库管理员启用两个试点账号、创建目标库并授权。在试点确认 `/readyz` 为 `200`。 |
+| 试点 Web、存储、账号 | 未发现运行中的接入 Web 或对应的 HTTPS 入口配置。上轮 Standalone 使用的 PostgreSQL 与 Milvus 端口无监听，WSL 无运行中的发行版。上轮的 Standalone 连接配置及恢复报告仍在本机，属于合成验收环境。试点 PostgreSQL、Milvus 读写配置、原件目录、受限库及管理员和员工授权均待确认。 | 运维提供试点入口和服务端存储配置，知识库管理员启用两个试点账号、创建目标库并授权。在试点确认 `/readyz` 为 `200`。 |
 | 接入 worker、解析和模型端点 | 未发现运行中的接入 worker 或试点 worker 配置。本机有既有 Docling 模型目录；旧版 `.env` 有嵌入、重排、回答配置项。试点采用的模型端点、业务资料发送授权和 worker 共用的数据库及原件目录均待确认。 | 运维按部署指南配置 Web 和 worker，资料负责人确认业务资料可发送到试点端点，图片另行审批。 |
 
 本轮对真实外部来源执行首发 0 次、更新 0 次，未向供应商发送请求。四个来源的远端版本、源端变更时间、
@@ -584,7 +584,10 @@ $python = '.venv/Scripts/python.exe'
 业务 PDF、DOCX、XLSX 和图片的准确性、解析耗时与内存峰值也待资料负责人提供获准样本后抽查。
 
 在已获准的试点部署中，从本 worktree 按[接入部署步骤](managed-pilot-deployment.md#知识接入部署)
-完成迁移 001–007 和服务配置。将 `$pilotOrigin` 设为试点 HTTPS 入口，`$originals` 设为 Web
+完成迁移 001–007 和服务配置。Web 与浏览器同机时，可将服务绑定到
+`127.0.0.1`，并用 `http://127.0.0.1:8000` 同时作为 `--origin` 和 `$pilotOrigin`。
+供其他机器访问的正式试点按部署指南配置 HTTPS，并将 `$pilotOrigin` 设为该入口。
+将 `$originals` 设为 Web
 和 worker 共用的原件目录。由运维将凭据注入服务端，再在独立进程启动 worker。OCR 试点的
 `$imageLibrary` 和 `$imageBudget` 填批准的库及日预算。
 
