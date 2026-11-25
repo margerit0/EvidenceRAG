@@ -650,6 +650,15 @@ git log -1 --format=%H -- docs/knowledge-ingestion-plan.md
 本轮复跑本机就绪检查、两个角色的登录和接入权限、Milvus Lite 打开检查及 Git 差异检查。
 应用与测试代码沿用已通过门禁的版本。正式试点和真实外部来源验收待继续。
 
+#### 飞书应用凭据已验证（2026-11-25）
+
+为本机试点创建了飞书自建应用 `EvidenceRAG 试点`。用户在本机 PowerShell 的隐藏输入提示中
+配置密钥，飞书租户令牌请求成功。凭据通过进程环境传给接入 worker，本次配置脚本不写入密钥。
+复查本机 `/readyz` 返回 `200`，独立接入 worker 正在运行，启动错误日志为空。
+
+真实云盘验收还需确认应用权限和发布状态，并取得已授权给该应用的测试文件夹及可修改文档。
+租户令牌成功只验证了应用凭据。需用文件夹和文档接口实测应用权限及资源读取，再进行首发和更新。
+
 ## 实施参考
 
 - 飞桨官方接口提供 Token、文档解析模型及结果字段说明。WeKnora 的固定版本实现可用于核对云任务的提交、轮询和结果下载。[PaddleOCR 官方 API](https://www.paddleocr.ai/latest/en/version3.x/inference_deployment/serving/paddleocr_official_api/cli.html) · [WeKnora v0.9.1 云解析适配](https://github.com/Tencent/WeKnora/blob/v0.9.1/internal/infrastructure/docparser/paddleocr_vl_cloud_converter.go)
