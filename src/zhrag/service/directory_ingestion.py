@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import hashlib
-from typing import TYPE_CHECKING, Annotated, Any
+from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 from fastapi import FastAPI, Path, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.concurrency import run_in_threadpool
 
 from zhrag.directory_ingestion import MAX_DIRECTORY_FILES, DirectoryIngestion, UploadFile
+from zhrag.github_app import GitHubApp, GitHubScope
+from zhrag.github_ingestion import GitHubIngestion
 from zhrag.io_utils import seal_binary, staged_binary
 from zhrag.library_imports import ImportErrorResponse
 from zhrag.service.access import principal
@@ -30,6 +32,17 @@ type Ordinal = Annotated[int, Path(ge=0, lt=MAX_DIRECTORY_FILES)]
 class SourceInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     name: Annotated[str, Field(min_length=1, max_length=150)]
+
+
+class GitHubInput(SourceInput):
+    installation: Annotated[int, Field(strict=True, ge=1, le=2**53 - 1)]
+    repository_id: Annotated[int, Field(strict=True, ge=1, le=2**53 - 1)]
+    owner: Annotated[str, Field(min_length=1, max_length=100)]
+    repository: Annotated[str, Field(min_length=1, max_length=100)]
+    branch: Annotated[str, Field(min_length=1, max_length=255)]
+    directory: Annotated[str, Field(max_length=512)] = ""
+    interval_seconds: Annotated[int, Field(strict=True, ge=60, le=86400)] = 300
+    readers_confirmed: Literal[True]
 
 
 class FileInput(BaseModel):
@@ -101,6 +114,7 @@ def install_directory_ingestion(
     ],
 ) -> None:
     prefix = "/api/admin/directory-ingestion/{library}"
+    github = GitHubIngestion(directories, GitHubApp.from_environment())
 
     def actor_for(request: Request, library: str) -> Principal:
         actor = principal(request)
@@ -118,6 +132,34 @@ def install_directory_ingestion(
         actor = await run_in_threadpool(actor_for, request, library)
         body = await _body(request, SourceInput, "invalid_directory_source")
         await run_in_threadpool(directories.create_source, actor, library, source, body.name)
+
+    @app.post(prefix + "/github/{source}", status_code=204)
+    async def github_create(request: Request, library: str, source: Identifier) -> None:
+        actor = await run_in_threadpool(actor_for, request, library)
+        body = await _body(request, GitHubInput, "invalid_github_scope")
+        try:
+            scope = GitHubScope(
+                body.installation,
+                body.repository_id,
+                body.owner,
+                body.repository,
+                body.branch,
+                body.directory,
+            )
+        except (ValueError, UnicodeError):
+            raise ImportErrorResponse("invalid_github_scope") from None
+        await run_in_threadpool(
+            github.create, actor, library, source, body.name, scope, interval=body.interval_seconds
+        )
+
+    @app.post(prefix + "/github/{source}/{action}", status_code=204)
+    def github_command(
+        request: Request,
+        library: str,
+        source: Identifier,
+        action: Literal["sync", "isolate", "restore"],
+    ) -> None:
+        github.command(actor_for(request, library), library, source, action)
 
     @app.post(prefix + "/batches/{batch}", status_code=204)
     async def batch_create(request: Request, library: str, batch: Identifier) -> None:
@@ -190,5 +232,6 @@ def install_directory_ingestion(
                 plans=change.plans,
                 removing=change.removing,
                 skipped=change.skipped,
+                github_batch=change.github_batch,
             ),
         )

@@ -16,6 +16,7 @@ _MIGRATIONS = (
     "003_library_imports.sql",
     "004_directory_ingestion.sql",
     "005_directory_formats.sql",
+    "006_github_ingestion.sql",
 )
 
 

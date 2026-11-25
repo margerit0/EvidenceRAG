@@ -346,6 +346,36 @@ export async function sharedPilot(
             env: { ...fixtureEnv, ZHRAG_DATABASE_URL: databaseUrl(sourceRegistry, name) },
           },
         ),
+      processGitHubQueue: (revoked = false) =>
+        run(
+          testPython,
+          [
+            '-c',
+            `
+import sys
+from pathlib import Path
+sys.path.insert(0, "tests")
+from test_github_ingestion import FakeGitHub
+from zhrag.directory_ingestion import DirectoryIngestion
+from zhrag.github_ingestion import GitHubIngestion
+from zhrag.library_releases import ReleaseRegistry
+from zhrag.postgres import Postgres
+
+db = Postgres(sys.argv[1])
+directory = DirectoryIngestion(ReleaseRegistry(db), Path(sys.argv[2]))
+remote = FakeGitHub()
+remote.commit("browser", {"policy.md": b"# Policy\\nBrowser capture marker B-41."})
+remote.revoked = sys.argv[3] == "true"
+assert GitHubIngestion(directory, remote.app()).process_next()
+while directory.process_next():
+    pass
+`,
+            databaseUrl(sourceRegistry, name),
+            originals,
+            String(revoked),
+          ],
+          { ...commandOptions, env: fixtureEnv },
+        ),
       stageUpdate: () => execute('stage-v2'),
       killSwitch: (token: string) => execute('kill-switch', token),
       async webReleaseState() {

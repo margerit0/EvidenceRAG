@@ -17,6 +17,7 @@ const statusSchema = z.object({
   documents: z.array(z.object({ id: z.string(), name: z.string(), chunks: z.number() })),
   drafts: z.array(draftSchema),
   directory_ingestion: z.boolean().optional(),
+  isolated: z.boolean().optional(),
 });
 
 const actionLabels = { added: '新增', updated: '更新', unchanged: '未变化', removed: '移除' };
@@ -389,7 +390,10 @@ function LibraryImportForm({ preferredLibrary }: { preferredLibrary?: string }) 
               UTF-8 的 .md 或 .txt。准备时会把新增和更新文件的正文发送给设置的嵌入服务。
             </p>
             <div className="library-import-actions">
-              <Button type="submit" disabled={!files.length || !!busy || directoryBusy}>
+              <Button
+                type="submit"
+                disabled={!files.length || !!busy || directoryBusy || status.isolated}
+              >
                 {busy === 'prepare' ? '正在准备…' : '准备导入'}
               </Button>
             </div>
@@ -401,6 +405,7 @@ function LibraryImportForm({ preferredLibrary }: { preferredLibrary?: string }) 
               documents={status.documents}
               generation={status.current.generation}
               disabled={!!busy}
+              isolated={!!status.isolated}
               onBusy={setDirectoryBusy}
               onDraft={(result) => {
                 setNotice(undefined);
@@ -429,7 +434,7 @@ function LibraryImportForm({ preferredLibrary }: { preferredLibrary?: string }) 
               </select>
             </label>
           )}
-          {draft && !rollbackId && (
+          {draft && !status.isolated && !rollbackId && (
             <section
               className="library-import-preview"
               aria-label={removing ? '移除预览' : '导入预览'}

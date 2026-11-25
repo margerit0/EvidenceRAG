@@ -1089,3 +1089,88 @@ test('directory workbook citations retain the past original, range and access ch
     await pilot.dispose();
   }
 });
+
+test('GitHub workbench captures a pinned original, publishes and isolates access', async ({
+  page,
+  request,
+}, info) => {
+  test.skip(info.project.name !== 'shared-pilot', 'requires real Milvus and PostgreSQL');
+  const pilot = await sharedPilot(
+    request,
+    randomUUID().replaceAll('-', ''),
+    info.outputPath('fixture'),
+    false,
+    true,
+    true,
+  );
+  const intake = pilot.url + '/api/admin/directory-ingestion/team-handbook';
+  const imports = pilot.url + '/api/admin/imports/team-handbook';
+  try {
+    await pilot.startManaged();
+    await page.goto(pilot.url + '/workbench/');
+    await signIn(page, 'pilot-admin');
+    const { users } = await (await page.request.get(pilot.url + '/api/admin/access')).json();
+    const admin = users.find((item: { username: string }) => item.username === 'pilot-admin');
+    expect(
+      (
+        await page.request.put(pilot.url + '/api/admin/libraries/team-handbook/members/' + admin.id)
+      ).status(),
+    ).toBe(204);
+    await page.getByRole('button', { name: '资料管理' }).click();
+    const dialog = page.getByRole('dialog', { name: '资料管理' });
+    await dialog.getByLabel('知识库').selectOption('team-handbook');
+    const github = dialog.getByRole('region', { name: 'GitHub 接入' });
+    await github.getByText('连接 GitHub 仓库').click();
+    await github.getByLabel('来源名称').fill('合成 GitHub');
+    await github.getByLabel('安装 ID').fill('17');
+    await github.getByLabel('仓库 ID').fill('44');
+    await github.getByLabel('所有者').fill('fixture-owner');
+    await github.getByLabel('仓库名').fill('synthetic-docs');
+    await github.getByLabel('分支').fill('pilot/sync');
+    await github.getByLabel('仓库内目录').fill('handbook');
+    await github.getByLabel('我已核对目标库成员可访问此来源及其历史原件').check();
+    const connected = page.waitForResponse((res) => res.url().startsWith(intake + '/github/'));
+    await github.getByRole('button', { name: '连接只读来源' }).click();
+    const connection = await connected;
+    expect(connection.status()).toBe(204);
+    await pilot.processGitHubQueue();
+    await github.getByRole('button', { name: '查看最新差异' }).click();
+    await expect(dialog.getByText('policy.md', { exact: true })).toBeVisible();
+    const file = dialog
+      .getByRole('listitem')
+      .filter({ has: page.getByText('policy.md', { exact: true }) });
+    const review = await file
+      .getByRole('link', { name: '核对原件与解析结果' })
+      .getAttribute('href');
+    const original = await file.getByRole('link', { name: '下载原件' }).getAttribute('href');
+    const document = await page.request.get(pilot.url + review);
+    expect(await document.text()).toMatch(/\/blob\/[a-f0-9]{40}\/handbook\/policy\.md/);
+    expect(await (await page.request.get(pilot.url + original)).text()).toContain('B-41');
+    const prepared = page.waitForResponse(
+      (res) => res.url().startsWith(intake) && res.url().endsWith('/prepare'),
+    );
+    await dialog.getByRole('button', { name: '准备发布', exact: true }).click();
+    const draft = await prepared;
+    expect(draft.status(), await draft.text()).toBe(201);
+    const { version } = await draft.json();
+    const published = page.waitForResponse(imports + '/' + version + '/publish');
+    await dialog.getByRole('button', { name: '确认发布' }).click();
+    expect((await published).status()).toBe(200);
+    const search = () =>
+      page.request.post(pilot.url + '/api/search', {
+        data: { library_id: 'team-handbook', query: 'browser capture marker B-41' },
+      });
+    const found = await search();
+    expect(found.status()).toBe(200);
+    expect(await found.text()).toContain('B-41');
+    const sync = page.waitForResponse(connection.url() + '/sync');
+    await github.getByRole('button', { name: '立即核对' }).click();
+    expect((await sync).status()).toBe(204);
+    await pilot.processGitHubQueue(true);
+    await expect(github.getByRole('alert')).toContainText('知识库已隔离');
+    expect((await search()).status()).toBe(403);
+    expect((await page.request.get(pilot.url + original)).status()).toBe(403);
+  } finally {
+    await pilot.dispose();
+  }
+});

@@ -7,7 +7,7 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
-from zhrag.identity import AuditEvent, Principal, require_session
+from zhrag.identity import AuditEvent, Principal, require_ingestion_access
 from zhrag.index_publication import (
     DENSE_WIDTH,
     investigation_snapshot,
@@ -158,7 +158,7 @@ class ReleaseRegistry:
         if not _ID.fullmatch(version):
             raise ValueError("invalid library version")
         with self.database.transaction() as db:
-            require_session(db, actor, admin=True)
+            require_ingestion_access(db, actor, library, lock=True)
             self._state(db, library, lock=True)
             if self._prepare(db, library, version, release):
                 AuditEvent(
@@ -195,7 +195,7 @@ class ReleaseRegistry:
             }
         )
         with self.database.transaction() as db:
-            require_session(db, actor, admin=True)
+            require_ingestion_access(db, actor, library, lock=True)
             current = self._state(db, library, lock=True)
             replay = db.execute(
                 "SELECT request, version, previous_version, generation "

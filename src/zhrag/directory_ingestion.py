@@ -21,7 +21,13 @@ from zhrag.directory_parsers import (
     parse_local,
     validate_image,
 )
-from zhrag.identity import AuditEvent, Principal, require_session
+from zhrag.identity import (
+    AuditEvent,
+    Principal,
+    library_isolated,
+    require_ingestion_access,
+    require_library_available,
+)
 from zhrag.ingest import DocumentPlan, source_key
 from zhrag.investigation_store import fingerprint
 from zhrag.io_utils import publish_binary, read_bytes
@@ -106,8 +112,25 @@ def _plan(row: Mapping[str, Any], text: str) -> DocumentPlan:
         identity=row["normalized_path"],
         original_sha256=row["original_sha256"],
         revision_id=row.get("revision_id"),
+        source_url=row.get("remote_url") or "",
         blocks=blocks,
     )
+
+
+def _github_removals(
+    header: Mapping[str, Any],
+    documents: Mapping[str, Mapping[str, object]],
+    rows: Sequence[Mapping[str, Any]],
+) -> list[dict[str, str]]:
+    if header["remote_commit"] is None:
+        return []
+    namespace = _namespace(header["source_id"])
+    present = {source_key(row["normalized_path"], namespace=namespace) for row in rows}
+    return [
+        {"id": key, "name": str(document.get("name") or key.partition(":")[2])}
+        for key, document in sorted(documents.items())
+        if key.startswith(namespace + ":") and key not in present
+    ]
 
 
 @dataclass(frozen=True, slots=True)
@@ -116,6 +139,7 @@ class DirectoryPreparation:
     plans: tuple[DocumentPlan, ...]
     removing: frozenset[str]
     skipped: tuple[str, ...]
+    github_batch: str | None = None
 
 
 class DirectoryIngestion:
@@ -154,26 +178,55 @@ class DirectoryIngestion:
 
     def catalog(self, actor: Principal, library: str) -> dict[str, Any]:
         with self.registry.database.transaction() as db:
-            require_session(db, actor, admin=True)
-            sources = list(
+            require_ingestion_access(db, actor, library, allow_isolated=True)
+            isolated = library_isolated(db, library)
+            github = list(
                 db.execute(
-                    "SELECT id, name FROM directory_sources WHERE library_id=%s ORDER BY name, id",
+                    """SELECT g.source_id,s.name,g.owner,g.repository,g.branch,g.directory,
+                    g.interval_seconds,g.last_checked,g.error,g.isolated,g.access_rechecked,
+                    b.remote_commit AS captured_commit,p.remote_commit AS published_commit,
+                    g.last_batch AS batch,
+                    g.pending_commit,g.next_check <= clock_timestamp() AS queued
+                FROM github_sources g
+                JOIN directory_sources s ON (s.library_id,s.id)=(g.library_id,g.source_id)
+                LEFT JOIN directory_batches b ON (b.library_id,b.id)=(g.library_id,g.last_batch)
+                JOIN libraries ls ON ls.id=g.library_id
+                LEFT JOIN github_release_sources r ON (r.library_id,r.version,r.source_id)=
+                    (g.library_id,ls.active_release,g.source_id)
+                LEFT JOIN directory_batches p ON (p.library_id,p.id)=(r.library_id,r.batch_id)
+                WHERE g.library_id=%s ORDER BY s.name,s.id""",
                     (library,),
                 )
             )
-            batches = list(
+            for item in github:
+                if isolated:
+                    item["batch"] = None
+            sources = list(
                 db.execute(
-                    """SELECT id, source_id, created_at FROM directory_batches
-                    WHERE library_id=%s AND actor_id=%s ORDER BY created_at DESC, id LIMIT 30""",
-                    (library, actor.id),
+                    """SELECT id,name FROM directory_sources s WHERE library_id=%s
+                    AND NOT EXISTS (SELECT 1 FROM github_sources g
+                        WHERE (g.library_id,g.source_id)=(s.library_id,s.id)) ORDER BY name,id""",
+                    (library,),
                 )
             )
-        return {"sources": sources, "batches": batches}
+            batches = (
+                []
+                if isolated
+                else list(
+                    db.execute(
+                        """SELECT id, source_id, created_at FROM directory_batches
+                    WHERE library_id=%s AND actor_id=%s AND remote_commit IS NULL
+                    ORDER BY created_at DESC, id LIMIT 30""",
+                        (library, actor.id),
+                    )
+                )
+            )
+        return {"sources": sources, "batches": batches, "github": github, "isolated": isolated}
 
     def create_source(self, actor: Principal, library: str, source: str, name: str) -> None:
         name = _component(name)
         with self.registry.database.transaction() as db:
-            require_session(db, actor, admin=True)
+            require_ingestion_access(db, actor, library)
             cursor = db.execute(
                 """INSERT INTO directory_sources (library_id, id, name) VALUES (%s,%s,%s)
                 ON CONFLICT DO NOTHING""",
@@ -207,10 +260,12 @@ class DirectoryIngestion:
             raise ImportErrorResponse("duplicate_directory_path")
         request = fingerprint([source, [(file.path, file.size) for file in files]])
         with self.registry.database.transaction() as db:
-            require_session(db, actor, admin=True)
+            require_ingestion_access(db, actor, library)
             if (
                 db.execute(
-                    "SELECT 1 FROM directory_sources WHERE library_id=%s AND id=%s",
+                    """SELECT 1 FROM directory_sources s WHERE library_id=%s AND id=%s
+                    AND NOT EXISTS (SELECT 1 FROM github_sources g
+                        WHERE (g.library_id,g.source_id)=(s.library_id,s.id))""",
                     (library, source),
                 ).fetchone()
                 is None
@@ -248,11 +303,13 @@ class DirectoryIngestion:
 
     @staticmethod
     def _batch(db: DatabaseSession, actor: Principal, library: str, batch: str) -> dict[str, Any]:
-        require_session(db, actor, admin=True)
+        require_ingestion_access(db, actor, library)
         row = db.execute(
             """SELECT b.*, s.name AS source_name FROM directory_batches b
             JOIN directory_sources s ON (s.library_id,s.id)=(b.library_id,b.source_id)
-            WHERE b.library_id=%s AND b.id=%s AND b.actor_id=%s""",
+            WHERE b.library_id=%s AND b.id=%s AND (
+                (b.remote_commit IS NULL AND b.actor_id=%s) OR b.collected_at IS NOT NULL
+            )""",
             (library, batch, actor.id),
         ).fetchone()
         if row is None:
@@ -272,16 +329,22 @@ class DirectoryIngestion:
             raise ImportErrorResponse("directory_file_not_found", 404)
         return row
 
+    def _require_upload(
+        self, db: DatabaseSession, actor: Principal, library: str, batch: str
+    ) -> None:
+        if self._batch(db, actor, library, batch)["remote_commit"] is not None:
+            raise ImportErrorResponse("invalid_directory_upload", 409)
+
     def upload_size(self, actor: Principal, library: str, batch: str, ordinal: int) -> int:
         with self.registry.database.transaction() as db:
-            self._batch(db, actor, library, batch)
+            self._require_upload(db, actor, library, batch)
             return int(self._file(db, library, batch, ordinal)["size"])
 
     def accept_upload(
         self, actor: Principal, library: str, batch: str, ordinal: int, *, staged: Path, digest: str
     ) -> None:
         with self.registry.database.transaction() as db:
-            self._batch(db, actor, library, batch)
+            self._require_upload(db, actor, library, batch)
             row = self._file(db, library, batch, ordinal, lock=True)
             if row["original_sha256"] not in (None, digest):
                 raise ImportErrorResponse("idempotency_conflict", 409)
@@ -326,6 +389,7 @@ class DirectoryIngestion:
             return None
         namespace, _, path = source.partition(":")
         with self.registry.database.transaction() as db:
+            require_library_available(db, library)
             return db.execute(
                 """SELECT f.* FROM directory_files f JOIN directory_batches b
                     ON (b.library_id,b.id)=(f.library_id,f.batch_id)
@@ -407,6 +471,9 @@ class DirectoryIngestion:
             "source_name": header["source_name"],
             "base_generation": current.generation,
             "files": files,
+            "remote_commit": header["remote_commit"],
+            "remote_skipped": header["remote_skipped"],
+            "removals": _github_removals(header, documents, rows),
         }
 
     def preparation(
@@ -421,6 +488,16 @@ class DirectoryIngestion:
     ) -> DirectoryPreparation:
         with self.registry.database.transaction() as db:
             header = self._batch(db, actor, library, batch)
+            current = self.registry._state(db, library)
+            if current.generation != generation:
+                raise ImportErrorResponse("stale_library_release", 409)
+            if header["remote_commit"] is not None:
+                latest = db.execute(
+                    "SELECT last_batch FROM github_sources WHERE library_id=%s AND source_id=%s",
+                    (library, header["source_id"]),
+                ).fetchone()
+                if not latest or latest["last_batch"] != batch:
+                    raise ImportErrorResponse("github_stale_batch", 409)
             rows = list(
                 db.execute(
                     """SELECT * FROM directory_files WHERE library_id=%s AND batch_id=%s
@@ -434,6 +511,17 @@ class DirectoryIngestion:
         if not skip_failed and skipped:
             raise ImportErrorResponse("directory_batch_failed", 409)
         namespace = _namespace(header["source_id"])
+        github = header["remote_commit"] is not None
+        if github:
+            documents = (
+                self.registry.get(library, current.version).artifacts()[0].documents
+                if current.version
+                else {}
+            )
+            if skipped:
+                raise ImportErrorResponse("directory_batch_failed", 409)
+            if set(remove) != {item["id"] for item in _github_removals(header, documents, rows)}:
+                raise ImportErrorResponse("invalid_removal", 409)
         removing = frozenset(remove)
         uploaded = {source_key(row["normalized_path"], namespace=namespace) for row in rows}
         if (
@@ -453,7 +541,7 @@ class DirectoryIngestion:
                 [batch, generation, sorted(plan.key for plan in plans), sorted(removing)]
             )[:32]
         )
-        return DirectoryPreparation(version, plans, removing, skipped)
+        return DirectoryPreparation(version, plans, removing, skipped, batch if github else None)
 
     def process_next(self) -> bool:
         with self.registry.database.transaction() as db:
@@ -463,8 +551,13 @@ class DirectoryIngestion:
                     FROM directory_files f
                     JOIN directory_batches b ON (b.library_id,b.id)=(f.library_id,f.batch_id)
                     JOIN directory_sources s ON (s.library_id,s.id)=(b.library_id,b.source_id)
-                    WHERE (f.status='queued' AND f.next_attempt <= clock_timestamp())
-                        OR (f.status='processing' AND f.lease_until <= clock_timestamp())
+                    WHERE ((f.status='queued' AND f.next_attempt <= clock_timestamp())
+                        OR (f.status='processing' AND f.lease_until <= clock_timestamp()))
+                    AND (b.remote_commit IS NULL OR b.collected_at IS NOT NULL)
+                    AND NOT EXISTS (
+                        SELECT 1 FROM github_sources g
+                        WHERE g.library_id=f.library_id AND g.isolated
+                    )
                     ORDER BY b.created_at,f.ordinal
                     FOR UPDATE OF f SKIP LOCKED LIMIT 1
                 )
@@ -552,6 +645,10 @@ class DirectoryIngestion:
         return self._parse_image(row, suffix, raw)
 
     def _parse_image(self, row: dict[str, Any], suffix: str, raw: bytes) -> ParsedFile | None:
+        with self.registry.database.transaction() as db:
+            if library_isolated(db, row["library_id"]):
+                self._defer(row, seconds=60, error="github_isolated")
+                return None
         if row["cloud_job"] == "":
             raise ImportErrorResponse("paddle_submission_unknown")
         if row["library_id"] not in self.paddle_libraries:

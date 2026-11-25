@@ -106,6 +106,12 @@ def document_view(
     error = row.get("error")
     if error:
         warnings += f"<li>{escape(_FAILURES.get(error, error))}</li>"
+    remote = row.get("remote_url")
+    source = (
+        f'<p><a href="{escape(remote, quote=True)}">在 GitHub 打开此提交的文件</a></p>'
+        if remote
+        else ""
+    )
     sections = "".join(_block(index, block, target) for index, block in enumerate(blocks))
     if not sections and row.get("parsed_text"):
         sections = f"<h2>解析文本</h2><pre>{escape(row['parsed_text'])}</pre>"
@@ -124,7 +130,7 @@ section{{padding:.5rem 1rem;margin:.5rem 0;border-left:3px solid #d2dfdf}}
 section.selected{{background:#e7f5ef;border-color:#197551}}
 img,iframe{{max-width:100%}} iframe{{width:100%;height:65vh;border:1px solid #d2dfdf}}
 </style><main><h1>{name}</h1>{version}<p><a href="{href}">下载原件</a></p>
-{position}{visual}<ul>{warnings}</ul>{sections}</main></html>""",
+{source}{position}{visual}<ul>{warnings}</ul>{sections}</main></html>""",
         headers={
             **_HEADERS,
             "Referrer-Policy": "no-referrer",

@@ -250,6 +250,17 @@ class InvestigationStore:
         for row in rows:
             self._fence(db, row, "paused", "access_revoked")
 
+    def fence_library(self, db: DatabaseSession, library_id: str) -> None:
+        # The caller holds the library lock used by require_library.
+        rows = db.execute(
+            """SELECT * FROM runs WHERE library_id=%s
+            AND status IN ('queued','resuming','running','pausing','cancelling')
+            ORDER BY id FOR UPDATE""",
+            (library_id,),
+        ).fetchall()
+        for row in rows:
+            self._fence(db, row, "paused", "access_revoked")
+
     def _fence(
         self,
         db: DatabaseSession,
@@ -499,7 +510,9 @@ class InvestigationStore:
                     r.library_id FROM runs r JOIN libraries l ON l.id=r.library_id
                 WHERE r.created_by=%s AND (l.all_users OR EXISTS (
                     SELECT 1 FROM library_members WHERE user_id=r.created_by AND library_id=l.id
-                ))
+                )) AND NOT EXISTS (
+                    SELECT 1 FROM github_sources g WHERE g.library_id=l.id AND g.isolated
+                )
                 ORDER BY r.created_at DESC, r.id LIMIT %s""",
                 (actor.id, limit),
             ).fetchall()

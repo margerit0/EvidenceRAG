@@ -6,14 +6,21 @@ import json
 import re
 import unicodedata
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import ExitStack
 from dataclasses import asdict, dataclass
 from itertools import batched
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Any
 
-from zhrag.identity import AuditEvent, Principal, require_session
+from zhrag.access_control import access_control
+from zhrag.identity import (
+    AuditEvent,
+    Principal,
+    library_isolated,
+    require_ingestion_access,
+    require_session,
+)
 from zhrag.index_publication import (
     DENSE_WIDTH,
     DOCUMENT_EMBEDDING_PROFILE,
@@ -87,6 +94,7 @@ def plan_import_text(
     original_sha256: str,
     revision_id: str | None = None,
     blocks: Sequence[str] | None = None,
+    source_url: str = "",
 ) -> DocumentPlan:
     return _plan_import_bytes(
         name,
@@ -96,6 +104,7 @@ def plan_import_text(
         original_sha256=original_sha256,
         revision_id=revision_id,
         blocks=blocks,
+        source_url=source_url,
     )
 
 
@@ -108,13 +117,14 @@ def _plan_import_bytes(
     original_sha256: str | None = None,
     revision_id: str | None = None,
     blocks: Sequence[str] | None = None,
+    source_url: str = "",
 ) -> DocumentPlan:
     if blocks is not None and len(raw) > 512 * 1024:
         raise ImportErrorResponse("parsed_text_too_large", 413, name)
     if not raw or _CONTROL.search(raw):
         raise ImportErrorResponse("invalid_text", filename=name)
     manifest = ManifestDocument(
-        name, git_blob_sha1(raw), len(raw), "upload", "upload", "upload", ""
+        name, git_blob_sha1(raw), len(raw), "upload", "upload", "upload", source_url
     )
     plan = plan_document(
         manifest,
@@ -225,8 +235,10 @@ class LibraryImports:
 
     def status(self, actor: Principal, library: str) -> dict[str, Any]:
         with self.registry.database.transaction() as db:
-            require_session(db, actor, admin=True)
+            require_ingestion_access(db, actor, library, allow_isolated=True)
             current = self.registry._state(db, library)
+            if library_isolated(db, library):
+                return {"current": asdict(current), "documents": [], "drafts": [], "isolated": True}
             drafts = [
                 asdict(ImportDraft.from_row(row))
                 for row in db.execute(
@@ -284,12 +296,14 @@ class LibraryImports:
         plans: tuple[DocumentPlan, ...],
         removing: frozenset[str],
         skipped: tuple[str, ...],
+        github_batch: str | None = None,
     ) -> ImportDraft:
         if sum(len(plan.chunks) for plan in plans) > MAX_NEW_CHUNKS:
             raise ImportErrorResponse("too_many_chunks", 413)
         request = fingerprint(
             [
                 "directory",
+                *([github_batch] if github_batch else []),
                 base_generation,
                 sorted(removing),
                 skipped,
@@ -307,6 +321,7 @@ class LibraryImports:
             plans=plans,
             removing=removing,
             skipped=skipped,
+            github_batch=github_batch,
         )
 
     def prepare_removal(
@@ -336,6 +351,7 @@ class LibraryImports:
         plans: tuple[DocumentPlan, ...] = (),
         removing: frozenset[str] = frozenset(),
         skipped: tuple[str, ...] = (),
+        github_batch: str | None = None,
     ) -> ImportDraft:
         # Do not hold account locks while documents are sent to the embedder.
         with self.registry.database.transaction() as lock:
@@ -347,7 +363,7 @@ class LibraryImports:
             if not result["acquired"]:
                 raise ImportErrorResponse("import_busy", 409)
             with self.registry.database.transaction() as db:
-                require_session(db, actor, admin=True)
+                require_ingestion_access(db, actor, library)
                 row = db.execute(
                     "SELECT * FROM library_imports WHERE library_id=%s AND version=%s",
                     (library, version),
@@ -360,12 +376,17 @@ class LibraryImports:
                 if base.generation != base_generation:
                     raise ImportErrorResponse("stale_library_release", 409)
             previous = self.registry.get(library, base.version) if base.version else None
-            release, summary = self._build(previous, plans, removing=removing)
+
+            def guard() -> None:
+                with self.registry.database.transaction() as db:
+                    require_ingestion_access(db, actor, library)
+
+            release, summary = self._build(previous, plans, removing=removing, guard=guard)
             if skipped:
                 summary["skipped"] = list(skipped)
             draft = ImportDraft(version, base.version, base.generation, summary)
             with self.registry.database.transaction() as db:
-                require_session(db, actor, admin=True)
+                require_ingestion_access(db, actor, library, lock=True)
                 if self.registry._state(db, library, lock=True) != base:
                     raise ImportErrorResponse("stale_library_release", 409)
                 if self.registry._prepare(db, library, version, release):
@@ -377,6 +398,7 @@ class LibraryImports:
                         actor.id,
                         library_id=library,
                     ).write(db)
+                self._record_github_sources(db, library, version, base.version, github_batch)
                 db.execute(
                     """INSERT INTO library_imports
                     (library_id, version, actor_id, base_version, base_generation,
@@ -393,9 +415,32 @@ class LibraryImports:
                 )
             return draft
 
+    @staticmethod
+    def _record_github_sources(
+        db: DatabaseSession, library: str, version: str, base: str | None, batch: str | None
+    ) -> None:
+        db.execute(
+            """INSERT INTO github_release_sources (library_id,version,source_id,batch_id)
+            SELECT library_id,%s,source_id,batch_id FROM github_release_sources
+            WHERE library_id=%s AND version=%s""",
+            (version, library, base),
+        )
+        if batch:
+            cursor = db.execute(
+                """INSERT INTO github_release_sources (library_id,version,source_id,batch_id)
+                SELECT b.library_id,%s,b.source_id,b.id FROM directory_batches b
+                JOIN github_sources g ON (g.library_id,g.last_batch)=(b.library_id,b.id)
+                WHERE b.library_id=%s AND b.id=%s
+                ON CONFLICT (library_id,version,source_id)
+                DO UPDATE SET batch_id=excluded.batch_id""",
+                (version, library, batch),
+            )
+            if not cursor.rowcount:
+                raise ImportErrorResponse("github_stale_batch", 409)
+
     def publish(self, actor: Principal, library: str, version: str) -> ReleaseState:
         with self.registry.database.transaction() as db:
-            require_session(db, actor, admin=True)
+            require_ingestion_access(db, actor, library)
             row = self._draft(db, actor, library, version)
         if row is None:
             raise ImportErrorResponse("draft_not_found", 404)
@@ -435,6 +480,7 @@ class LibraryImports:
         plans: tuple[DocumentPlan, ...],
         *,
         removing: frozenset[str],
+        guard: Callable[[], None],
     ) -> tuple[Release, dict[str, Any]]:
         with ExitStack() as stack:
             documents: dict[str, Mapping[str, object]] = {}
@@ -466,10 +512,12 @@ class LibraryImports:
             sparse = build_sparse_index(corpus, params=params, allow_empty=bool(removing))
             vectors = {}
             if inputs:
+                guard()
                 try:
-                    vectors = dict(
-                        zip(inputs, self.embedder.embed_all(list(inputs.values())), strict=True)
-                    )
+                    with access_control(guard):
+                        vectors = dict(
+                            zip(inputs, self.embedder.embed_all(list(inputs.values())), strict=True)
+                        )
                 except SystemExit:
                     raise ImportErrorResponse("embedding_failed", 502) from None
             collection = f"zhrag_import_{uuid.uuid4().hex}"

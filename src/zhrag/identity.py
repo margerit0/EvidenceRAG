@@ -109,16 +109,51 @@ def require_session(db: DatabaseSession, actor: Principal, *, admin: bool = Fals
         raise AccessDenied("administration")
 
 
-def require_library(db: DatabaseSession, user_id: str, library_id: str) -> None:
+def library_isolated(db: DatabaseSession, library_id: str) -> bool:
+    return (
+        db.execute(
+            "SELECT 1 FROM github_sources WHERE library_id=%s AND isolated LIMIT 1", (library_id,)
+        ).fetchone()
+        is not None
+    )
+
+
+def require_library_available(db: DatabaseSession, library_id: str) -> None:
+    if library_isolated(db, library_id):
+        raise AccessDenied("library", library_id, library_id=library_id)
+
+
+def require_ingestion_access(
+    db: DatabaseSession,
+    actor: Principal,
+    library: str,
+    *,
+    allow_isolated: bool = False,
+    lock: bool = False,
+) -> None:
+    require_session(db, actor, admin=True)
+    if lock:
+        db.execute("SELECT id FROM libraries WHERE id=%s FOR NO KEY UPDATE", (library,))
+    if db.execute(
+        "SELECT 1 FROM github_sources WHERE library_id=%s LIMIT 1", (library,)
+    ).fetchone():
+        require_library(db, actor.id, library, allow_isolated=allow_isolated)
+
+
+def require_library(
+    db: DatabaseSession, user_id: str, library_id: str, *, allow_isolated: bool = False
+) -> None:
     row = db.execute(
         """SELECT id, all_users OR EXISTS(
             SELECT 1 FROM library_members WHERE user_id=%s AND library_id=libraries.id
-        ) AS allowed FROM libraries WHERE id=%s""",
+        ) AS allowed FROM libraries WHERE id=%s FOR SHARE""",
         (user_id, library_id),
     ).fetchone()
     if not row or not row["allowed"]:
         known_id = row["id"] if row else None
         raise AccessDenied("library", known_id, library_id=known_id)
+    if not allow_isolated:
+        require_library_available(db, library_id)
 
 
 class IdentityStore:
@@ -236,8 +271,10 @@ class IdentityStore:
         with self.database.transaction() as db:
             require_session(db, actor)
             return db.execute(
-                """SELECT id, name FROM libraries WHERE all_users OR EXISTS (
+                """SELECT id, name FROM libraries WHERE (all_users OR EXISTS (
                     SELECT 1 FROM library_members m WHERE m.user_id=%s AND m.library_id=libraries.id
+                )) AND NOT EXISTS (
+                    SELECT 1 FROM github_sources g WHERE g.library_id=libraries.id AND g.isolated
                 ) ORDER BY name, id""",
                 (actor.id,),
             ).fetchall()

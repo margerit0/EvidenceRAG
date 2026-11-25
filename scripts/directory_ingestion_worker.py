@@ -11,6 +11,8 @@ from pathlib import Path
 from psycopg import Error as DatabaseError
 
 from zhrag.directory_ingestion import DirectoryIngestion
+from zhrag.github_app import GitHubApp
+from zhrag.github_ingestion import GitHubIngestion
 from zhrag.library_releases import ReleaseRegistry
 from zhrag.paddle_ocr import DEFAULT_MODEL, PaddleOCR
 from zhrag.postgres import Postgres
@@ -47,10 +49,11 @@ def main() -> int:
         paddle_budget=args.paddle_daily_budget,
         paddle_concurrency=args.paddle_concurrency,
     )
+    github = GitHubIngestion(worker, GitHubApp.from_environment())
     try:
         while True:
             try:
-                if worker.process_next():
+                if github.process_next() or worker.process_next():
                     continue
             except DatabaseError:
                 if args.once:

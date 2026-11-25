@@ -1,11 +1,30 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { z } from 'zod';
 import { ApiError } from '../lib/api';
 import { draftSchema, messages, type Draft } from '../lib/libraryImport';
 import { Button } from './ui';
 
 const sourceSchema = z.object({ id: z.string(), name: z.string() });
+const githubSourceSchema = z.object({
+  source_id: z.string(),
+  name: z.string(),
+  owner: z.string(),
+  repository: z.string(),
+  branch: z.string(),
+  directory: z.string(),
+  last_checked: z.string().nullable(),
+  error: z.string().nullable(),
+  isolated: z.boolean(),
+  access_rechecked: z.boolean(),
+  batch: z.string().nullable(),
+  captured_commit: z.string().nullable(),
+  published_commit: z.string().nullable(),
+  pending_commit: z.string().nullable(),
+  queued: z.boolean(),
+});
 const catalogSchema = z.object({
+  github: z.array(githubSourceSchema).default([]),
+  isolated: z.boolean().default(false),
   sources: z.array(sourceSchema),
   batches: z.array(z.object({ id: z.string(), source_id: z.string(), created_at: z.string() })),
 });
@@ -26,6 +45,9 @@ const batchSchema = z.object({
   source_name: z.string(),
   base_generation: z.number(),
   files: z.array(filesSchema),
+  remote_commit: z.string().nullable().optional(),
+  remote_skipped: z.array(z.object({ path: z.string(), reason: z.string() })).default([]),
+  removals: z.array(z.object({ id: z.string(), name: z.string() })).default([]),
 });
 type Batch = z.infer<typeof batchSchema>;
 type Catalog = z.infer<typeof catalogSchema>;
@@ -89,6 +111,7 @@ export function DirectoryIngestion({
   documents,
   generation,
   disabled,
+  isolated,
   onBusy,
   onDraft,
   onRefresh,
@@ -97,6 +120,7 @@ export function DirectoryIngestion({
   documents: { id: string; name: string }[];
   generation: number;
   disabled: boolean;
+  isolated: boolean;
   onBusy: (busy: boolean) => void;
   onDraft: (draft: Draft) => void;
   onRefresh: () => void;
@@ -116,24 +140,43 @@ export function DirectoryIngestion({
   const [error, setError] = useState('');
   const input = useRef<HTMLInputElement>(null);
   const active = useRef(false);
+  const githubSourceId = useRef<string | null>(null);
+  const refreshParent = useRef(onRefresh);
+  useEffect(() => {
+    refreshParent.current = onRefresh;
+  }, [onRefresh]);
 
   useEffect(() => {
     const controller = new AbortController();
-    void request(prefix, { signal: controller.signal })
-      .then(async (response) => catalogSchema.parse(await response.json()))
-      .then((value) => {
+    let timer: ReturnType<typeof setTimeout>;
+    async function poll() {
+      try {
+        const response = await request(prefix, { signal: controller.signal });
+        const value = catalogSchema.parse(await response.json());
+        if (controller.signal.aborted) return;
         setCatalog(value);
-        setBatchId((former) => former || value.batches[0]?.id || '');
-      })
-      .catch((err: unknown) => {
+        setBatchId((former) => (value.isolated ? '' : former || value.batches[0]?.id || ''));
+        if (value.isolated) {
+          setBatch(undefined);
+          setPreview(undefined);
+        }
+        if (isolated !== value.isolated) refreshParent.current();
+      } catch (err: unknown) {
         if (!controller.signal.aborted)
-          setError(err instanceof ApiError ? err.message : '无法读取目录来源。');
-      });
-    return () => controller.abort();
-  }, [prefix, revision]);
+          setError(err instanceof ApiError ? err.message : '无法读取资料来源。');
+      } finally {
+        if (!controller.signal.aborted) timer = setTimeout(() => void poll(), 5000);
+      }
+    }
+    void poll();
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+    };
+  }, [prefix, revision, isolated]);
 
   useEffect(() => {
-    if (!batchId) return;
+    if (!batchId || catalog?.isolated) return;
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
     async function poll() {
@@ -160,7 +203,7 @@ export function DirectoryIngestion({
       controller.abort();
       clearTimeout(timer);
     };
-  }, [prefix, batchId, revision, generation]);
+  }, [prefix, batchId, revision, generation, catalog?.isolated]);
 
   function chooseBatch(id: string) {
     if (id !== batchId) setBatch(undefined);
@@ -256,7 +299,11 @@ export function DirectoryIngestion({
     await perform(async () => {
       const response = await request(
         prefix + '/batches/' + batch.id + '/prepare',
-        post({ base_generation: batch.base_generation, skip_failed: skipFailed, remove }),
+        post({
+          base_generation: batch.base_generation,
+          skip_failed: skipFailed,
+          remove: batch.remote_commit ? batch.removals.map((item) => item.id) : remove,
+        }),
       );
       onDraft(draftSchema.parse(await response.json()));
     });
@@ -269,238 +316,451 @@ export function DirectoryIngestion({
   const failed = batch?.files.some((file) => file.status === 'failed');
   const hasChanges = batch?.files.some((file) => file.changes && file.changes !== 'unchanged');
   const uploadedIds = new Set(batch?.files.map((file) => file.document_id));
-  const removals = batch
-    ? documents.filter(
-        (item) =>
-          item.id.startsWith('directory-' + batch.source_id + ':') && !uploadedIds.has(item.id),
-      )
-    : [];
+  const removals = batch?.remote_commit
+    ? batch.removals
+    : batch
+      ? documents.filter(
+          (item) =>
+            item.id.startsWith('directory-' + batch.source_id + ':') && !uploadedIds.has(item.id),
+        )
+      : [];
+
+  async function command(sourceId: string, action: 'sync' | 'isolate' | 'restore') {
+    await perform(async () => {
+      await request(prefix + '/github/' + sourceId + '/' + action, post());
+      setRevision((value) => value + 1);
+      if (action !== 'sync') onRefresh();
+    });
+  }
+
+  async function connect(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const fields = new FormData(form);
+    await perform(async () => {
+      const config = Object.fromEntries(fields);
+      await request(
+        prefix + '/github/' + (githubSourceId.current ??= newId()),
+        post({
+          ...config,
+          installation: Number(config.installation),
+          repository_id: Number(config.repository_id),
+          interval_seconds: Number(config.interval_seconds),
+          readers_confirmed: config.readers_confirmed === 'on',
+        }),
+      );
+      githubSourceId.current = null;
+      form.reset();
+      setRevision((value) => value + 1);
+    });
+  }
+
+  const blocked = isolated || catalog?.isolated;
+  const staleRemote =
+    !!batch?.remote_commit &&
+    catalog?.github.find((item) => item.source_id === batch.source_id)?.batch !== batch.id;
+  const removalCount = batch?.remote_commit ? removals.length : remove.length;
+  const pendingChanges =
+    removalCount +
+    (batch?.files.filter((file) => file.changes === 'added' || file.changes === 'updated').length ??
+      0);
 
   return (
-    <section className="library-import-preview library-import" aria-label="目录导入">
-      <h3>目录导入</h3>
-      <label>
-        目录来源
-        <select
-          value={source}
-          disabled={unavailable || resume}
-          onChange={(event) => {
-            setSource(event.target.value);
-            setSelection(undefined);
-            if (input.current) input.current.value = '';
-          }}
-        >
-          <option value="">新目录来源</option>
-          {catalog?.sources.map((item) => (
-            <option key={item.id} value={item.id}>
-              {item.name}
-            </option>
-          ))}
-        </select>
-      </label>
-      <label>
-        {resume ? '重新选择原文件夹' : '选择文件夹'}
-        <input
-          ref={(element) => {
-            input.current = element;
-            element?.setAttribute('webkitdirectory', '');
-          }}
-          type="file"
-          disabled={!catalog || unavailable}
-          onChange={(event) => {
-            setError('');
-            setSelection(selectionFrom(Array.from(event.target.files ?? []), source));
-          }}
-        />
-      </label>
-      {selection && (
-        <p className="muted">
-          {selection.name} · {selection.files.length} 个支持的文件
-          {selection.ignored > 0 && '（旧版 .doc/.xls 请转换为 .docx/.xlsx）'}
-          {selection.ignored > 0 && ' · 跳过 ' + selection.ignored + ' 个其他格式'}
-        </p>
-      )}
-      <div className="library-import-actions">
-        <Button
-          type="button"
-          disabled={!selection?.files.length || unavailable}
-          onClick={() => void upload()}
-        >
-          {resume ? '补传待上传文件' : '上传文件夹'}
-        </Button>
-        {resume && (
-          <Button
-            type="button"
-            variant="ghost"
-            disabled={unavailable}
-            onClick={() => setResume(false)}
-          >
-            新建上传批次
-          </Button>
+    <section className="library-import-preview library-import" aria-label="知识来源">
+      <section aria-label="GitHub 接入">
+        <h3>GitHub 接入</h3>
+        {blocked && <p role="alert">知识库已隔离。资料、历史原件和保存的调查暂不可访问。</p>}
+        {!blocked && (
+          <details>
+            <summary>连接 GitHub 仓库</summary>
+            <form className="library-import" onSubmit={(event) => void connect(event)}>
+              <label>
+                来源名称
+                <input name="name" required maxLength={150} />
+              </label>
+              <label>
+                安装 ID
+                <input name="installation" inputMode="numeric" pattern="[0-9]+" required />
+              </label>
+              <label>
+                仓库 ID
+                <input name="repository_id" inputMode="numeric" pattern="[0-9]+" required />
+              </label>
+              <label>
+                所有者
+                <input name="owner" required />
+              </label>
+              <label>
+                仓库名
+                <input name="repository" required />
+              </label>
+              <label>
+                分支
+                <input name="branch" required />
+              </label>
+              <label>
+                仓库内目录
+                <input name="directory" placeholder="留空表示仓库根目录" />
+              </label>
+              <label>
+                核对间隔（秒）
+                <input
+                  name="interval_seconds"
+                  type="number"
+                  min={60}
+                  max={86400}
+                  defaultValue={300}
+                  required
+                />
+              </label>
+              <label className="library-document-choice">
+                <input name="readers_confirmed" type="checkbox" required />
+                我已核对目标库成员可访问此来源及其历史原件
+              </label>
+              <Button type="submit" disabled={unavailable}>
+                连接只读来源
+              </Button>
+            </form>
+          </details>
         )}
-      </div>
-      {catalog?.batches.length ? (
-        <label>
-          目录批次
-          <select
-            value={batchId}
-            disabled={unavailable}
-            onChange={(event) => chooseBatch(event.target.value)}
-          >
-            {catalog.batches.map((item) => (
-              <option key={item.id} value={item.id}>
-                {catalog.sources.find((source) => source.id === item.source_id)?.name}
-                {' · ' + new Date(item.created_at).toLocaleString()}
-              </option>
-            ))}
-          </select>
-        </label>
-      ) : null}
+        {catalog?.github.map((item) => (
+          <div key={item.source_id}>
+            <h4>{item.name}</h4>
+            <p>
+              {item.owner}/{item.repository} · {item.branch} · {item.directory || '仓库根目录'}
+            </p>
+            <p>
+              最后成功核对{' '}
+              {item.last_checked ? new Date(item.last_checked).toLocaleString() : '待核对'}
+            </p>
+            {item.captured_commit && (
+              <p>
+                已采集 <code>{item.captured_commit}</code>
+              </p>
+            )}
+            {item.published_commit && (
+              <p>
+                当前库版本已发布 <code>{item.published_commit}</code>
+              </p>
+            )}
+            {item.error && <p role="status">{messages[item.error] ?? item.error}</p>}
+            {item.queued && !item.error && <p role="status">等待或正在核对</p>}
+            <div className="library-import-actions">
+              <Button
+                type="button"
+                disabled={unavailable || item.queued}
+                onClick={() => void command(item.source_id, 'sync')}
+              >
+                {item.isolated ? '重新核对权限' : '立即核对'}
+              </Button>
+              {item.batch && (
+                <Button
+                  type="button"
+                  disabled={unavailable}
+                  onClick={() => chooseBatch(item.batch!)}
+                >
+                  查看最新差异
+                </Button>
+              )}
+              {!item.isolated && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  disabled={unavailable}
+                  onClick={() => void command(item.source_id, 'isolate')}
+                >
+                  隔离知识库
+                </Button>
+              )}
+              {item.isolated && item.access_rechecked && (
+                <Button
+                  type="button"
+                  disabled={unavailable}
+                  onClick={() => {
+                    if (
+                      window.confirm('请确认当前知识库成员仍获准查看此来源的所有历史原件与调查。')
+                    )
+                      void command(item.source_id, 'restore');
+                  }}
+                >
+                  确认恢复访问
+                </Button>
+              )}
+            </div>
+          </div>
+        ))}
+      </section>
       {error && <p role="alert">{error}</p>}
-      {batch && (
+      {!blocked && (
         <>
-          <ul>
-            {batch.files.map((file) => (
-              <li key={file.ordinal}>
-                <div>
-                  <span>{file.path}</span>
-                  <div className="library-import-actions">
-                    {file.has_original && (
-                      <a
-                        href={
-                          prefix + '/batches/' + batch.id + '/files/' + file.ordinal + '/review'
-                        }
-                        target="_blank"
-                        rel="noopener noreferrer"
-                      >
-                        核对原件与解析结果
-                      </a>
-                    )}
-                    {file.has_original && (
-                      <a
-                        href={
-                          prefix + '/batches/' + batch.id + '/files/' + file.ordinal + '/original'
-                        }
-                      >
-                        下载原件
-                      </a>
-                    )}
-                    {file.status === 'ready' && (
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        type="button"
-                        disabled={unavailable}
-                        onClick={() =>
-                          void perform(async () => {
-                            const response = await request(
-                              prefix +
+          <section aria-label="目录导入">
+            <h3>目录导入</h3>
+            <label>
+              目录来源
+              <select
+                value={source}
+                disabled={unavailable || resume}
+                onChange={(event) => {
+                  setSource(event.target.value);
+                  setSelection(undefined);
+                  if (input.current) input.current.value = '';
+                }}
+              >
+                <option value="">新目录来源</option>
+                {catalog?.sources.map((item) => (
+                  <option key={item.id} value={item.id}>
+                    {item.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label>
+              {resume ? '重新选择原文件夹' : '选择文件夹'}
+              <input
+                ref={(element) => {
+                  input.current = element;
+                  element?.setAttribute('webkitdirectory', '');
+                }}
+                type="file"
+                disabled={!catalog || unavailable}
+                onChange={(event) => {
+                  setError('');
+                  setSelection(selectionFrom(Array.from(event.target.files ?? []), source));
+                }}
+              />
+            </label>
+            {selection && (
+              <p className="muted">
+                {selection.name} · {selection.files.length} 个支持的文件
+                {selection.ignored > 0 && '（旧版 .doc/.xls 请转换为 .docx/.xlsx）'}
+                {selection.ignored > 0 && ' · 跳过 ' + selection.ignored + ' 个其他格式'}
+              </p>
+            )}
+            <div className="library-import-actions">
+              <Button
+                type="button"
+                disabled={!selection?.files.length || unavailable}
+                onClick={() => void upload()}
+              >
+                {resume ? '补传待上传文件' : '上传文件夹'}
+              </Button>
+              {resume && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  disabled={unavailable}
+                  onClick={() => setResume(false)}
+                >
+                  新建上传批次
+                </Button>
+              )}
+            </div>
+            {catalog?.batches.length ? (
+              <label>
+                目录批次
+                <select
+                  value={batchId}
+                  disabled={unavailable}
+                  onChange={(event) => chooseBatch(event.target.value)}
+                >
+                  {catalog.batches.map((item) => (
+                    <option key={item.id} value={item.id}>
+                      {catalog.sources.find((source) => source.id === item.source_id)?.name}
+                      {' · ' + new Date(item.created_at).toLocaleString()}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            ) : null}
+            {batch && (
+              <>
+                {batch.remote_commit && (
+                  <p>
+                    {batch.source_name} · 快照 <code>{batch.remote_commit}</code> · {pendingChanges}{' '}
+                    项待审变更
+                  </p>
+                )}
+                {staleRemote && <p role="status">已有较新的 GitHub 快照，请打开最新差异。</p>}
+                <ul>
+                  {batch.files.map((file) => (
+                    <li key={file.ordinal}>
+                      <div>
+                        <span>{file.path}</span>
+                        <div className="library-import-actions">
+                          {file.has_original && (
+                            <a
+                              href={
+                                prefix +
                                 '/batches/' +
                                 batch.id +
                                 '/files/' +
                                 file.ordinal +
-                                '/preview',
-                            );
-                            setPreview({ path: file.path, text: await response.text() });
-                          })
+                                '/review'
+                              }
+                              target="_blank"
+                              rel="noopener noreferrer"
+                            >
+                              核对原件与解析结果
+                            </a>
+                          )}
+                          {file.has_original && (
+                            <a
+                              href={
+                                prefix +
+                                '/batches/' +
+                                batch.id +
+                                '/files/' +
+                                file.ordinal +
+                                '/original'
+                              }
+                            >
+                              下载原件
+                            </a>
+                          )}
+                          {file.status === 'ready' && (
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              type="button"
+                              disabled={unavailable}
+                              onClick={() =>
+                                void perform(async () => {
+                                  const response = await request(
+                                    prefix +
+                                      '/batches/' +
+                                      batch.id +
+                                      '/files/' +
+                                      file.ordinal +
+                                      '/preview',
+                                  );
+                                  setPreview({ path: file.path, text: await response.text() });
+                                })
+                              }
+                            >
+                              查看解析文本
+                            </Button>
+                          )}
+                        </div>
+                      </div>
+                      <span>
+                        {file.changes ? changes[file.changes] : statuses[file.status]}
+                        {file.error && ' · ' + (messages[file.error] ?? file.error)}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+                {preview && (
+                  <section aria-label="解析文本">
+                    <h4>{preview.path}</h4>
+                    <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
+                      {preview.text}
+                    </pre>
+                  </section>
+                )}
+                {batch.remote_skipped.length > 0 && (
+                  <ul aria-label="跳过的 Git 文件">
+                    {batch.remote_skipped.map(({ path, reason }) => (
+                      <li key={path}>
+                        {path} · 已跳过{' '}
+                        {{
+                          lfs: 'Git LFS 指针',
+                          symlink: '符号链接',
+                          submodule: '子模块',
+                        }[reason] ?? reason}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                {batch.remote_commit && removals.length > 0 && (
+                  <ul aria-label="移除候选">
+                    {removals.map((item) => (
+                      <li key={item.id}>移除 {item.name}</li>
+                    ))}
+                  </ul>
+                )}
+                {!batch.remote_commit &&
+                  !uploadPending &&
+                  !parsing &&
+                  removals.map((item) => (
+                    <label key={item.id} className="library-document-choice">
+                      <input
+                        type="checkbox"
+                        checked={remove.includes(item.id)}
+                        disabled={unavailable}
+                        onChange={(event) =>
+                          setRemove((items) =>
+                            event.target.checked
+                              ? [...items, item.id]
+                              : items.filter((id) => id !== item.id),
+                          )
                         }
-                      >
-                        查看解析文本
-                      </Button>
-                    )}
-                  </div>
+                      />
+                      移除 {item.name}
+                    </label>
+                  ))}
+                {failed && !batch.remote_commit && (
+                  <label className="library-document-choice">
+                    <input
+                      type="checkbox"
+                      checked={skipFailed}
+                      disabled={unavailable}
+                      onChange={(event) => setSkipFailed(event.target.checked)}
+                    />
+                    只准备成功项，保留失败项的旧版
+                  </label>
+                )}
+                {!uploadPending && !parsing && !failed && !hasChanges && !removalCount && (
+                  <p role="status">这批文件与当前版本相同。</p>
+                )}
+                <div className="library-import-actions">
+                  {uploadPending && !resume && (
+                    <Button
+                      type="button"
+                      disabled={unavailable}
+                      onClick={() => {
+                        setSelection(undefined);
+                        if (input.current) input.current.value = '';
+                        setResume(true);
+                      }}
+                    >
+                      继续上传
+                    </Button>
+                  )}
+                  {failed && (
+                    <Button type="button" disabled={unavailable} onClick={() => void retry()}>
+                      重试失败项
+                    </Button>
+                  )}
+                  <Button
+                    type="button"
+                    disabled={
+                      unavailable ||
+                      stale ||
+                      uploadPending ||
+                      parsing ||
+                      staleRemote ||
+                      (failed && (!!batch.remote_commit || !skipFailed)) ||
+                      (!hasChanges && !removalCount)
+                    }
+                    onClick={() => void prepare()}
+                  >
+                    准备发布
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    disabled={unavailable}
+                    onClick={() => {
+                      setRevision((value) => value + 1);
+                      onRefresh();
+                    }}
+                  >
+                    刷新批次与版本
+                  </Button>
                 </div>
-                <span>
-                  {file.changes ? changes[file.changes] : statuses[file.status]}
-                  {file.error && ' · ' + (messages[file.error] ?? file.error)}
-                </span>
-              </li>
-            ))}
-          </ul>
-          {preview && (
-            <section aria-label="解析文本">
-              <h4>{preview.path}</h4>
-              <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{preview.text}</pre>
-            </section>
-          )}
-          {!uploadPending &&
-            !parsing &&
-            removals.map((item) => (
-              <label key={item.id} className="library-document-choice">
-                <input
-                  type="checkbox"
-                  checked={remove.includes(item.id)}
-                  disabled={unavailable}
-                  onChange={(event) =>
-                    setRemove((items) =>
-                      event.target.checked
-                        ? [...items, item.id]
-                        : items.filter((id) => id !== item.id),
-                    )
-                  }
-                />
-                移除 {item.name}
-              </label>
-            ))}
-          {failed && (
-            <label className="library-document-choice">
-              <input
-                type="checkbox"
-                checked={skipFailed}
-                disabled={unavailable}
-                onChange={(event) => setSkipFailed(event.target.checked)}
-              />
-              只准备成功项，保留失败项的旧版
-            </label>
-          )}
-          {!uploadPending && !parsing && !failed && !hasChanges && !remove.length && (
-            <p role="status">这批文件与当前版本相同。</p>
-          )}
-          <div className="library-import-actions">
-            {uploadPending && !resume && (
-              <Button
-                type="button"
-                disabled={unavailable}
-                onClick={() => {
-                  setSelection(undefined);
-                  if (input.current) input.current.value = '';
-                  setResume(true);
-                }}
-              >
-                继续上传
-              </Button>
+              </>
             )}
-            {failed && (
-              <Button type="button" disabled={unavailable} onClick={() => void retry()}>
-                重试失败项
-              </Button>
-            )}
-            <Button
-              type="button"
-              disabled={
-                unavailable ||
-                stale ||
-                uploadPending ||
-                parsing ||
-                (failed && !skipFailed) ||
-                (!hasChanges && !remove.length)
-              }
-              onClick={() => void prepare()}
-            >
-              准备发布
-            </Button>
-            <Button
-              type="button"
-              variant="ghost"
-              disabled={unavailable}
-              onClick={() => {
-                setRevision((value) => value + 1);
-                onRefresh();
-              }}
-            >
-              刷新批次与版本
-            </Button>
-          </div>
+          </section>
         </>
       )}
     </section>
