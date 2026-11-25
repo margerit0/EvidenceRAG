@@ -128,7 +128,7 @@ npm.cmd --prefix frontend run test:pilot
 开发分支为 `codex/knowledge-ingestion`，从本地 `main@54c49c7` 创建独立 worktree。
 M1 新增 PostgreSQL 迁移 004、按来源隔离的路径身份、逐文件流式上传、原件摘要校验和
 独立解析 worker。工作台可以补传、查看原件和解析文本、重试失败项，并通过现有草稿完成发布及回滚。
-启动方式和单批限制见[网页资料管理](web-library-import.md#目录导入知识接入-m1)。
+启动方式和单批限制见[网页资料管理](web-library-import.md#目录导入)。
 
 ```powershell
 uv run --extra dev --extra service pytest tests/test_directory_ingestion.py tests/test_library_release_migration.py
@@ -142,6 +142,74 @@ npm.cmd --prefix frontend run test:pilot -- --grep "admin resumes and publishes 
 M1 浏览器用例验证了服务重启后补传、同名资料共存、部分更新、旧入口、过期草稿、回滚和授权读取。
 版本化原件引用和多格式解析进入 M2。飞桨 AI Studio、GitHub App 和飞书真实凭据对应后续阶段。
 原件目录在 M1 与 PostgreSQL、Milvus 一起单独备份。自动打包和恢复演练纳入联合试点。
+
+### M2 开发交接（2026-11-25）
+
+分支为 `codex/knowledge-ingestion`，从 M1 的 `2fc923b` 继续。实现提交为
+`a427ba6`。迁移 005 保存解析修订、块位置、异步图片任务和每日预算。
+发布版本保存原件摘要及解析修订。调查引用从其固定库版本读取段落对应的原件，
+每次访问仍检查调查所有者及当前知识库授权。旧网页导入保持原有引用展示。
+
+本机验收使用独立 PostgreSQL 17.12（回环端口 55432）、每轮试点自己的 Milvus Lite
+3.2.0 文件及原件目录。嵌入、重排、回答和 AI Studio 响应均使用替身。PDF 中文 OCR
+实际在本机运行。Docling 2.152.0 配置 PDFium、两条 CPU 线程、各阶段单页批处理，
+使用 Heron `8f39ad3c0b4c58e9c2d2c84a38465abf757272d8`、TableFormer
+`fc0f2d45e2218ea24bce5045f58a389aed16dc23` 和 RapidOCR 3.10.0 中文 ONNX 模型。
+本机代理访问 `www.modelscope.cn` 时中断了下载。补取时复制 RapidOCR
+`default_models.yaml` 中的下载地址，将地址的主机名换为 `modelscope.cn`，其余部分保持一致。
+下列文件放入模型目录的 `RapidOcr/`，本机实测摘要与依赖自带清单相符。
+
+| 资源 | SHA-256 |
+| --- | --- |
+| `PP-OCRv6_det_small.onnx` | `090f04abcd9d9a7498bc4ebf677e4cb9bdce1fe4197ddb7e529f1ef44e1ff94f` |
+| `ch_ppocr_mobile_v2.0_cls_mobile.onnx` | `e47acedf663230f8863ff1ab0e64dd2d82b838fceb5957146dab185a89d6215c` |
+| `PP-OCRv6_rec_small.onnx` | `6f327246b50388f3c176ae304bd95767ea6dc0c9ae92153ef8cbe210b3c14884` |
+
+| 原创合成样本 | 实际提取和定位 | 本机专项耗时 |
+| --- | --- | --- |
+| 原生、扫描、混合 PDF | 原生页提取 `619 CNY`。扫描页提取 `528元`。两页混合文件保留第 2 页扫描文字及区域，原生文字只出现一次。 | 26.02 秒，含冷启动和三次转换 |
+| 两页 PDF 表格 | 两页分别保留 `Limit CNY` 表头及数据行，表格块可定位到第 1、2 页。 | 4.33 秒 |
+| DOCX 两章同名条目 | 「北岸 / 表格 1」「南岸 / 表格 2」分别定位，第二章金额为 `619 元`。 | 3.91 秒 |
+| XLSX 多工作表 | 合并表头、单位、百分比和日期可读，缺公式缓存显示未知。隐藏表、行和列跳过。Chromium 从答案打开 `差旅标准!A2:B2`，更新后旧答案下载仍返回旧工作簿，撤权后受保护访问失效。 | 0.30 秒为解析 |
+| PNG / JPEG 离线协议 | 图片上传、轮询、结果 JSONL、含否定词的中文 OCR 示例、区域可用时保存、重启续查、预算等待和未知提交停止重试均有断言。 | 1.22 秒为 PostgreSQL 工作流 |
+
+所测 PDF 表格在两个页面各有表头。没有重复表头的跨页表格保留逐页解析结果与页码，
+复核时需要对照原件。DOCX 采用结构化位置。图片提供原图及供应商返回的解析结果。
+
+复验命令从知识接入 worktree 执行。独立数据库连接和 Chromium / OpenSSL 的准备参见
+[共享试点验收](identity-access-audit-p0.md#共享试点联合验收)，模型预取参见[目录导入](web-library-import.md#目录导入)。
+
+```powershell
+uv sync --locked --extra dev --extra service --extra milvus --extra ingestion --python 3.13
+uv pip install milvus-lite==3.2.0
+$env:ZHRAG_TEST_DATABASE_URL = 'postgresql://m2@127.0.0.1:55432/postgres'
+$env:ZHRAG_PILOT_PG_BIN = 'D:/PostgreSQL/server/bin'
+$env:ZHRAG_PILOT_OPENSSL = 'D:/Git/usr/bin/openssl.exe'
+$env:ZHRAG_DOCLING_MODELS = 'D:/rag/.research_tmp/m2-models'
+$env:ZHRAG_TEST_CJK_FONT = 'C:/Windows/Fonts/simsun.ttc'
+$env:HF_HUB_OFFLINE = '1'
+$env:OMP_NUM_THREADS = '2'
+$env:MKL_NUM_THREADS = '2'
+$env:NO_PROXY = '127.0.0.1,localhost'
+uv run --no-sync pytest tests/test_directory_formats.py --durations=6
+uv run --no-sync pytest
+uv run --no-sync ruff check src tests scripts
+uv run --no-sync ruff format --check src tests scripts
+uv run --no-sync mypy
+npm.cmd --prefix frontend test
+npm.cmd --prefix frontend run format:check
+npm.cmd --prefix frontend run build
+npm.cmd --prefix frontend run test:pilot -- --grep "directory workbook citations"
+npm.cmd --prefix frontend run test:pilot
+```
+
+全量 pytest 通过 1,851 项，Ruff、mypy、前端格式、37 项前端单测和生产构建通过。
+完整共享试点浏览器验收 5 项通过（4.3 分钟）。工作簿引用专项单独运行也通过。
+
+手机拍照、截图和表格图片的真实 AI Studio 验收待提供 Access Token 及获准外发样本。
+用真实账号核对请求及额度、重启时续查同一任务、返回地址与布局字段、金额、日期、
+否定词和行列识别，并从回答打开对应原图。业务 PDF/DOCX/XLSX 样本的人工抽查和
+内存峰值测量也待安排。试点代码停在 M2。
 
 ## 实施参考
 
