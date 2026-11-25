@@ -10,6 +10,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
+from zhrag.deployment_backup import _original_inventory
 from zhrag.directory_ingestion import DirectoryIngestion
 from zhrag.feishu_app import FeishuApp, FeishuError, FeishuScope, _failure
 from zhrag.feishu_ingestion import FeishuIngestion
@@ -270,6 +271,16 @@ def test_feishu_token_refresh_and_error_classification() -> None:
         FeishuScope(APP, "wiki", "wikiroot", "fixture.feishu.cn.evil.invalid")
 
 
+def _assert_checkpoint_originals(pg_database: Postgres, directory: DirectoryIngestion) -> None:
+    with pg_database.transaction() as db:
+        # The backup must include captured bytes before Feishu creates directory_files rows.
+        assert db.execute("SELECT 1 FROM directory_files").fetchone() is None
+        entries = _original_inventory(db)
+        assert entries
+        for entry in entries:
+            entry.verify(directory.originals)
+
+
 def test_feishu_page_and_download_resume(pg_database: Postgres, tmp_path: Path) -> None:
     _, actor = _actor(pg_database)
     directory = DirectoryIngestion(ReleaseRegistry(pg_database), tmp_path / "originals")
@@ -295,6 +306,7 @@ def test_feishu_page_and_download_resume(pg_database: Postgres, tmp_path: Path) 
     assert _current(directory, actor)["batch"] is None
     assert _current(directory, actor)["error_step"] == "download"
     assert _current(directory, actor)["pending_errors"][0]["path"].endswith("附件.md")
+    _assert_checkpoint_originals(pg_database, directory)
     _sync(worker, actor)
     assert remote.calls[download] == 2 and remote.calls[good_document] == 2
     result = _parsed(directory, actor)

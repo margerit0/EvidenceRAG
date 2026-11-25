@@ -137,6 +137,10 @@ def _remote_removals(
     ]
 
 
+def original_blob_name(library: str, digest: str) -> str:
+    return hashlib.sha256(f"{library}:{digest}".encode()).hexdigest()
+
+
 @dataclass(frozen=True, slots=True)
 class DirectoryPreparation:
     version: str
@@ -166,8 +170,7 @@ class DirectoryIngestion:
         self.paddle_concurrency = paddle_concurrency
 
     def _blob(self, library: str, digest: str) -> Path:
-        key = hashlib.sha256(f"{library}:{digest}".encode()).hexdigest()
-        return self.originals / key
+        return self.originals / original_blob_name(library, digest)
 
     def _read_original(self, row: Mapping[str, Any]) -> bytes:
         if row["original_sha256"] is None:

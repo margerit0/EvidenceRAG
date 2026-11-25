@@ -4,36 +4,17 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { backend, testPython } from './backend';
-import { sharedPilot, unknownQuestion } from './shared-pilot';
+import {
+  chooseHandbook,
+  pilotPassword as password,
+  sharedPilot,
+  signIn,
+  startInvestigation,
+  unknownQuestion,
+} from './shared-pilot';
 
-const password = 'synthetic-pilot-password';
 const question = '星桥的备份制度是什么？';
 const clause = '琥珀-713';
-
-async function signIn(page: Page, username: string) {
-  await page.getByLabel('用户名').fill(username);
-  await page.getByLabel('密码').fill(password);
-  await page.getByRole('button', { name: '登录', exact: true }).click();
-  await expect(page.locator('.session-user')).toHaveText(username);
-  await expect(page.getByRole('combobox', { name: '调查模型' })).toContainText('synthetic-pilot');
-}
-
-async function chooseHandbook(page: Page) {
-  await page.getByRole('combobox', { name: '知识库' }).click();
-  await page.getByRole('option', { name: '团队手册库' }).click();
-}
-
-async function startInvestigation(page: Page, query: string) {
-  await page.getByRole('textbox', { name: '调查问题' }).fill(query);
-  const created = page.waitForResponse(
-    (response) =>
-      response.url().endsWith('/api/investigations') && response.request().method() === 'POST',
-  );
-  await page.getByRole('button', { name: '开始调查', exact: true }).click();
-  const response = await created;
-  expect(response.status()).toBe(201);
-  return response.json();
-}
 
 async function assertSearch(request: APIRequestContext, url: string, library: string) {
   const response = await request.post(`${url}/api/search`, {

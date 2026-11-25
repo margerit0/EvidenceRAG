@@ -30,7 +30,7 @@ npm.cmd --prefix frontend run build
 ## 目录导入
 
 用独立的测试 PostgreSQL 和 Milvus 数据启动新版本。在已有的受控库服务命令中加入
-`--directory-originals`，等服务应用迁移 005 后，用同一个 `ZHRAG_DATABASE_URL` 和原件路径启动独立 worker。
+`--directory-originals`，等服务应用数据库迁移后，用同一个 `ZHRAG_DATABASE_URL` 和原件路径启动独立 worker。
 以下示例从仓库根目录运行，假定测试库 `personal` 和管理员已按上节创建。
 
 ```powershell
@@ -82,9 +82,10 @@ PDF 使用本地 Docling 和中文 RapidOCR。DOCX 的位置以标题、段落�
 发布后，有权查看调查的成员可从答案点击引用，再点「打开版本原件」。PDF 打开到引用页，
 DOCX 和 XLSX 显示对应的标题、段落、表格或单元格范围，并提供该修订的原件下载。图片显示当时原图。
 只有旧文本证据时，页面会注明定位精度。
-备份时暂停 Web 写入和 worker，将 PostgreSQL、Milvus 与配置的原件目录一起备份，
-恢复时把原件目录交给两个进程，并通过下载端点校验可读性和摘要。原件目录需要单独复制，
-现有整套备份命令只导出 PostgreSQL 和 Milvus。
+备份时暂停 Web 写入和 worker，给整套备份命令传入 `--originals`。该命令按 PostgreSQL
+快照保存已登记版本的向量集合及受管原件。恢复后将新原件目录交给两个进程。完整步骤见
+[内网部署与整套备份恢复](managed-pilot-deployment.md)。日常接入、核对及撤权步骤见
+[试点资料负责人操作说明](knowledge-ingestion-pilot-operations.md)。
 
 ## 草稿、回滚和恢复
 

@@ -43,18 +43,63 @@ $python = '.venv/Scripts/python.exe'
 
 `/readyz` 检查 PostgreSQL 和受控库当前 Milvus 集合，依赖不可用时返回 `503`。Milvus 实例、文档版本或发布发生故障时，按发布 CLI 的 `status` 和审计排查。服务将发布时已认证的物理集合视为不可变。
 
+## 知识接入部署
+
+为试点单独配置 PostgreSQL、Milvus 数据库或实例和持久化原件目录。在仓库根安装 service、milvus
+和 ingestion 所需依赖，构建前端，应用迁移 001–007。创建受限目标库并显式授予试点员工和资料管理员
+成员权限。权限与接入范围核对见[资料负责人操作说明](knowledge-ingestion-pilot-operations.md)。
+
+```powershell
+uv sync --locked --extra dev --extra service --extra milvus --extra ingestion --python 3.13
+npm.cmd --prefix frontend run build
+& $python scripts/manage_identity.py migrate
+& $python scripts/serve.py --managed-libraries team-handbook --web-import-uri milvus://pilot --web-import-writer-connections C:/rag-pilot/milvus-writer.json --directory-originals C:/rag-pilot/originals --enable-agent --enable-generation --origin https://rag.pilot.example
+```
+
+`ZHRAG_MILVUS_CONNECTIONS` 的读配置和 `--web-import-writer-connections` 的写配置须将
+同一定位符指向同一实例和 Milvus 数据库。Web 进程仅在准备发布时使用写配置。
+原件目录只挂载给服务、worker 和备份进程，HTTPS 代理的单请求大小限制应覆盖 16 MiB 文件上传。
+先确认 `/readyz` 返回 200，再启动独立 worker。它与 Web 使用同一 PostgreSQL 和原件目录。
+
+```powershell
+& $python scripts/directory_ingestion_worker.py --originals C:/rag-pilot/originals
+```
+
+- 按[目录导入](web-library-import.md#目录导入)预置 Docling 和中文 OCR 模型。图片仅为已批准的库
+  配置 `PADDLEOCR_ACCESS_TOKEN`、`--paddle-library` 和 `--paddle-daily-budget`。
+- GitHub App 私钥文件及应用 ID 通过 worker 环境的 `ZHRAG_GITHUB_PRIVATE_KEY_FILE` 和
+  `ZHRAG_GITHUB_APP_ID` 提供。飞书应用使用 `ZHRAG_FEISHU_APP_ID` 和
+  `ZHRAG_FEISHU_APP_SECRET`。只授权需接入的仓库、Wiki 或云盘范围。
+  两个连接器默认每五分钟核对，也可在工作台手动触发。
+- 上线前复核当前服务配置的嵌入、重排和回答端点。原件、备份、私钥与连接凭据各自保管。
+  真实供应商验证按[知识接入计划的交接](knowledge-ingestion-plan.md#8-新会话启动指令)执行。
+
 ## 整套备份与恢复
 
-使用能读取源应用数据库的 PostgreSQL 凭据和 Milvus 读取配置。确保版本登记对应的 Milvus 集合保持不变，运营切换时停写入和执行器。CLI 用同一个 PostgreSQL 快照读取版本清单并运行 `pg_dump`，导出每个已登记版本的原始正文、稠密向量和稀疏向量。`backup.json` 完成后标记整包可用。备份包含账号数据和资料，需要受控存储。
+使用能读取源应用数据库的 PostgreSQL 凭据和 Milvus 读取配置。暂停 Web 写入、执行器、接入
+worker 以及原件清理，保留所有已登记版本的物理集合。CLI 使用同一 PostgreSQL 快照导出
+`pg_dump`、版本注册表和受管原件清单，清单包括历史、待审、解析失败及飞书未完成核对已取得的原件。
+每个已登记版本的正文、稠密向量和稀疏向量逐段导出。全部数据与 SHA-256 完成后才写
+`backup.json`。备份包含账号数据、历史及待审资料，使用权限受控的存储。凭据配置单独保管。
 
 ```powershell
 # 源 PostgreSQL DSN 和 Milvus 读取配置
-& $python scripts/backup_managed.py create indexes/backup/pilot-001
+& $python scripts/backup_managed.py create indexes/backup/pilot-001 --originals C:/rag-pilot/originals
 # 改用空的目标 PostgreSQL 数据库及 Milvus 写入配置
-& $python scripts/backup_managed.py restore indexes/backup/pilot-001
+& $python scripts/backup_managed.py restore indexes/backup/pilot-001 --originals C:/rag-recovery/originals
 ```
 
-`pg_dump`、`pg_restore` 需在 PATH 内，Windows 可通过 `ZHRAG_PG_BIN` 指定其目录。恢复配置须显式映射备份中的每个 Milvus 定位符。恢复检查文件摘要、目标库和物理集合是否为空。在目标集合重建索引、逐段读回检查后才导入 PostgreSQL。中途退出可以改用新的空目标重新执行。保留源环境，直至备用环境的就绪检查、资料检索、旧引用、权限、发布和回滚验收通过，再切换入口。
+`pg_dump`、`pg_restore` 需在 PATH 内，Windows 可通过 `ZHRAG_PG_BIN` 指定其目录。
+恢复映射须显式列出每个 Milvus 定位符。使用空 PostgreSQL 数据库、新 Milvus 集合和空原件目录。
+先校验备份文件摘要，再复制原件、重建向量集合并逐段读回，最后恢复 PostgreSQL 并比较版本及原件清单。
+中途退出时保留备份，改用新的空目标重试。没有受管原件的部署可省略 `--originals`。若沿用
+旧版 v1 包，先从同期单独备份恢复原件目录，并用 `--originals` 指向该目录。CLI 在导入 PostgreSQL
+后按数据库中的原件清单校验这些文件。手头只有 v1 包时，应从仍保留原件的源环境重做 v2 包。
+
+恢复后为 Web 和 worker 配置备用库和新原件目录。对外切换前先比对备份时点至当前的成员撤权、
+来源隔离和停用操作，并在恢复端补齐。保留备份中的隔离状态，逐个核对恢复权限。检查
+`/readyz`、版本、待审清单、审计、员工检索、允许的历史引用与拒绝访问，以及发布和回滚，
+再切换入口并恢复计划任务。
 
 ## 联合验收
 

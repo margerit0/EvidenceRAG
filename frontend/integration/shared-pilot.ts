@@ -1,4 +1,4 @@
-import { type APIRequestContext } from '@playwright/test';
+import { expect, type APIRequestContext, type Page } from '@playwright/test';
 import { execFile } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
@@ -13,7 +13,33 @@ const host = '127.0.0.1';
 const fixture = 'scripts/prepare_shared_pilot.py';
 const model = 'synthetic-pilot';
 const vector = [1, ...Array<number>(4095).fill(0)];
+export const pilotPassword = 'synthetic-pilot-password';
 export const unknownQuestion = '请模拟调用结果待定。';
+
+export async function signIn(page: Page, username: string) {
+  await page.getByLabel('用户名').fill(username);
+  await page.getByLabel('密码').fill(pilotPassword);
+  await page.getByRole('button', { name: '登录', exact: true }).click();
+  await expect(page.locator('.session-user')).toHaveText(username);
+  await expect(page.getByRole('combobox', { name: '调查模型' })).toContainText('synthetic-pilot');
+}
+
+export async function chooseHandbook(page: Page) {
+  await page.getByRole('combobox', { name: '知识库' }).click();
+  await page.getByRole('option', { name: '团队手册库' }).click();
+}
+
+export async function startInvestigation(page: Page, query: string) {
+  await page.getByRole('textbox', { name: '调查问题' }).fill(query);
+  const created = page.waitForResponse(
+    (response) =>
+      response.url().endsWith('/api/investigations') && response.request().method() === 'POST',
+  );
+  await page.getByRole('button', { name: '开始调查', exact: true }).click();
+  const response = await created;
+  expect(response.status()).toBe(201);
+  return response.json();
+}
 
 type ProviderInputs = {
   embedding: number;
@@ -45,7 +71,7 @@ function modelReply(prompt: Prompt) {
   return prompt.candidates ? { action: 'answer', answer } : answer;
 }
 
-function offlineProvider(inputs: ProviderInputs) {
+function offlineProvider(inputs: ProviderInputs, preferExactMatch: boolean) {
   return httpServer(async (request, response) => {
     try {
       let raw = '';
@@ -64,9 +90,9 @@ function offlineProvider(inputs: ProviderInputs) {
         case '/v1/rerank':
           inputs.rerank.push(JSON.stringify(body));
           result = {
-            results: body.documents.map((_document: string, index: number) => ({
+            results: body.documents.map((document: string, index: number) => ({
               index,
-              relevance_score: 1,
+              relevance_score: !preferExactMatch || document.includes(body.query) ? 1 : 0,
             })),
           };
           break;
@@ -200,9 +226,12 @@ export async function sharedPilot(
     );
   }
 
-  function serviceEnv(profile: string) {
+  function serviceEnv(profile: string, writer?: string) {
     const env = { ...fixtureEnv };
-    const allowed = profileSecrets.get(profile);
+    const allowed = new Set([
+      ...(profileSecrets.get(profile) ?? []),
+      ...(profileSecrets.get(writer ?? '') ?? []),
+    ]);
     for (const names of profileSecrets.values()) {
       for (const name of names) if (!allowed?.has(name)) delete env[name];
     }
@@ -223,7 +252,7 @@ export async function sharedPilot(
     model: [],
     held: 0,
   };
-  const provider = offlineProvider(inputs);
+  const provider = offlineProvider(inputs, fullRestore && directoryIntake);
   let proxy: Server | undefined;
   let active: ReturnType<typeof backend> | undefined;
   let provisioned = false;
@@ -245,6 +274,8 @@ export async function sharedPilot(
     const keyPath = path.join(output, 'key.pem');
     const certPath = path.join(output, 'cert.pem');
     const originals = path.join(output, 'directory-originals');
+    const restoredOriginals = path.join(output, 'restored-originals');
+    const restoredMilvus = path.join(output, 'restored-milvus.json');
     const localProvider = `http://${host}:${await listen(provider)}`;
     await writeFile(
       envPath,
@@ -291,8 +322,11 @@ export async function sharedPilot(
     const [key, cert] = await Promise.all([readFile(keyPath), readFile(certPath)]);
     proxy = tlsProxy({ key, cert }, port);
     const url = `https://${host}:${await listen(proxy)}`;
-    const serve = (registry: URL, database: string) =>
-      backend(
+    function serve(registry: URL, database: string) {
+      const restored = recovered && fullRestore;
+      const readerProfile = (restored ? targetReader || restoredMilvus : sourceReader) || '';
+      const writerProfile = restored ? targetWriter || restoredMilvus : sourceWriter;
+      return backend(
         admin,
         'scripts/serve.py',
         [
@@ -301,8 +335,16 @@ export async function sharedPilot(
                 '--managed-libraries',
                 'all-staff',
                 'team-handbook',
-                ...(webImport ? ['--web-import-uri', path.join(output, 'web-import.db')] : []),
-                ...(directoryIntake ? ['--directory-originals', originals] : []),
+                ...(webImport
+                  ? [
+                      '--web-import-uri',
+                      standalone ? 'milvus://pilot' : path.join(output, 'web-import.db'),
+                      ...(writerProfile ? ['--web-import-writer-connections', writerProfile] : []),
+                    ]
+                  : []),
+                ...(directoryIntake
+                  ? ['--directory-originals', restored ? restoredOriginals : originals]
+                  : []),
               ]
             : ['--libraries', path.join(output, 'libraries.json')]),
           '--env',
@@ -318,16 +360,18 @@ export async function sharedPilot(
         ],
         port,
         {
-          ...serviceEnv(
-            recovered && fullRestore
-              ? targetReader || path.join(output, 'restored-milvus.json')
-              : sourceReader || '',
-          ),
+          ...serviceEnv(readerProfile, webImport ? writerProfile : undefined),
           ZHRAG_DATABASE_URL: databaseUrl(registry, database),
         },
         '/readyz',
       );
+    }
     active = serve(sourceRegistry, name);
+    const activeDatabaseUrl = () =>
+      recovered
+        ? databaseUrl(restoreRegistry, `${name}_restore`)
+        : databaseUrl(sourceRegistry, name);
+    const activeOriginals = () => (recovered && fullRestore ? restoredOriginals : originals);
     return {
       url,
       inputs,
@@ -337,16 +381,33 @@ export async function sharedPilot(
       indexUri: (filename: string) => (standalone ? 'milvus://pilot' : path.join(output, filename)),
       initialAlias: (library: string) =>
         `pilot_${library.replaceAll('-', '_')}${standalone ? '_' + id.slice(0, 12) : ''}_active`,
-      processDirectoryQueue: () =>
+      processDirectoryQueue: ({ parseOnly = false } = {}) =>
         run(
           testPython,
-          ['scripts/directory_ingestion_worker.py', '--originals', originals, '--once'],
+          parseOnly
+            ? [
+                '-c',
+                `
+import sys
+from pathlib import Path
+from zhrag.directory_ingestion import DirectoryIngestion
+from zhrag.library_releases import ReleaseRegistry
+from zhrag.postgres import Postgres
+
+directory = DirectoryIngestion(ReleaseRegistry(Postgres(sys.argv[1])), Path(sys.argv[2]))
+while directory.process_next():
+    pass
+`,
+                activeDatabaseUrl(),
+                activeOriginals(),
+              ]
+            : ['scripts/directory_ingestion_worker.py', '--originals', activeOriginals(), '--once'],
           {
             ...commandOptions,
-            env: { ...fixtureEnv, ZHRAG_DATABASE_URL: databaseUrl(sourceRegistry, name) },
+            env: { ...fixtureEnv, ZHRAG_DATABASE_URL: activeDatabaseUrl() },
           },
         ),
-      processGitHubQueue: (revoked = false) =>
+      processGitHubQueue: (revoked = false, revision = 'browser') =>
         run(
           testPython,
           [
@@ -364,19 +425,21 @@ from zhrag.postgres import Postgres
 db = Postgres(sys.argv[1])
 directory = DirectoryIngestion(ReleaseRegistry(db), Path(sys.argv[2]))
 remote = FakeGitHub()
-remote.commit("browser", {"policy.md": b"# Policy\\nBrowser capture marker B-41."})
+marker = "B-41" if sys.argv[4] == "browser" else "B-82"
+remote.commit(sys.argv[4], {"policy.md": f"# Policy\\nBrowser capture marker {marker}.".encode()})
 remote.revoked = sys.argv[3] == "true"
 assert GitHubIngestion(directory, remote.app()).process_next()
 while directory.process_next():
     pass
 `,
-            databaseUrl(sourceRegistry, name),
-            originals,
+            activeDatabaseUrl(),
+            activeOriginals(),
             String(revoked),
+            revision,
           ],
           { ...commandOptions, env: fixtureEnv },
         ),
-      processFeishuQueue: (revoked = false) =>
+      processFeishuQueue: (revoked = false, revision = 1) =>
         run(
           testPython,
           [
@@ -394,15 +457,17 @@ from zhrag.postgres import Postgres
 db = Postgres(sys.argv[1])
 directory = DirectoryIngestion(ReleaseRegistry(db), Path(sys.argv[2]))
 remote = FakeFeishu()
+remote.revision = int(sys.argv[4])
 if sys.argv[3] == "true":
     remote.revoke_path = "/wiki/v2/spaces/get_node"
 assert FeishuIngestion(directory, remote.app()).process_next()
 while directory.process_next():
     pass
 `,
-            databaseUrl(sourceRegistry, name),
-            originals,
+            activeDatabaseUrl(),
+            activeOriginals(),
             String(revoked),
+            String(revision),
           ],
           { ...commandOptions, env: fixtureEnv },
         ),

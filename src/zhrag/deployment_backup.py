@@ -1,8 +1,9 @@
-"""Back up PostgreSQL and all physical collections registered in its release snapshot."""
+"""Back up PostgreSQL, registered Milvus collections, and referenced originals."""
 
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 from collections.abc import Iterable, Iterator
 from dataclasses import asdict, dataclass
@@ -12,14 +13,18 @@ from typing import Any
 
 from psycopg.conninfo import conninfo_to_dict, make_conninfo
 
+from zhrag.directory_ingestion import original_blob_name
 from zhrag.index_publication import DENSE_WIDTH, verify_publication
-from zhrag.io_utils import read_json, read_jsonl, sha256_file, write_json, write_jsonl
+from zhrag.io_utils import copy_binary, read_json, read_jsonl, sha256_file, write_json, write_jsonl
 from zhrag.library_releases import Release
 from zhrag.milvus_connections import MilvusConnections
 from zhrag.postgres import DatabaseSession, Postgres
 from zhrag.store import ChunkRecord, MilvusStore
 
-_SCHEMA = "zhrag-managed-storage-backup-v1"
+_LEGACY_SCHEMA = "zhrag-managed-storage-backup-v1"
+_SCHEMA = "zhrag-managed-storage-backup-v2"
+_ORIGINALS = "originals"
+_SHA256 = re.compile(r"[a-f0-9]{64}")
 _MANIFEST = "backup.json"
 _POSTGRES = "postgres.pgbackup"
 _BATCH_SIZE = 128
@@ -30,6 +35,69 @@ class RegisteredRelease:
     library: str
     version: str
     release: Release
+
+
+@dataclass(frozen=True, slots=True)
+class ArchivedOriginal:
+    key: str
+    sha256: str
+    size: int
+
+    def __post_init__(self) -> None:
+        if (
+            not _SHA256.fullmatch(self.key)
+            or not _SHA256.fullmatch(self.sha256)
+            or type(self.size) is not int
+            or self.size < 0
+        ):
+            raise ValueError("invalid backup original entry")
+
+    def verify(self, directory: Path) -> None:
+        path = directory / self.key
+        if not path.is_file() or path.stat().st_size != self.size:
+            raise ValueError(f"original missing or size mismatch: {self.key}")
+        if sha256_file(path) != self.sha256:
+            raise ValueError(f"original checksum mismatch: {self.key}")
+
+
+def _original_inventory(db: DatabaseSession) -> list[ArchivedOriginal]:
+    relation = db.execute("SELECT to_regclass('directory_files') AS name").fetchone()
+    if relation is None or relation["name"] is None:
+        return []
+    inventory = {
+        ArchivedOriginal(
+            original_blob_name(row["library_id"], row["original_sha256"]),
+            row["original_sha256"],
+            row["size"],
+        )
+        for row in db.execute(
+            """SELECT DISTINCT library_id, original_sha256, size FROM directory_files
+            WHERE original_sha256 IS NOT NULL"""
+        )
+    }
+    feishu = db.execute("SELECT to_regclass('feishu_sources') AS name").fetchone()
+    if feishu is not None and feishu["name"] is not None:
+        inventory.update(
+            ArchivedOriginal(
+                original_blob_name(row["library_id"], row["digest"]), row["digest"], row["size"]
+            )
+            for row in db.execute(
+                """SELECT DISTINCT s.library_id, entry->>'digest' AS digest,
+                (entry->>'size')::integer AS size FROM feishu_sources s
+                CROSS JOIN LATERAL jsonb_each(s.checkpoint->'captures') AS capture
+                CROSS JOIN LATERAL jsonb_array_elements(capture.value->'files') AS entry"""
+            )
+        )
+    if len({entry.key for entry in inventory}) != len(inventory):
+        raise ValueError("conflicting original sizes in the database snapshot")
+    return sorted(inventory, key=lambda entry: entry.key)
+
+
+def _copy_originals(entries: list[ArchivedOriginal], source: Path, destination: Path) -> None:
+    destination.mkdir(parents=True, exist_ok=True)
+    for entry in entries:
+        copy_binary(source / entry.key, destination / entry.key)
+        entry.verify(destination)
 
 
 def _releases(db: DatabaseSession) -> list[RegisteredRelease]:
@@ -119,6 +187,7 @@ def create_backup(
     connections: MilvusConnections,
     *,
     pg_bin: str | None = None,
+    originals: Path | None = None,
 ) -> int:
     directory.mkdir(parents=True)
     archive = directory / _POSTGRES
@@ -127,6 +196,9 @@ def create_backup(
         releases = _releases(db)
         if not releases:
             raise ValueError("the database has no registered knowledge library releases")
+        inventory = _original_inventory(db)
+        if inventory and originals is None:
+            raise ValueError("set --originals to back up referenced originals")
         row = db.execute("SELECT pg_export_snapshot() AS snapshot").fetchone()
         assert row is not None
         pg_tool(
@@ -139,6 +211,8 @@ def create_backup(
             row["snapshot"],
             bin_dir=pg_bin,
         )
+    if inventory and originals is not None:
+        _copy_originals(inventory, originals, directory / _ORIGINALS)
     entries = []
     for offset, item in enumerate(releases):
         release = item.release
@@ -151,15 +225,23 @@ def create_backup(
         entries.append({**asdict(item), "sha256": sha256_file(path)})
     marker = directory / ".backup.json.tmp"
     write_json(
-        marker, {"schema": _SCHEMA, "postgres_sha256": sha256_file(archive), "releases": entries}
+        marker,
+        {
+            "schema": _SCHEMA,
+            "postgres_sha256": sha256_file(archive),
+            "releases": entries,
+            "originals": [asdict(entry) for entry in inventory],
+        },
     )
     marker.replace(directory / _MANIFEST)
     return len(entries)
 
 
-def _read_backup(directory: Path) -> list[RegisteredRelease]:
+def _read_backup(
+    directory: Path,
+) -> tuple[list[RegisteredRelease], list[ArchivedOriginal] | None]:
     manifest = read_json(directory / _MANIFEST)
-    if manifest["schema"] != _SCHEMA or not manifest["releases"]:
+    if manifest["schema"] not in {_SCHEMA, _LEGACY_SCHEMA} or not manifest["releases"]:
         raise ValueError("unsupported or empty managed storage backup")
     if sha256_file(directory / _POSTGRES) != manifest["postgres_sha256"]:
         raise ValueError("PostgreSQL backup checksum mismatch")
@@ -170,7 +252,14 @@ def _read_backup(directory: Path) -> list[RegisteredRelease]:
         releases.append(
             RegisteredRelease(item["library"], item["version"], Release(**item["release"]))
         )
-    return releases
+    if manifest["schema"] == _LEGACY_SCHEMA:
+        return releases, None
+    inventory = [ArchivedOriginal(**entry) for entry in manifest["originals"]]
+    if len({entry.key for entry in inventory}) != len(inventory):
+        raise ValueError("duplicate backup original entry")
+    for entry in inventory:
+        entry.verify(directory / _ORIGINALS)
+    return releases, inventory
 
 
 def _destinations(
@@ -204,14 +293,36 @@ def _restore_collection(item: RegisteredRelease, store: MilvusStore, path: Path)
                 raise ValueError("restored Milvus row differs from the backup")
 
 
+def _verify_restored_originals(
+    db: DatabaseSession, inventory: list[ArchivedOriginal] | None, originals: Path | None
+) -> None:
+    expected = _original_inventory(db)
+    if inventory is not None:
+        if inventory != expected:
+            raise ValueError("restored original references differ from the backup manifest")
+    elif expected:
+        if originals is None:
+            raise ValueError(
+                "set --originals to the separately restored originals for this v1 backup"
+            )
+        for entry in expected:
+            entry.verify(originals)
+
+
 def restore_backup(
     directory: Path,
     dsn: str,
     connections: MilvusConnections,
     *,
     pg_bin: str | None = None,
+    originals: Path | None = None,
 ) -> int:
-    items = _read_backup(directory)
+    items, inventory = _read_backup(directory)
+    if inventory:
+        if originals is None:
+            raise ValueError("set --originals to restore backed-up originals")
+        if originals.exists() and (not originals.is_dir() or any(originals.iterdir())):
+            raise ValueError("restore requires a dedicated empty originals directory")
     targets = list(_destinations(items, connections))
     with Postgres(dsn).transaction() as db:
         if db.execute("SELECT 1 FROM pg_tables WHERE schemaname='public' LIMIT 1").fetchone():
@@ -220,6 +331,8 @@ def restore_backup(
         with target:
             if target.collection_exists():
                 raise ValueError("restore would reuse an existing Milvus collection")
+    if inventory and originals is not None:
+        _copy_originals(inventory, directory / _ORIGINALS, originals)
     for offset, (item, target) in enumerate(zip(items, targets, strict=True)):
         _restore_collection(item, target, _collection_file(directory, offset))
     pg_tool(
@@ -234,4 +347,5 @@ def restore_backup(
     with Postgres(dsn).transaction() as db:
         if items != _releases(db):
             raise ValueError("restored release registry differs from the backup manifest")
+        _verify_restored_originals(db, inventory, originals)
     return len(items)

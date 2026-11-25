@@ -18,7 +18,7 @@ from serve import DENSE_WIDTH, DOCUMENT_EMBEDDING_PROFILE, _direct_loopback
 
 from zhrag.deployment_backup import create_backup, pg_tool, restore_backup
 from zhrag.ingest import IngestState, document_sha256, write_state
-from zhrag.io_utils import write_json
+from zhrag.io_utils import read_json, write_json
 from zhrag.lexical import build_sparse_index, write_sparse_index
 from zhrag.milvus_connections import MilvusConnections
 from zhrag.postgres import Postgres
@@ -39,6 +39,15 @@ TABLES = (
     "events",
     "attempts",
     "commands",
+)
+INTAKE_TABLES = (
+    "directory_sources",
+    "directory_batches",
+    "directory_files",
+    "github_sources",
+    "github_release_sources",
+    "feishu_sources",
+    "feishu_release_sources",
 )
 type DatabaseTarget = tuple[str, str]
 
@@ -174,7 +183,8 @@ def _restore(
             bin_dir=pg_bin,
         )
     with Postgres(source).transaction() as before, Postgres(target).transaction() as after:
-        for table in TABLES:
+        tables = TABLES + INTAKE_TABLES if (output / "directory-originals").is_dir() else TABLES
+        for table in tables:
             query = sql.SQL(
                 "SELECT to_jsonb(archived) AS value FROM {} AS archived ORDER BY value"
             ).format(sql.Identifier(table))
@@ -185,6 +195,8 @@ def _restore(
 def _restore_managed(source: str, target: str, output: Path, pg_bin: str | None) -> None:
     source_connections = os.environ.get("ZHRAG_PILOT_MILVUS_SOURCE_READER")
     target_connections = os.environ.get("ZHRAG_PILOT_MILVUS_TARGET_WRITER")
+    originals = output / "directory-originals"
+    has_intake = originals.is_dir()
     if target_connections:
         destination = Path(target_connections)
     else:
@@ -195,7 +207,7 @@ def _restore_managed(source: str, target: str, output: Path, pg_bin: str | None)
             destination,
             {
                 str(output / name): {"uri": str(restored / name)}
-                for name in ("milvus.db", "milvus-v2.db")
+                for name in ("milvus.db", "milvus-v2.db", "web-import.db")
             },
         )
     backup = output / "managed-backup"
@@ -205,12 +217,33 @@ def _restore_managed(source: str, target: str, output: Path, pg_bin: str | None)
         source,
         MilvusConnections.read(Path(source_connections) if source_connections else None),
         pg_bin=pg_bin,
+        originals=originals if has_intake else None,
     )
     restored_count = restore_backup(
-        backup, target, MilvusConnections.read(destination), pg_bin=pg_bin
+        backup,
+        target,
+        MilvusConnections.read(destination),
+        pg_bin=pg_bin,
+        originals=(output / "restored-originals") if has_intake else None,
     )
-    if count != restored_count or count != 3:
-        raise RuntimeError("the managed pilot must restore all three physical collections")
+    if count != restored_count or (not has_intake and count != 3):
+        raise RuntimeError("the managed pilot did not restore all physical collections")
+    if has_intake:
+        manifest = read_json(backup / "backup.json")
+        originals_count = len(manifest["originals"])
+        if not originals_count:
+            raise RuntimeError("the intake pilot restored no managed originals")
+        write_json(
+            output / "recovery-metrics.json",
+            {
+                "collections": count,
+                "originals": originals_count,
+                "original_bytes": sum(entry["size"] for entry in manifest["originals"]),
+                "backup_bytes": sum(
+                    path.stat().st_size for path in backup.rglob("*") if path.is_file()
+                ),
+            },
+        )
 
 
 def _kill_switch(dsn: str) -> None:

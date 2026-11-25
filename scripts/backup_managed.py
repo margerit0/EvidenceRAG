@@ -1,4 +1,4 @@
-"""Create or restore a coordinated PostgreSQL + managed Milvus backup."""
+"""Create or restore a coordinated PostgreSQL, Milvus, and originals backup."""
 
 from __future__ import annotations
 
@@ -20,6 +20,11 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("create", "restore"))
     parser.add_argument("directory", type=Path)
+    parser.add_argument(
+        "--originals",
+        type=Path,
+        help="source originals, empty v2 restore destination, or separately restored v1 originals",
+    )
     args = parser.parse_args()
     dsn = os.environ.get("ZHRAG_DATABASE_URL")
     if not dsn:
@@ -27,7 +32,9 @@ def main() -> int:
     _direct_loopback()
     try:
         operation = create_backup if args.action == "create" else restore_backup
-        count = operation(args.directory, dsn, MilvusConnections.from_env())
+        count = operation(
+            args.directory, dsn, MilvusConnections.from_env(), originals=args.originals
+        )
         print(f"{args.action} complete: {count} Milvus collections")
     except (
         OSError,
@@ -38,7 +45,8 @@ def main() -> int:
         DatabaseError,
         subprocess.CalledProcessError,
     ) as exc:
-        print(f"Backup command failed ({type(exc).__name__})", file=sys.stderr)
+        detail = str(exc) if isinstance(exc, ValueError) else type(exc).__name__
+        print(f"Backup command failed: {detail}", file=sys.stderr)
         return 1
     return 0
 

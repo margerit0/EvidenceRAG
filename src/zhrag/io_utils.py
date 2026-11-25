@@ -190,6 +190,12 @@ def publish_binary(staged: Path, target: Path) -> None:
         os.link(staged, target)
 
 
+def copy_binary(source: Path, target: Path) -> None:
+    """Copy bytes to a new file without overwriting existing data."""
+    with source.open("rb") as reader, target.open("xb") as writer:
+        shutil.copyfileobj(reader, writer)
+
+
 def read_bytes(path: str | Path) -> bytes:
     """Read a file as raw bytes.
 

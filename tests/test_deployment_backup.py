@@ -42,6 +42,74 @@ def test_recovery_rejects_corrupt_collection_before_connecting(tmp_path: Path) -
         restore_backup(tmp_path, "", MilvusConnections.read(None))
 
 
+@pytest.mark.parametrize(
+    ("damage", "error"),
+    [
+        ("missing", "original missing or size mismatch"),
+        ("different", "original checksum mismatch"),
+        ("unsafe", "invalid backup original entry"),
+        ("duplicate", "duplicate backup original entry"),
+        ("no_target", "set --originals"),
+        ("occupied", "empty originals directory"),
+    ],
+)
+def test_original_preflight_precedes_postgres_and_vector_writes(
+    tmp_path: Path, damage: str, error: str
+) -> None:
+    source = tmp_path / "originals"
+    source.mkdir()
+    key = "a" * 64
+    raw = source / key
+    write_text(raw, "source")
+    entry = {"key": key, "sha256": sha256_file(raw), "size": raw.stat().st_size}
+    archive = tmp_path / "postgres.pgbackup"
+    collection = tmp_path / "collection-000000.jsonl"
+    write_text(archive, "archive")
+    write_text(collection, "collection")
+    target = tmp_path / "target"
+    entries = [entry]
+    if damage == "missing":
+        raw.unlink()
+    elif damage == "different":
+        write_text(raw, "target")
+    elif damage == "unsafe":
+        entry["key"] = "../outside"
+    elif damage == "duplicate":
+        entries.append(entry)
+    elif damage == "occupied":
+        write_text(target / "untouched.txt", "existing")
+    write_json(
+        tmp_path / "backup.json",
+        {
+            "schema": "zhrag-managed-storage-backup-v2",
+            "postgres_sha256": sha256_file(archive),
+            "releases": [
+                {
+                    "library": "test",
+                    "version": "v1",
+                    "release": {
+                        "uri": "milvus://test",
+                        "collection": "test_v1",
+                        "snapshot": "synthetic",
+                        "manifest": "{}",
+                        "vocabulary": "{}",
+                    },
+                    "sha256": sha256_file(collection),
+                }
+            ],
+            "originals": entries,
+        },
+    )
+    with pytest.raises(ValueError, match=error):
+        restore_backup(
+            tmp_path,
+            "",
+            MilvusConnections.read(None),
+            originals=None if damage == "no_target" else target,
+        )
+    assert target.exists() == (damage == "occupied")
+
+
 def test_named_milvus_uses_deployment_token_and_never_falls_back(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
