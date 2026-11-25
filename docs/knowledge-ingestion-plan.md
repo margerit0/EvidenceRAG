@@ -625,6 +625,31 @@ git log -1 --format=%H -- docs/knowledge-ingestion-plan.md
 全量 pytest 通过 1,864 项（169.88 秒，7 条依赖弃用提示）。Ruff 检查和格式、mypy、前端 37 项单测、
 前端格式及生产构建通过。构建仍有 Zod 注释位置提示。临时 PostgreSQL 在测试结束后已停止。
 
+#### 本机 HTTP 试点已启动（2026-11-25）
+
+从 `c7f2a77` 在知识接入 worktree 启动本机工作台。Web 仅监听回环，入口为
+`http://127.0.0.1:8000/workbench/`。独立 PostgreSQL、Milvus Lite 和受管原件目录位于
+本 worktree 的 `indexes/m5-local-pilot/`。Web 和导入 worker 使用同一数据库及原件目录。
+Web 沿用本机既有模型配置，启动和复查仅访问本机。试点账号的登录信息保存在本机，
+验收文档仅记录配置状态。
+
+- `/readyz` 和工作台均返回 `200`。`m5-admin` 与 `m5-employee` 均可登录并看到受限库
+  `m5-pilot`。同一个接入清单接口对管理员返回 `200`，对员工返回 `403`。
+- 确认独立 worker 在运行，可打开本机 Milvus Lite 并列出集合。当前库为空，接入清单有
+  0 个目录来源、0 个批次、0 个 GitHub 来源和 0 个飞书来源。
+- 当前可用环境仍缺飞书、GitHub App、AI Studio 凭据和获准来源范围及样本。运维为
+  同一试点 worker 配置对应来源的凭据后重启，资料负责人按上表确认资源和样本，再从
+  `m5-pilot` 登记来源并做真实首发与更新。Webhook 仍按 M3 单独准备接收端。
+
+```powershell
+(Invoke-WebRequest -Uri 'http://127.0.0.1:8000/readyz' -TimeoutSec 10).StatusCode
+git diff --check c7f2a77 HEAD
+git log -1 --format=%H -- docs/knowledge-ingestion-plan.md
+```
+
+本轮复跑本机就绪检查、两个角色的登录和接入权限、Milvus Lite 打开检查及 Git 差异检查。
+应用与测试代码沿用已通过门禁的版本。正式试点和真实外部来源验收待继续。
+
 ## 实施参考
 
 - 飞桨官方接口提供 Token、文档解析模型及结果字段说明。WeKnora 的固定版本实现可用于核对云任务的提交、轮询和结果下载。[PaddleOCR 官方 API](https://www.paddleocr.ai/latest/en/version3.x/inference_deployment/serving/paddleocr_official_api/cli.html) · [WeKnora v0.9.1 云解析适配](https://github.com/Tencent/WeKnora/blob/v0.9.1/internal/infrastructure/docparser/paddleocr_vl_cloud_converter.go)
