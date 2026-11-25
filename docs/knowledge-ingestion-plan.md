@@ -559,6 +559,69 @@ $python = '.venv/Scripts/python.exe'
 再用试点员工账户打开更新后的引用和旧原件，记录撤权动作、发现时间及首次拒绝时间。
 业务 PDF、DOCX、XLSX 样本的准确性和内存峰值仍由资料负责人协同抽查。
 
+#### 从 `979343f` 续接的真实联调检查（2026-11-25）
+
+起始 `codex/knowledge-ingestion@979343f` 工作区干净。`D:/rag` 仍在
+`main@54c49c7`，供旧版运行。本轮先核对了可见的本机进程、已知回环端口、试点目录、
+当前进程及 Windows 用户和机器环境、worktree 和旧版 `.env` 中的相关变量。记录仅含配置状态。
+
+| 检查项 | 本轮状态 | 责任人及待补条件 |
+| --- | --- | --- |
+| 试点 Web、存储、账号 | 未发现运行中的接入 Web 或对应的 HTTPS 入口配置。上轮 Standalone 使用的 PostgreSQL 与 Milvus 端口无监听，WSL 无运行中的发行版。上轮的 Standalone 连接配置及恢复报告仍在本机，属于合成验收环境。试点 PostgreSQL、Milvus 读写配置、原件目录、受限库及管理员和员工授权均待确认。 | 运维提供试点 HTTPS 入口和服务端存储配置，知识库管理员启用两个试点账号、创建目标库并授权。在试点确认 `/readyz` 为 `200`。 |
+| 接入 worker、解析和模型端点 | 未发现运行中的接入 worker 或试点 worker 配置。本机有既有 Docling 模型目录；旧版 `.env` 有嵌入、重排、回答配置项。试点采用的模型端点、业务资料发送授权和 worker 共用的数据库及原件目录均待确认。 | 运维按部署指南配置 Web 和 worker，资料负责人确认业务资料可发送到试点端点，图片另行审批。 |
+
+本轮对真实外部来源执行首发 0 次、更新 0 次，未向供应商发送请求。四个来源的远端版本、源端变更时间、
+首次待审时间、解析错误、发布版本、员工引用及原件、撤权发现及生效均未实测。
+
+| 来源 | 本轮未就绪的条件与责任人 | 到位后的复验 |
+| --- | --- | --- |
+| 飞书 Wiki | 运维部署已发布自建应用的 `ZHRAG_FEISHU_APP_ID` 与 `ZHRAG_FEISHU_APP_SECRET`。飞书租户管理员和资料负责人确认获准的子树、租户文档域名、应用与资源读权限，并准备可改动的含标题、表格和附件的新版文档。 | 首发后修改正文或移动一个获准节点，核对令牌刷新、子节点分页、挂载位置、文档块和附件快照。分别撤销节点及应用访问，记录显式错误或清单静默缺失。完成隔离、重新核对和管理员恢复后，再打开旧原件。 |
+| 飞书云盘 | 运维部署同一应用凭据。飞书租户管理员和资料负责人提供已授权的试点文件夹及文档域名，确认应用能读电子表格与下载附件，并准备获准改动的表格和 PDF 或图片。 | 首发后更新含金额和日期的表格并移动或替换附件，核对文件分页、快捷方式、解析结果和原件。逐项撤销文件和文件夹读权限，记录错误或静默缺失、访问隔离和重新授权后的历史引用。 |
+| GitHub App | 运维部署 `ZHRAG_GITHUB_APP_ID` 和 `ZHRAG_GITHUB_PRIVATE_KEY_FILE`。GitHub 安装管理员和仓库维护者确认应用的只读内容权限、安装 ID 和获准修改的私有仓库、分支、目录。 | 手动核对首发后由维护者推送改动，等定时核对显示待审。核对安装令牌范围和刷新、目录边界及固定 commit 链接。获准强推后检查本地历史原件，再分别移除仓库和撤销安装，记录实际 HTTP 结果、隔离及重新授权。 |
+| GitHub Webhook | 本分支仍用手动和定时核对。运维和接收端维护者准备 GitHub 可达的 HTTPS 回调、已部署接收端和签名密钥；GitHub 安装管理员配置订阅事件。 | 先按 M3 验证轮询。接收端就绪后验证合法签名、错误签名拒绝、同一 delivery ID 去重、乱序和漏投后按分支头收敛。 |
+| AI Studio | 运维部署 `PADDLEOCR_ACCESS_TOKEN`，为已批准的库设置 `--paddle-library` 和正数 `--paddle-daily-budget`。资料负责人提供明确获准外发的中文截图、拍摄通知、表格图片及各自更新样本。 | 在同一目录来源和相对路径首次上传并更新，记录图片修订和对应 OCR 任务。重启 worker 后续查同一已提交任务，核对额度、返回地址与布局、金额、单位、日期、否定词及行列。发布后用员工验证原图，撤销库成员权限并记录审计及首次拒绝。 |
+
+业务 PDF、DOCX、XLSX 和图片的准确性、解析耗时与内存峰值也待资料负责人提供获准样本后抽查。
+
+在已获准的试点部署中，从本 worktree 按[接入部署步骤](managed-pilot-deployment.md#知识接入部署)
+完成迁移 001–007 和服务配置。将 `$pilotOrigin` 设为试点 HTTPS 入口，`$originals` 设为 Web
+和 worker 共用的原件目录。由运维将凭据注入服务端，再在独立进程启动 worker。OCR 试点的
+`$imageLibrary` 和 `$imageBudget` 填批准的库及日预算。
+
+```powershell
+(Invoke-WebRequest -Uri "$($pilotOrigin.TrimEnd('/'))/readyz" -TimeoutSec 10).StatusCode
+.\.venv\Scripts\python.exe scripts/directory_ingestion_worker.py --originals $originals
+# 对获准外发的库，用下列命令替代上一条启动同一个 worker。
+.\.venv\Scripts\python.exe scripts/directory_ingestion_worker.py --originals $originals --paddle-library $imageLibrary --paddle-daily-budget $imageBudget
+```
+
+按[资料负责人操作说明](knowledge-ingestion-pilot-operations.md)在工作台登记来源并完成首发和更新。
+每轮在受控报告中记下源端修订（GitHub commit SHA、飞书快照修订或图片修订和 OCR 任务状态）、
+源端变更 UTC 时间、首次显示待审差异的 UTC 时间、两者差值和触发方式、处理数量及解析错误分类、
+管理员发布版本和收据、员工更新后引用和旧原件的访问结果。照片或图片用源文件变更时间，另记上传时间。
+撤权时记录动作、后台首次发现或人工发现的 UTC 时间、首次拒绝检索及旧引用和原件的 UTC 时间及状态。
+重新开放前由管理员核对历史授权并确认恢复。任一来源条件齐备后可先独立复验。
+
+本轮只更新交接，沿用上节 M5 离线联合验收和独立 Milvus Standalone 恢复证据。
+恢复端已验证 3 条旧引用和字节一致的原件，撤销员工库成员资格后返回 `403`。可用下列命令复跑本轮门禁。
+
+```powershell
+# 沿用上文 M5 复验的 $root、$run、离线模型设置和独立回环测试 PostgreSQL。
+$pytestTemp = Join-Path $root "live-preflight-$run"
+.\.venv\Scripts\python.exe -m pytest --basetemp=$pytestTemp
+.\.venv\Scripts\ruff.exe check src tests scripts
+.\.venv\Scripts\ruff.exe format --check src tests scripts
+.\.venv\Scripts\mypy.exe
+npm.cmd --prefix frontend test
+npm.cmd --prefix frontend run format:check
+npm.cmd --prefix frontend run build
+git diff --check 979343f HEAD
+git log -1 --format=%H -- docs/knowledge-ingestion-plan.md
+```
+
+全量 pytest 通过 1,864 项（169.88 秒，7 条依赖弃用提示）。Ruff 检查和格式、mypy、前端 37 项单测、
+前端格式及生产构建通过。构建仍有 Zod 注释位置提示。临时 PostgreSQL 在测试结束后已停止。
+
 ## 实施参考
 
 - 飞桨官方接口提供 Token、文档解析模型及结果字段说明。WeKnora 的固定版本实现可用于核对云任务的提交、轮询和结果下载。[PaddleOCR 官方 API](https://www.paddleocr.ai/latest/en/version3.x/inference_deployment/serving/paddleocr_official_api/cli.html) · [WeKnora v0.9.1 云解析适配](https://github.com/Tencent/WeKnora/blob/v0.9.1/internal/infrastructure/docparser/paddleocr_vl_cloud_converter.go)
