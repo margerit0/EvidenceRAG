@@ -10,6 +10,8 @@ from pydantic import BaseModel, ConfigDict, Field
 from starlette.concurrency import run_in_threadpool
 
 from zhrag.directory_ingestion import MAX_DIRECTORY_FILES, DirectoryIngestion, UploadFile
+from zhrag.feishu_app import FeishuApp, FeishuScope
+from zhrag.feishu_ingestion import FeishuIngestion
 from zhrag.github_app import GitHubApp, GitHubScope
 from zhrag.github_ingestion import GitHubIngestion
 from zhrag.io_utils import seal_binary, staged_binary
@@ -41,6 +43,15 @@ class GitHubInput(SourceInput):
     repository: Annotated[str, Field(min_length=1, max_length=100)]
     branch: Annotated[str, Field(min_length=1, max_length=255)]
     directory: Annotated[str, Field(max_length=512)] = ""
+    interval_seconds: Annotated[int, Field(strict=True, ge=60, le=86400)] = 300
+    readers_confirmed: Literal[True]
+
+
+class FeishuInput(SourceInput):
+    app_id: Annotated[str, Field(min_length=1, max_length=128)]
+    kind: Literal["wiki", "drive"]
+    root_token: Annotated[str, Field(min_length=1, max_length=128)]
+    web_host: Annotated[str, Field(min_length=1, max_length=80)]
     interval_seconds: Annotated[int, Field(strict=True, ge=60, le=86400)] = 300
     readers_confirmed: Literal[True]
 
@@ -122,6 +133,8 @@ def install_directory_ingestion(
         if library not in libraries:
             raise ImportErrorResponse("library_not_found", 404)
         return actor
+
+    _install_feishu(app, prefix, directories, actor_for)
 
     @app.get(prefix)
     def catalog(request: Request, library: str) -> dict[str, Any]:
@@ -233,5 +246,36 @@ def install_directory_ingestion(
                 removing=change.removing,
                 skipped=change.skipped,
                 github_batch=change.github_batch,
+                feishu_batch=change.feishu_batch,
             ),
         )
+
+
+def _install_feishu(
+    app: FastAPI,
+    prefix: str,
+    directories: DirectoryIngestion,
+    actor_for: Callable[[Request, str], Principal],
+) -> None:
+    feishu = FeishuIngestion(directories, FeishuApp.from_environment())
+
+    @app.post(prefix + "/feishu/{source}", status_code=204)
+    async def feishu_create(request: Request, library: str, source: Identifier) -> None:
+        actor = await run_in_threadpool(actor_for, request, library)
+        body = await _body(request, FeishuInput, "invalid_feishu_scope")
+        try:
+            scope = FeishuScope(body.app_id, body.kind, body.root_token, body.web_host)
+        except ValueError:
+            raise ImportErrorResponse("invalid_feishu_scope") from None
+        await run_in_threadpool(
+            feishu.create, actor, library, source, body.name, scope, interval=body.interval_seconds
+        )
+
+    @app.post(prefix + "/feishu/{source}/{action}", status_code=204)
+    def feishu_command(
+        request: Request,
+        library: str,
+        source: Identifier,
+        action: Literal["sync", "isolate", "restore"],
+    ) -> None:
+        feishu.command(actor_for(request, library), library, source, action)

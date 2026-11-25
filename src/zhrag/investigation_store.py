@@ -511,7 +511,7 @@ class InvestigationStore:
                 WHERE r.created_by=%s AND (l.all_users OR EXISTS (
                     SELECT 1 FROM library_members WHERE user_id=r.created_by AND library_id=l.id
                 )) AND NOT EXISTS (
-                    SELECT 1 FROM github_sources g WHERE g.library_id=l.id AND g.isolated
+                    SELECT 1 FROM remote_ingestion_sources g WHERE g.library_id=l.id AND g.isolated
                 )
                 ORDER BY r.created_at DESC, r.id LIMIT %s""",
                 (actor.id, limit),

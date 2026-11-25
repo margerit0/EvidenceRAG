@@ -11,7 +11,9 @@ from contextlib import ExitStack
 from dataclasses import asdict, dataclass
 from itertools import batched
 from pathlib import PurePosixPath
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
+
+from psycopg import sql
 
 from zhrag.access_control import access_control
 from zhrag.identity import (
@@ -297,6 +299,7 @@ class LibraryImports:
         removing: frozenset[str],
         skipped: tuple[str, ...],
         github_batch: str | None = None,
+        feishu_batch: str | None = None,
     ) -> ImportDraft:
         if sum(len(plan.chunks) for plan in plans) > MAX_NEW_CHUNKS:
             raise ImportErrorResponse("too_many_chunks", 413)
@@ -304,6 +307,7 @@ class LibraryImports:
             [
                 "directory",
                 *([github_batch] if github_batch else []),
+                *([feishu_batch] if feishu_batch else []),
                 base_generation,
                 sorted(removing),
                 skipped,
@@ -322,6 +326,7 @@ class LibraryImports:
             removing=removing,
             skipped=skipped,
             github_batch=github_batch,
+            feishu_batch=feishu_batch,
         )
 
     def prepare_removal(
@@ -352,6 +357,7 @@ class LibraryImports:
         removing: frozenset[str] = frozenset(),
         skipped: tuple[str, ...] = (),
         github_batch: str | None = None,
+        feishu_batch: str | None = None,
     ) -> ImportDraft:
         # Do not hold account locks while documents are sent to the embedder.
         with self.registry.database.transaction() as lock:
@@ -398,7 +404,12 @@ class LibraryImports:
                         actor.id,
                         library_id=library,
                     ).write(db)
-                self._record_github_sources(db, library, version, base.version, github_batch)
+                self._record_remote_source(
+                    db, library, version, base.version, kind="github", batch=github_batch
+                )
+                self._record_remote_source(
+                    db, library, version, base.version, kind="feishu", batch=feishu_batch
+                )
                 db.execute(
                     """INSERT INTO library_imports
                     (library_id, version, actor_id, base_version, base_generation,
@@ -416,27 +427,36 @@ class LibraryImports:
             return draft
 
     @staticmethod
-    def _record_github_sources(
-        db: DatabaseSession, library: str, version: str, base: str | None, batch: str | None
+    def _record_remote_source(
+        db: DatabaseSession,
+        library: str,
+        version: str,
+        base: str | None,
+        *,
+        kind: Literal["github", "feishu"],
+        batch: str | None,
     ) -> None:
+        table = sql.Identifier(f"{kind}_release_sources")
         db.execute(
-            """INSERT INTO github_release_sources (library_id,version,source_id,batch_id)
-            SELECT library_id,%s,source_id,batch_id FROM github_release_sources
-            WHERE library_id=%s AND version=%s""",
+            sql.SQL("""
+                INSERT INTO {} (library_id,version,source_id,batch_id)
+                SELECT library_id,%s,source_id,batch_id FROM {} WHERE library_id=%s AND version=%s
+            """).format(table, table),
             (version, library, base),
         )
         if batch:
             cursor = db.execute(
-                """INSERT INTO github_release_sources (library_id,version,source_id,batch_id)
-                SELECT b.library_id,%s,b.source_id,b.id FROM directory_batches b
-                JOIN github_sources g ON (g.library_id,g.last_batch)=(b.library_id,b.id)
-                WHERE b.library_id=%s AND b.id=%s
-                ON CONFLICT (library_id,version,source_id)
-                DO UPDATE SET batch_id=excluded.batch_id""",
-                (version, library, batch),
+                sql.SQL("""
+                    INSERT INTO {} (library_id,version,source_id,batch_id)
+                    SELECT library_id,%s,source_id,last_batch FROM remote_ingestion_sources
+                    WHERE library_id=%s AND last_batch=%s AND kind=%s
+                    ON CONFLICT (library_id,version,source_id)
+                    DO UPDATE SET batch_id=excluded.batch_id
+                """).format(table),
+                (version, library, batch, kind),
             )
             if not cursor.rowcount:
-                raise ImportErrorResponse("github_stale_batch", 409)
+                raise ImportErrorResponse(f"{kind}_stale_batch", 409)
 
     def publish(self, actor: Principal, library: str, version: str) -> ReleaseState:
         with self.registry.database.transaction() as db:

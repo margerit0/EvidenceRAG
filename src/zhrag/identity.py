@@ -112,7 +112,8 @@ def require_session(db: DatabaseSession, actor: Principal, *, admin: bool = Fals
 def library_isolated(db: DatabaseSession, library_id: str) -> bool:
     return (
         db.execute(
-            "SELECT 1 FROM github_sources WHERE library_id=%s AND isolated LIMIT 1", (library_id,)
+            "SELECT 1 FROM remote_ingestion_sources WHERE library_id=%s AND isolated LIMIT 1",
+            (library_id,),
         ).fetchone()
         is not None
     )
@@ -135,7 +136,7 @@ def require_ingestion_access(
     if lock:
         db.execute("SELECT id FROM libraries WHERE id=%s FOR NO KEY UPDATE", (library,))
     if db.execute(
-        "SELECT 1 FROM github_sources WHERE library_id=%s LIMIT 1", (library,)
+        "SELECT 1 FROM remote_ingestion_sources WHERE library_id=%s LIMIT 1", (library,)
     ).fetchone():
         require_library(db, actor.id, library, allow_isolated=allow_isolated)
 
@@ -274,7 +275,8 @@ class IdentityStore:
                 """SELECT id, name FROM libraries WHERE (all_users OR EXISTS (
                     SELECT 1 FROM library_members m WHERE m.user_id=%s AND m.library_id=libraries.id
                 )) AND NOT EXISTS (
-                    SELECT 1 FROM github_sources g WHERE g.library_id=libraries.id AND g.isolated
+                    SELECT 1 FROM remote_ingestion_sources g
+                    WHERE g.library_id=libraries.id AND g.isolated
                 ) ORDER BY name, id""",
                 (actor.id,),
             ).fetchall()

@@ -21,6 +21,7 @@ from zhrag.directory_parsers import (
     parse_local,
     validate_image,
 )
+from zhrag.feishu_content import parse_feishu
 from zhrag.identity import (
     AuditEvent,
     Principal,
@@ -117,7 +118,7 @@ def _plan(row: Mapping[str, Any], text: str) -> DocumentPlan:
     )
 
 
-def _github_removals(
+def _remote_removals(
     header: Mapping[str, Any],
     documents: Mapping[str, Mapping[str, object]],
     rows: Sequence[Mapping[str, Any]],
@@ -126,6 +127,9 @@ def _github_removals(
         return []
     namespace = _namespace(header["source_id"])
     present = {source_key(row["normalized_path"], namespace=namespace) for row in rows}
+    present.update(
+        source_key(identity, namespace=namespace) for identity in header["remote_present"]
+    )
     return [
         {"id": key, "name": str(document.get("name") or key.partition(":")[2])}
         for key, document in sorted(documents.items())
@@ -140,6 +144,7 @@ class DirectoryPreparation:
     removing: frozenset[str]
     skipped: tuple[str, ...]
     github_batch: str | None = None
+    feishu_batch: str | None = None
 
 
 class DirectoryIngestion:
@@ -201,10 +206,35 @@ class DirectoryIngestion:
             for item in github:
                 if isolated:
                     item["batch"] = None
+            feishu = list(
+                db.execute(
+                    """SELECT f.source_id,s.name,f.kind,f.interval_seconds,f.last_checked,
+                    f.error,f.error_step,f.error_path,f.isolated,f.access_rechecked,
+                    b.remote_commit AS captured_revision,p.remote_commit AS published_revision,
+                    f.last_batch AS batch, f.next_check <= clock_timestamp() AS queued,
+                    f.checkpoint IS NOT NULL AS in_progress,
+                    COALESCE(f.checkpoint->'errors','{}'::jsonb) AS pending_errors
+                    FROM feishu_sources f
+                    JOIN directory_sources s ON (s.library_id,s.id)=(f.library_id,f.source_id)
+                    LEFT JOIN directory_batches b ON (b.library_id,b.id)=(f.library_id,f.last_batch)
+                    JOIN libraries ls ON ls.id=f.library_id
+                    LEFT JOIN feishu_release_sources r ON (r.library_id,r.version,r.source_id)=
+                        (f.library_id,ls.active_release,f.source_id)
+                    LEFT JOIN directory_batches p ON (p.library_id,p.id)=(r.library_id,r.batch_id)
+                    WHERE f.library_id=%s ORDER BY s.name,s.id""",
+                    (library,),
+                )
+            )
+            for item in feishu:
+                item["pending_errors"] = list(item["pending_errors"].values())
+                if isolated:
+                    item["batch"] = None
+                    item["error_path"] = None
+                    item["pending_errors"] = []
             sources = list(
                 db.execute(
                     """SELECT id,name FROM directory_sources s WHERE library_id=%s
-                    AND NOT EXISTS (SELECT 1 FROM github_sources g
+                    AND NOT EXISTS (SELECT 1 FROM remote_ingestion_sources g
                         WHERE (g.library_id,g.source_id)=(s.library_id,s.id)) ORDER BY name,id""",
                     (library,),
                 )
@@ -221,7 +251,13 @@ class DirectoryIngestion:
                     )
                 )
             )
-        return {"sources": sources, "batches": batches, "github": github, "isolated": isolated}
+        return {
+            "sources": sources,
+            "batches": batches,
+            "github": github,
+            "feishu": feishu,
+            "isolated": isolated,
+        }
 
     def create_source(self, actor: Principal, library: str, source: str, name: str) -> None:
         name = _component(name)
@@ -264,7 +300,7 @@ class DirectoryIngestion:
             if (
                 db.execute(
                     """SELECT 1 FROM directory_sources s WHERE library_id=%s AND id=%s
-                    AND NOT EXISTS (SELECT 1 FROM github_sources g
+                    AND NOT EXISTS (SELECT 1 FROM remote_ingestion_sources g
                         WHERE (g.library_id,g.source_id)=(s.library_id,s.id))""",
                     (library, source),
                 ).fetchone()
@@ -438,7 +474,7 @@ class DirectoryIngestion:
             rows = list(
                 db.execute(
                     """SELECT ordinal, path, normalized_path, size, original_sha256, status,
-                    attempt, error, document_sha256, metadata_fingerprint, chunks
+                    remote_mounts, attempt, error, document_sha256, metadata_fingerprint, chunks
                     FROM directory_files WHERE library_id=%s AND batch_id=%s ORDER BY ordinal""",
                     (library, batch),
                 )
@@ -463,6 +499,7 @@ class DirectoryIngestion:
                     "chunks": row["chunks"],
                     "changes": action,
                     "document_id": key,
+                    **({"mounts": row["remote_mounts"]} if row["remote_mounts"] else {}),
                 }
             )
         return {
@@ -472,8 +509,9 @@ class DirectoryIngestion:
             "base_generation": current.generation,
             "files": files,
             "remote_commit": header["remote_commit"],
+            **({"remote_kind": header["remote_kind"]} if header["remote_kind"] else {}),
             "remote_skipped": header["remote_skipped"],
-            "removals": _github_removals(header, documents, rows),
+            "removals": _remote_removals(header, documents, rows),
         }
 
     def preparation(
@@ -493,11 +531,14 @@ class DirectoryIngestion:
                 raise ImportErrorResponse("stale_library_release", 409)
             if header["remote_commit"] is not None:
                 latest = db.execute(
-                    "SELECT last_batch FROM github_sources WHERE library_id=%s AND source_id=%s",
+                    "SELECT last_batch FROM remote_ingestion_sources "
+                    "WHERE library_id=%s AND source_id=%s",
                     (library, header["source_id"]),
                 ).fetchone()
                 if not latest or latest["last_batch"] != batch:
-                    raise ImportErrorResponse("github_stale_batch", 409)
+                    raise ImportErrorResponse(
+                        f"{header['remote_kind'] or 'github'}_stale_batch", 409
+                    )
             rows = list(
                 db.execute(
                     """SELECT * FROM directory_files WHERE library_id=%s AND batch_id=%s
@@ -511,8 +552,8 @@ class DirectoryIngestion:
         if not skip_failed and skipped:
             raise ImportErrorResponse("directory_batch_failed", 409)
         namespace = _namespace(header["source_id"])
-        github = header["remote_commit"] is not None
-        if github:
+        remote = header["remote_commit"] is not None
+        if remote:
             documents = (
                 self.registry.get(library, current.version).artifacts()[0].documents
                 if current.version
@@ -520,7 +561,7 @@ class DirectoryIngestion:
             )
             if skipped:
                 raise ImportErrorResponse("directory_batch_failed", 409)
-            if set(remove) != {item["id"] for item in _github_removals(header, documents, rows)}:
+            if set(remove) != {item["id"] for item in _remote_removals(header, documents, rows)}:
                 raise ImportErrorResponse("invalid_removal", 409)
         removing = frozenset(remove)
         uploaded = {source_key(row["normalized_path"], namespace=namespace) for row in rows}
@@ -541,7 +582,15 @@ class DirectoryIngestion:
                 [batch, generation, sorted(plan.key for plan in plans), sorted(removing)]
             )[:32]
         )
-        return DirectoryPreparation(version, plans, removing, skipped, batch if github else None)
+        feishu = header["remote_kind"] == "feishu"
+        return DirectoryPreparation(
+            version,
+            plans,
+            removing,
+            skipped,
+            github_batch=batch if remote and not feishu else None,
+            feishu_batch=batch if feishu else None,
+        )
 
     def process_next(self) -> bool:
         with self.registry.database.transaction() as db:
@@ -555,7 +604,7 @@ class DirectoryIngestion:
                         OR (f.status='processing' AND f.lease_until <= clock_timestamp()))
                     AND (b.remote_commit IS NULL OR b.collected_at IS NOT NULL)
                     AND NOT EXISTS (
-                        SELECT 1 FROM github_sources g
+                        SELECT 1 FROM remote_ingestion_sources g
                         WHERE g.library_id=f.library_id AND g.isolated
                     )
                     ORDER BY b.created_at,f.ordinal
@@ -613,9 +662,16 @@ class DirectoryIngestion:
                 {"status": "failed", "error": "empty_document", "parsed_result": Jsonb(snapshot)},
             )
             return
-        row["revision_id"] = fingerprint(
-            [row["source_id"], row["source_name"], row["path"], row["original_sha256"], snapshot]
-        )
+        revision = [
+            row["source_id"],
+            row["source_name"],
+            row["path"],
+            row["original_sha256"],
+            snapshot,
+        ]
+        if row["remote_mounts"] is not None:
+            revision.append(row["remote_mounts"])
+        row["revision_id"] = fingerprint(revision)
         if suffix not in TEXT_SUFFIXES:
             row["parsed_result"] = snapshot
         plan = _plan(row, text)
@@ -638,6 +694,8 @@ class DirectoryIngestion:
         )
 
     def _parse(self, row: dict[str, Any], suffix: str, raw: bytes) -> ParsedFile | None:
+        if row["remote_format"]:
+            return parse_feishu(row["remote_format"], raw)
         if suffix in TEXT_SUFFIXES:
             return ParsedFile(_PARSER, (Block("原件正文", raw.decode("utf-8")),))
         if suffix not in IMAGE_SUFFIXES:
@@ -647,7 +705,7 @@ class DirectoryIngestion:
     def _parse_image(self, row: dict[str, Any], suffix: str, raw: bytes) -> ParsedFile | None:
         with self.registry.database.transaction() as db:
             if library_isolated(db, row["library_id"]):
-                self._defer(row, seconds=60, error="github_isolated")
+                self._defer(row, seconds=60, error="library_isolated")
                 return None
         if row["cloud_job"] == "":
             raise ImportErrorResponse("paddle_submission_unknown")

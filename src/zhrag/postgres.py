@@ -17,6 +17,7 @@ _MIGRATIONS = (
     "004_directory_ingestion.sql",
     "005_directory_formats.sql",
     "006_github_ingestion.sql",
+    "007_feishu_ingestion.sql",
 )
 
 

@@ -22,8 +22,29 @@ const githubSourceSchema = z.object({
   pending_commit: z.string().nullable(),
   queued: z.boolean(),
 });
+const feishuSourceSchema = githubSourceSchema
+  .pick({
+    source_id: true,
+    name: true,
+    last_checked: true,
+    error: true,
+    isolated: true,
+    access_rechecked: true,
+    batch: true,
+    queued: true,
+  })
+  .extend({
+    kind: z.enum(['wiki', 'drive']),
+    captured_revision: z.string().nullable(),
+    published_revision: z.string().nullable(),
+    error_step: z.string().nullable(),
+    error_path: z.string().nullable(),
+    in_progress: z.boolean(),
+    pending_errors: z.array(z.object({ path: z.string(), step: z.string(), error: z.string() })),
+  });
 const catalogSchema = z.object({
   github: z.array(githubSourceSchema).default([]),
+  feishu: z.array(feishuSourceSchema).default([]),
   isolated: z.boolean().default(false),
   sources: z.array(sourceSchema),
   batches: z.array(z.object({ id: z.string(), source_id: z.string(), created_at: z.string() })),
@@ -38,6 +59,7 @@ const filesSchema = z.object({
   has_original: z.boolean(),
   changes: z.enum(['added', 'updated', 'unchanged']).nullable(),
   document_id: z.string(),
+  mounts: z.array(z.object({ id: z.string(), path: z.string() })).nullish(),
 });
 const batchSchema = z.object({
   id: z.string(),
@@ -46,6 +68,7 @@ const batchSchema = z.object({
   base_generation: z.number(),
   files: z.array(filesSchema),
   remote_commit: z.string().nullable().optional(),
+  remote_kind: z.literal('feishu').nullish(),
   remote_skipped: z.array(z.object({ path: z.string(), reason: z.string() })).default([]),
   removals: z.array(z.object({ id: z.string(), name: z.string() })).default([]),
 });
@@ -60,6 +83,12 @@ const statuses = {
   processing: '解析中',
   ready: '可预览',
   failed: '解析失败',
+};
+const feishuSteps: Record<string, string> = {
+  list: '列目录',
+  read: '读正文或表格',
+  download: '下载附件',
+  verify: '复核清单',
 };
 const changes = { added: '新增', updated: '更新', unchanged: '未变化' };
 
@@ -141,6 +170,7 @@ export function DirectoryIngestion({
   const input = useRef<HTMLInputElement>(null);
   const active = useRef(false);
   const githubSourceId = useRef<string | null>(null);
+  const feishuSourceId = useRef<string | null>(null);
   const refreshParent = useRef(onRefresh);
   useEffect(() => {
     refreshParent.current = onRefresh;
@@ -325,31 +355,42 @@ export function DirectoryIngestion({
         )
       : [];
 
-  async function command(sourceId: string, action: 'sync' | 'isolate' | 'restore') {
+  async function command(
+    provider: 'github' | 'feishu',
+    sourceId: string,
+    action: 'sync' | 'isolate' | 'restore',
+  ) {
     await perform(async () => {
-      await request(prefix + '/github/' + sourceId + '/' + action, post());
+      await request(prefix + '/' + provider + '/' + sourceId + '/' + action, post());
       setRevision((value) => value + 1);
       if (action !== 'sync') onRefresh();
     });
   }
 
-  async function connect(event: FormEvent<HTMLFormElement>) {
+  async function connect(event: FormEvent<HTMLFormElement>, provider: 'github' | 'feishu') {
     event.preventDefault();
     const form = event.currentTarget;
     const fields = new FormData(form);
     await perform(async () => {
       const config = Object.fromEntries(fields);
+      const sourceId = provider === 'github' ? githubSourceId : feishuSourceId;
+      const githubIds =
+        provider === 'github'
+          ? {
+              installation: Number(config.installation),
+              repository_id: Number(config.repository_id),
+            }
+          : {};
       await request(
-        prefix + '/github/' + (githubSourceId.current ??= newId()),
+        prefix + '/' + provider + '/' + (sourceId.current ??= newId()),
         post({
           ...config,
-          installation: Number(config.installation),
-          repository_id: Number(config.repository_id),
+          ...githubIds,
           interval_seconds: Number(config.interval_seconds),
           readers_confirmed: config.readers_confirmed === 'on',
         }),
       );
-      githubSourceId.current = null;
+      sourceId.current = null;
       form.reset();
       setRevision((value) => value + 1);
     });
@@ -358,12 +399,57 @@ export function DirectoryIngestion({
   const blocked = isolated || catalog?.isolated;
   const staleRemote =
     !!batch?.remote_commit &&
-    catalog?.github.find((item) => item.source_id === batch.source_id)?.batch !== batch.id;
+    catalog?.[batch.remote_kind ?? 'github'].find((item) => item.source_id === batch.source_id)
+      ?.batch !== batch.id;
   const removalCount = batch?.remote_commit ? removals.length : remove.length;
   const pendingChanges =
     removalCount +
     (batch?.files.filter((file) => file.changes === 'added' || file.changes === 'updated').length ??
       0);
+
+  function sourceActions(
+    provider: 'github' | 'feishu',
+    item: z.infer<typeof githubSourceSchema> | z.infer<typeof feishuSourceSchema>,
+  ) {
+    return (
+      <div className="library-import-actions">
+        <Button
+          type="button"
+          disabled={unavailable || item.queued}
+          onClick={() => void command(provider, item.source_id, 'sync')}
+        >
+          {item.isolated ? '重新核对权限' : '立即核对'}
+        </Button>
+        {item.batch && (
+          <Button type="button" disabled={unavailable} onClick={() => chooseBatch(item.batch!)}>
+            查看最新差异
+          </Button>
+        )}
+        {!item.isolated && (
+          <Button
+            type="button"
+            variant="ghost"
+            disabled={unavailable}
+            onClick={() => void command(provider, item.source_id, 'isolate')}
+          >
+            隔离知识库
+          </Button>
+        )}
+        {item.isolated && item.access_rechecked && (
+          <Button
+            type="button"
+            disabled={unavailable}
+            onClick={() => {
+              if (window.confirm('请确认当前知识库成员仍获准查看此来源的所有历史原件与调查。'))
+                void command(provider, item.source_id, 'restore');
+            }}
+          >
+            确认恢复访问
+          </Button>
+        )}
+      </div>
+    );
+  }
 
   return (
     <section className="library-import-preview library-import" aria-label="知识来源">
@@ -373,7 +459,7 @@ export function DirectoryIngestion({
         {!blocked && (
           <details>
             <summary>连接 GitHub 仓库</summary>
-            <form className="library-import" onSubmit={(event) => void connect(event)}>
+            <form className="library-import" onSubmit={(event) => void connect(event, 'github')}>
               <label>
                 来源名称
                 <input name="name" required maxLength={150} />
@@ -445,48 +531,97 @@ export function DirectoryIngestion({
             )}
             {item.error && <p role="status">{messages[item.error] ?? item.error}</p>}
             {item.queued && !item.error && <p role="status">等待或正在核对</p>}
-            <div className="library-import-actions">
-              <Button
-                type="button"
-                disabled={unavailable || item.queued}
-                onClick={() => void command(item.source_id, 'sync')}
-              >
-                {item.isolated ? '重新核对权限' : '立即核对'}
+            {sourceActions('github', item)}
+          </div>
+        ))}
+      </section>
+      <section aria-label="飞书接入">
+        <h3>飞书接入</h3>
+        {!blocked && (
+          <details>
+            <summary>连接飞书资料</summary>
+            <form className="library-import" onSubmit={(event) => void connect(event, 'feishu')}>
+              <label>
+                来源名称
+                <input name="name" maxLength={150} required />
+              </label>
+              <label>
+                入口类型
+                <select name="kind">
+                  <option value="wiki">Wiki 子树</option>
+                  <option value="drive">云盘文件夹</option>
+                </select>
+              </label>
+              <label>
+                应用 ID
+                <input name="app_id" pattern="[A-Za-z0-9_\u002D]+" maxLength={128} required />
+              </label>
+              <label>
+                根节点或文件夹 Token
+                <input name="root_token" pattern="[A-Za-z0-9_\u002D]+" maxLength={128} required />
+              </label>
+              <label>
+                租户文档域名
+                <input name="web_host" placeholder="例如 example.feishu.cn" required />
+              </label>
+              <label>
+                核对间隔（秒）
+                <input
+                  name="interval_seconds"
+                  type="number"
+                  min={60}
+                  max={86400}
+                  defaultValue={300}
+                  required
+                />
+              </label>
+              <label className="library-document-choice">
+                <input name="readers_confirmed" type="checkbox" required />
+                我已核对目标库成员可访问此来源及其历史原件
+              </label>
+              <Button type="submit" disabled={unavailable}>
+                连接只读来源
               </Button>
-              {item.batch && (
-                <Button
-                  type="button"
-                  disabled={unavailable}
-                  onClick={() => chooseBatch(item.batch!)}
-                >
-                  查看最新差异
-                </Button>
-              )}
-              {!item.isolated && (
-                <Button
-                  type="button"
-                  variant="ghost"
-                  disabled={unavailable}
-                  onClick={() => void command(item.source_id, 'isolate')}
-                >
-                  隔离知识库
-                </Button>
-              )}
-              {item.isolated && item.access_rechecked && (
-                <Button
-                  type="button"
-                  disabled={unavailable}
-                  onClick={() => {
-                    if (
-                      window.confirm('请确认当前知识库成员仍获准查看此来源的所有历史原件与调查。')
-                    )
-                      void command(item.source_id, 'restore');
-                  }}
-                >
-                  确认恢复访问
-                </Button>
-              )}
-            </div>
+            </form>
+          </details>
+        )}
+        {catalog?.feishu.map((item) => (
+          <div key={item.source_id}>
+            <h4>{item.name}</h4>
+            <p>
+              {item.kind === 'wiki' ? 'Wiki 子树' : '云盘文件夹'} · 最后成功核对{' '}
+              {item.last_checked ? new Date(item.last_checked).toLocaleString() : '待核对'}
+            </p>
+            {item.captured_revision && (
+              <p>
+                已采集 <code>{item.captured_revision}</code>
+              </p>
+            )}
+            {item.published_revision && (
+              <p>
+                当前库版本已发布 <code>{item.published_revision}</code>
+              </p>
+            )}
+            {item.error && (
+              <p role="status">
+                {item.error_step && (feishuSteps[item.error_step] ?? item.error_step) + ' · '}
+                {item.error_path && item.error_path + ' · '}
+                {messages[item.error] ?? item.error}
+              </p>
+            )}
+            {(item.queued || item.in_progress) && !item.error && (
+              <p role="status">等待或正在核对</p>
+            )}
+            {item.pending_errors.length > 1 && (
+              <ul aria-label="待补抓资料">
+                {item.pending_errors.map(({ path, step, error }) => (
+                  <li key={path + step}>
+                    {path} · {feishuSteps[step] ?? step} · {messages[error] ?? error}
+                  </li>
+                ))}
+              </ul>
+            )}
+            {sourceActions('feishu', item)}
           </div>
         ))}
       </section>
@@ -580,12 +715,19 @@ export function DirectoryIngestion({
                     项待审变更
                   </p>
                 )}
-                {staleRemote && <p role="status">已有较新的 GitHub 快照，请打开最新差异。</p>}
+                {staleRemote && <p role="status">已有较新的来源快照，请打开最新差异。</p>}
                 <ul>
                   {batch.files.map((file) => (
                     <li key={file.ordinal}>
                       <div>
                         <span>{file.path}</span>
+                        {file.mounts && file.mounts.length > 1 && (
+                          <ul aria-label="飞书挂载位置">
+                            {file.mounts.map((mount) => (
+                              <li key={mount.id}>{mount.path}</li>
+                            ))}
+                          </ul>
+                        )}
                         <div className="library-import-actions">
                           {file.has_original && (
                             <a
@@ -658,15 +800,17 @@ export function DirectoryIngestion({
                   </section>
                 )}
                 {batch.remote_skipped.length > 0 && (
-                  <ul aria-label="跳过的 Git 文件">
+                  <ul aria-label="跳过的来源资料">
                     {batch.remote_skipped.map(({ path, reason }) => (
-                      <li key={path}>
+                      <li key={path + ':' + reason}>
                         {path} · 已跳过{' '}
                         {{
                           lfs: 'Git LFS 指针',
                           symlink: '符号链接',
                           submodule: '子模块',
-                        }[reason] ?? reason}
+                        }[reason] ??
+                          messages[reason] ??
+                          reason.replace('feishu_unsupported:', '暂未支持的类型 ')}
                       </li>
                     ))}
                   </ul>

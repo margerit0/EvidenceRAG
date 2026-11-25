@@ -11,6 +11,8 @@ from pathlib import Path
 from psycopg import Error as DatabaseError
 
 from zhrag.directory_ingestion import DirectoryIngestion
+from zhrag.feishu_app import FeishuApp
+from zhrag.feishu_ingestion import FeishuIngestion
 from zhrag.github_app import GitHubApp
 from zhrag.github_ingestion import GitHubIngestion
 from zhrag.library_releases import ReleaseRegistry
@@ -50,10 +52,11 @@ def main() -> int:
         paddle_concurrency=args.paddle_concurrency,
     )
     github = GitHubIngestion(worker, GitHubApp.from_environment())
+    feishu = FeishuIngestion(worker, FeishuApp.from_environment())
     try:
         while True:
             try:
-                if github.process_next() or worker.process_next():
+                if any([github.process_next(), feishu.process_next(), worker.process_next()]):
                     continue
             except DatabaseError:
                 if args.once:

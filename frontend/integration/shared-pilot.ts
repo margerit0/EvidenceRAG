@@ -376,6 +376,36 @@ while directory.process_next():
           ],
           { ...commandOptions, env: fixtureEnv },
         ),
+      processFeishuQueue: (revoked = false) =>
+        run(
+          testPython,
+          [
+            '-c',
+            `
+import sys
+from pathlib import Path
+sys.path.insert(0, "tests")
+from test_feishu_ingestion import FakeFeishu
+from zhrag.directory_ingestion import DirectoryIngestion
+from zhrag.feishu_ingestion import FeishuIngestion
+from zhrag.library_releases import ReleaseRegistry
+from zhrag.postgres import Postgres
+
+db = Postgres(sys.argv[1])
+directory = DirectoryIngestion(ReleaseRegistry(db), Path(sys.argv[2]))
+remote = FakeFeishu()
+if sys.argv[3] == "true":
+    remote.revoke_path = "/wiki/v2/spaces/get_node"
+assert FeishuIngestion(directory, remote.app()).process_next()
+while directory.process_next():
+    pass
+`,
+            databaseUrl(sourceRegistry, name),
+            originals,
+            String(revoked),
+          ],
+          { ...commandOptions, env: fixtureEnv },
+        ),
       stageUpdate: () => execute('stage-v2'),
       killSwitch: (token: string) => execute('kill-switch', token),
       async webReleaseState() {

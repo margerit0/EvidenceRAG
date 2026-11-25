@@ -1174,3 +1174,104 @@ test('GitHub workbench captures a pinned original, publishes and isolates access
     await pilot.dispose();
   }
 });
+
+test('Feishu workbench publishes Wiki and Drive after admin review and restores access after recheck', async ({
+  page,
+  request,
+}, info) => {
+  test.skip(info.project.name !== 'shared-pilot', 'requires real Milvus and PostgreSQL');
+  const pilot = await sharedPilot(
+    request,
+    randomUUID().replaceAll('-', ''),
+    info.outputPath('fixture'),
+    false,
+    true,
+    true,
+  );
+  const intake = pilot.url + '/api/admin/directory-ingestion/team-handbook';
+  const imports = pilot.url + '/api/admin/imports/team-handbook';
+  try {
+    await pilot.startManaged();
+    await page.goto(pilot.url + '/workbench/');
+    await signIn(page, 'pilot-admin');
+    const { users } = await (await page.request.get(pilot.url + '/api/admin/access')).json();
+    const admin = users.find((item: { username: string }) => item.username === 'pilot-admin');
+    expect(
+      (
+        await page.request.put(pilot.url + '/api/admin/libraries/team-handbook/members/' + admin.id)
+      ).status(),
+    ).toBe(204);
+    await page.getByRole('button', { name: '资料管理' }).click();
+    const dialog = page.getByRole('dialog', { name: '资料管理' });
+    await dialog.getByLabel('知识库').selectOption('team-handbook');
+    const feishu = dialog.getByRole('region', { name: '飞书接入' });
+    async function connect(name: string, kind: 'wiki' | 'drive', root: string) {
+      if (!(await feishu.getByLabel('来源名称').isVisible())) {
+        await feishu.getByText('连接飞书资料').click();
+      }
+      await feishu.getByLabel('来源名称').fill(name);
+      await feishu.getByLabel('入口类型').selectOption(kind);
+      await feishu.getByLabel('应用 ID').fill('cli_fixture');
+      await feishu.getByLabel('根节点或文件夹 Token').fill(root);
+      await feishu.getByLabel('租户文档域名').fill('fixture.feishu.cn');
+      await feishu.getByLabel('我已核对目标库成员可访问此来源及其历史原件').check();
+      const pending = page.waitForResponse((res) => res.url().startsWith(intake + '/feishu/'));
+      await feishu.getByRole('button', { name: '连接只读来源' }).click();
+      const response = await pending;
+      expect(response.status()).toBe(204);
+      await pilot.processFeishuQueue();
+      const row = feishu.getByRole('heading', { name }).locator('..');
+      await row.getByRole('button', { name: '查看最新差异' }).click();
+      return { row, url: response.url() };
+    }
+
+    async function publish() {
+      const prepared = page.waitForResponse(
+        (res) => res.url().startsWith(intake) && res.url().endsWith('/prepare'),
+      );
+      await dialog.getByRole('button', { name: '准备发布', exact: true }).click();
+      const draft = await prepared;
+      expect(draft.status(), await draft.text()).toBe(201);
+      const { version } = await draft.json();
+      const pending = page.waitForResponse(imports + '/' + version + '/publish');
+      await dialog.getByRole('button', { name: '确认发布' }).click();
+      expect((await pending).status()).toBe(200);
+      await expect(dialog.getByRole('button', { name: '确认发布' })).toHaveCount(0);
+    }
+
+    const wiki = await connect('合成 Wiki', 'wiki', 'wikiroot');
+    await expect(dialog.getByRole('list', { name: '飞书挂载位置' }).first()).toBeVisible();
+    await expect(dialog.getByRole('list', { name: '跳过的来源资料' })).toContainText('bitable');
+    await publish();
+    await connect('合成云盘', 'drive', 'driveroot');
+    await expect(dialog.getByText('子目录/上传.txt', { exact: true })).toBeVisible();
+    const original = await dialog.getByRole('link', { name: '下载原件' }).getAttribute('href');
+    expect(await (await page.request.get(pilot.url + original)).text()).toContain('F-47');
+    await publish();
+
+    const search = () =>
+      page.request.post(pilot.url + '/api/search', {
+        data: { library_id: 'team-handbook', query: 'Feishu Drive marker F-47' },
+      });
+    expect(await (await search()).text()).toContain('F-47');
+    const sync = page.waitForResponse(wiki.url + '/sync');
+    await wiki.row.getByRole('button', { name: '立即核对' }).click();
+    expect((await sync).status()).toBe(204);
+    await pilot.processFeishuQueue(true);
+    await expect(dialog.getByRole('alert').filter({ hasText: '知识库已隔离' })).toBeVisible();
+    expect((await search()).status()).toBe(403);
+    expect((await page.request.get(pilot.url + original)).status()).toBe(403);
+    const recheck = page.waitForResponse(wiki.url + '/sync');
+    await wiki.row.getByRole('button', { name: '重新核对权限' }).click();
+    expect((await recheck).status()).toBe(204);
+    await pilot.processFeishuQueue();
+    expect((await search()).status()).toBe(403);
+    const restored = page.waitForResponse(wiki.url + '/restore');
+    page.once('dialog', (confirmation) => void confirmation.accept());
+    await wiki.row.getByRole('button', { name: '确认恢复访问' }).click();
+    expect((await restored).status()).toBe(204);
+    expect((await search()).status()).toBe(200);
+  } finally {
+    await pilot.dispose();
+  }
+});

@@ -107,11 +107,8 @@ def document_view(
     if error:
         warnings += f"<li>{escape(_FAILURES.get(error, error))}</li>"
     remote = row.get("remote_url")
-    source = (
-        f'<p><a href="{escape(remote, quote=True)}">在 GitHub 打开此提交的文件</a></p>'
-        if remote
-        else ""
-    )
+    link_label = "在飞书打开源资料" if row.get("remote_mounts") else "在 GitHub 打开此提交的文件"
+    source = f'<p><a href="{escape(remote, quote=True)}">{link_label}</a></p>' if remote else ""
     sections = "".join(_block(index, block, target) for index, block in enumerate(blocks))
     if not sections and row.get("parsed_text"):
         sections = f"<h2>解析文本</h2><pre>{escape(row['parsed_text'])}</pre>"
