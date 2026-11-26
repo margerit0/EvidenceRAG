@@ -1015,3 +1015,37 @@ git log -1 --format=%H -- docs/knowledge-ingestion-plan.md
 提交门禁沿用上文的全量复验命令。独立临时 PostgreSQL 上的后端测试通过 1,864 项（254.94 秒，
 7 条依赖弃用提示），测试库已停止。Ruff 检查和格式、mypy、前端 37 项单测、格式检查及生产构建均通过。
 构建仍有 Zod 注释位置提示。本节只读复验命令和 Git 差异检查均通过。
+
+#### M5 Wiki 与 AI Studio 样本准备（2026-11-26）
+
+从 `9b7626e` 继续。本机准备了同一 Wiki 文档的两版合成草稿，以及截图、倾斜纸面通知、表格各两版 PNG。
+样本在 Git 忽略的 `D:/rag/.research_tmp/m5-source-samples/`。`wiki/v1` 与 `wiki/v2` 的文档同名，
+`ocr/v1` 与 `ocr/v2` 各有三个同名相对路径。`expected.json` 保存金额、币种、日期、数量、否定词、
+验收标记和 8 个文件的 SHA-256。已解码并目检全部 6 张 PNG，独立重算 8 个文件的摘要，全部匹配。
+倾斜纸面通知为合成样本，真实手机拍摄样本仍待验。
+
+- 飞书开放平台的内置浏览器请求超时。Chrome 打开现有 `EvidenceRAG 试点` 应用的权限页被自动审查拦截，
+  理由是该页可能包含私有应用配置，当前授权未明确覆盖权限界面及 Wiki 测试范围。
+  飞书租户管理员确认允许查看此应用的 Wiki 权限，并只授权读取专用合成测试子树后，继续建树、检查应用和资源权限。
+- 授权到位后，在 Wiki 建立专用根节点和一篇子文档。按 v1 建正文和原生表格，附件可复用既有合成 PDF。
+  工作台登记根节点后先采集并发布，通过员工会话验证引用和原件。保留同一子文档身份更新为 v2，再采集发布。
+  记录远端修订、变更及首次待审 UTC、解析、发布收据和员工访问结果。撤权与恢复按上节步骤，在明确授权范围内实测。
+- AI Studio 合成样本齐备。运维仍需部署令牌、配置获准库与日预算，并确认合成图片可发给服务。
+  就绪后用同一目录来源依次上传 `ocr/v1` 和 `ocr/v2`，按上节检验实际 OCR 任务、解析和员工原图。
+  GitHub App 和 Webhook 仍按上节的凭据、安装范围及回调配置交接。
+- 本轮样本留在本机。Wiki 和 AI Studio 的真实采集、发布、员工引用与撤权结果仍待测。
+
+```powershell
+$samples = 'D:/rag/.research_tmp/m5-source-samples'
+$manifest = Get-Content -LiteralPath (Join-Path $samples 'expected.json') -Raw -Encoding utf8 | ConvertFrom-Json -AsHashtable
+foreach ($version in 'v1','v2') {
+    foreach ($entry in $manifest[$version].sha256.GetEnumerator()) {
+        $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $samples $entry.Key)).Hash
+        if ($actual -ine $entry.Value) { throw "SHA-256 mismatch: $($entry.Key)" }
+    }
+}
+git diff --check 9b7626e HEAD
+```
+
+本轮复跑提交门禁。后端 1,864 项通过（252.61 秒，7 条依赖弃用提示），隔离的临时 PostgreSQL 已停止。
+Ruff 检查和格式、mypy、前端 37 项单测、格式检查和生产构建均通过，构建仍有 Zod 注释位置提示。
