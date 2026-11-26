@@ -1049,3 +1049,70 @@ git diff --check 9b7626e HEAD
 
 本轮复跑提交门禁。后端 1,864 项通过（252.61 秒，7 条依赖弃用提示），隔离的临时 PostgreSQL 已停止。
 Ruff 检查和格式、mypy、前端 37 项单测、格式检查和生产构建均通过，构建仍有 Zod 注释位置提示。
+
+#### M5 飞书 Wiki 首发与更新实测（2026-11-26）
+
+从 `a7cb30e` 继续。经用户授权，现有飞书应用 `EvidenceRAG 试点` 新增
+`wiki:node:read` 和 `wiki:node:retrieve`，开放平台两项均显示 Added，应用状态显示当前变更已发布。
+创建「EvidenceRAG M5 合成 Wiki 验收」空白空间，仅空间成员可访问。将根文档链接设为 Restricted，
+通过协作者界面向现有应用授予根页面及其子页面的 Can view 权限。采集成功确认应用身份具备有效读取权限。
+
+两轮均编辑同一个 `Homepage` 根文档的合成段落。通过工作台 API 连接 `m5-pilot`，来源 ID 为
+`9dee3bb89d56527cb1e5e26756e9774c`。本轮实测覆盖根节点、子节点列表的空结果和原生正文，
+待补非空子树、原生表格、附件、分页和经授权的撤权与恢复。以下时间均为 UTC，
+源端变更时间取操作者完成粘贴的观测，随后在飞书确认 Saved to cloud。
+
+| 检查 | 首发 | 同一文档更新 |
+| --- | --- | --- |
+| 源端变更观测 | 05:27:09.080 | 05:38:36.114，05:39:28.808 确认已保存 |
+| 飞书正文修订 | 2 | 3 |
+| 采集快照 | `e63cc03737aa8c31b2729587b91060df6b15ad527e168dde5d1020e3709926c2` | `90201ea5cb410fcbf0ca620e8c2cf5307036067989185d78d3f2758d21e79ab7` |
+| 触发、入库及首次已解析待审 | 05:29:57.950 发起登记，05:30:06.911 入库，05:30:08.526 首次读到待审 | 05:40:02.238 手动核对，05:40:10.773 入库，05:40:10.919 首次读到待审 |
+| 解析 | 批次 `a3312cb743454299ad4522d03f015913`，1 份就绪，新增，10 个块、10 个 chunk，0 错误、0 跳过、0 移除 | 批次 `2e893ead5e44406787617325a995e717`，1 份就绪，更新，10 个块、10 个 chunk，0 错误、0 跳过、0 移除 |
+| 审计发布时间及代次 | 05:32:31.238，`import-95710288f51a7929626c9ddd9d6cadda`，代次 13 | 05:40:19.141，`import-3157f46c047245f13982958709d1dc4e`，代次 14 |
+| 版本原件 SHA-256 | `d2c88e0b6601486cd1535ffcc0028d04eddfb46efc83ab46b9177e8ee41ad634` | `db9c511a5ad7bd2c7aef07fa4d7f039670910bf2cde37a3e5fff248236037c6e` |
+
+登记或手动核对至首次待审分别为约 10.6 和 8.7 秒。两轮预览均校对金额、币种、日期和否定规则，
+并确认另一版的验收标记未出现。两版原件均为 3,994 字节的飞书原生文档快照。
+
+05:40:36.204 和 05:41:02.134 分别用员工会话读到首版和新版的调查、引用 1、原文页及原件，
+两组均返回 `200`，下载摘要与各自版本的采集原件一致。匿名原件请求各返回 `401`。
+05:42:25.565 的复验中，两条调查均已完成回答。
+05:41:38.224 复查 `/readyz` 返回 `200`，库发布代次 14，云盘和 Wiki 核对均无错误、未隔离。
+
+非空子树、表格和附件由资料负责人补进同一专用空间，再运行手动核对并逐个抽查挂载、原文和原件摘要。
+撤权测试待明确授权范围后，由飞书租户管理员或获授权的资料负责人仅对该专用子树操作，
+按上文 M4 步骤记录发现、拒绝及恢复。GitHub App、Webhook 和 AI Studio 的前置条件及责任人见上文。
+
+从指定 worktree 执行以下只读复验。两个 JSON 记录保存在本机 Git 忽略目录，
+试点账号配置由命令在本机加载。
+
+```powershell
+$origin = 'http://127.0.0.1:8000'
+$sampleDir = 'D:/rag/.research_tmp/m5-source-samples'
+$live = Get-Content -LiteralPath "$sampleDir/wiki-live.json" -Raw -Encoding utf8 | ConvertFrom-Json
+$citations = Get-Content -LiteralPath "$sampleDir/wiki-citations.json" -Raw -Encoding utf8 | ConvertFrom-Json
+$employee = (Get-Content -LiteralPath 'indexes/m5-local-pilot/local-accounts.json' -Raw -Encoding utf8 | ConvertFrom-Json).employee
+$login = Invoke-WebRequest -Uri "$origin/api/session/login" -NoProxy -Method Post -SessionVariable m5WikiEmployee -Headers @{Origin=$origin} -ContentType 'application/json' -Body ($employee | ConvertTo-Json -Compress) -TimeoutSec 10
+if ($login.StatusCode -ne 200) { throw 'Employee login failed' }
+foreach ($round in 'v1','v2') {
+    $entry = $live.$round
+    $runUrl = "$origin/api/investigations/$($entry.run)"
+    $citationUrl = "$runUrl/citations/$($citations.$round.citation_id)"
+    $run = Invoke-RestMethod -Uri $runUrl -NoProxy -WebSession $m5WikiEmployee -TimeoutSec 10
+    if ($run.library_release -ne $entry.version) { throw 'Investigation release mismatch' }
+    $cite = Invoke-WebRequest -Uri $citationUrl -NoProxy -WebSession $m5WikiEmployee -TimeoutSec 10
+    $page = Invoke-WebRequest -Uri "$citationUrl/document" -NoProxy -WebSession $m5WikiEmployee -TimeoutSec 10
+    $raw = Invoke-WebRequest -Uri "$citationUrl/original" -NoProxy -WebSession $m5WikiEmployee -TimeoutSec 10
+    $raw.RawContentStream.Position = 0
+    $hash = (Get-FileHash -InputStream $raw.RawContentStream -Algorithm SHA256).Hash
+    $anonymous = Invoke-WebRequest -Uri "$citationUrl/original" -NoProxy -SkipHttpErrorCheck -TimeoutSec 10
+    if ($hash -ine $entry.sha256 -or $anonymous.StatusCode -ne 401) { throw 'Original verification failed' }
+    [pscustomobject]@{ Round=$round; Investigation=$run.status; Reason=$run.reason; Citation=$cite.StatusCode; Document=$page.StatusCode; Download=$raw.StatusCode; Anonymous=$anonymous.StatusCode; SHA256Match=$true }
+}
+git diff --check a7cb30e HEAD
+```
+
+提交门禁复跑通过。独立临时 PostgreSQL 上的后端 1,864 项测试通过（250.08 秒，7 条依赖弃用提示），
+临时库已停止。Ruff 检查和格式、mypy、前端 37 项单测、格式检查及生产构建均通过。
+M5 离线联合验收、独立 Milvus Standalone 整包恢复及真实云盘验收沿用上一轮证据。
