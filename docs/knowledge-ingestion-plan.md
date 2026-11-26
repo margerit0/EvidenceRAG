@@ -1240,3 +1240,53 @@ git diff --check f3390f9 HEAD
 后端 1,864 项测试通过（310.49 秒，7 条依赖弃用提示），隔离测试 PostgreSQL 已停止。
 Ruff 检查及格式、mypy、前端 37 项单测、格式检查、生产构建、Git 差异检查和以上只读复验均通过。
 构建仍有 Zod 注释位置提示。
+
+#### M5 飞书 Wiki 非空子树首发与试点恢复（2026-11-26）
+
+从 `7ab8dfa` 继续。复用 `m5-pilot`、现有飞书应用与专用合成 Wiki 树。
+在 `Homepage` 下新建一篇合成子文档，通过同一来源 `9dee3bb89d56527cb1e5e26756e9774c` 定时采集。
+
+| 检查 | 首发结果（UTC） |
+| --- | --- |
+| 源端与待审 | 08:44:43.317 观测到已保存的首版正文，08:48:53.666 定时采集批次入库，08:58:19.830 首次读到含首版正文的已解析待审；本轮没有手动核对。 |
+| 修订与快照 | 子页修订 7，快照 `abd8a5399df13f4c1761632a964f29eb4d6cd4d2859c13f3be62b73c61d9bbbd`，批次 `dd4ca1d39b2d4ac3979174cee79dde51`。 |
+| 解析及挂载 | 根页和子页共 2 份就绪，0 错误、0 跳过、0 移除。子页为新增，路径为 `Homepage/M5 合成附件验收子页.docx.json`，只有 1 个挂载，链接指向子页。3 个正文块生成 2 个 chunk。核对了验收标记、数量、日期和否定词，根页预览与已验收版本一致。 |
+| 工作台发布 | 09:00:02.048 审计 `library.activate`，发布 `import-85b477bdeead397689aaf109bbdb9c18`，代次 17。子页原件 1,146 字节，本地复算 SHA-256 为 `dc520c6324d21d4ab1e602f5f6a13e3e9120e545a37cc499c3d026bea4b68035`。 |
+| 员工调查 | 上轮成功创建 `e3f2e44a1b77474194269623c7faab5f`。员工答案、引用、原文页与对应下载仍待核对。 |
+
+本轮浏览器复查子页仍显示首版正文。上轮的 PDF 文件选择调用超时，首版快照中的 `file` 块为 0。
+恢复试点后，用员工会话先读取既有调查，核对调查绑定首版发布、引用含子页验收标记且链接指向同一子页、
+引用与原文页和原件返回 `200`、原件 SHA-256 匹配，匿名下载返回 `401`。若既有调查失败，先记录原因。
+随后保留同一子文档更新正文并确认云端保存，运行手动核对，检查修订递增和子页状态为 `updated`，发布后复核两版员工原件。
+资料负责人在专用子页用飞书正文附件入口放入获准的合成 PDF，确认有原生文件块后才开始附件两版验证。
+节点列表分页仍需资料负责人准备同父节点的至少 51 个合成子页，并核查尾页挂载。正文块分页及 Wiki 撤权恢复沿用上文证据。
+
+16 UTC 复验时 `/readyz` 返回 `503 dependency_unavailable`，试点 PostgreSQL 的回环连接被拒绝。
+数据库日志记录 11:52:00 UTC 退出。Windows 无法创建共享内存（错误 1455）。用新日志重启时，PostgreSQL 报已有共享内存仍被占用。
+核对后发现旧主进程 34828 已退出，旧后端子进程 12756 仍在。当前权限停止该进程时 Windows 返回 Access Denied。
+由本机管理员核对该进程仍为父进程 34828 的 PostgreSQL 后端后停止它，避免 PID 被重用。随后在同一工作区原路径恢复现有数据库。
+飞书 worker 仍有进程，重启数据库后需确认定时成功核对时间继续推进。
+
+```powershell
+$pg = 'D:/PostgreSQL/server/bin'
+$db = (Get-Item -LiteralPath 'indexes/m5-local-pilot/postgres').FullName
+& "$pg/pg_ctl.exe" -D $db status
+if ($LASTEXITCODE -eq 3) {
+    $log = "D:/rag/.research_tmp/m5-pg-$([DateTime]::UtcNow.ToString('yyyyMMddTHHmmssZ')).log"
+    & "$pg/pg_ctl.exe" -D $db -l $log -o '-h 127.0.0.1 -p 50621' -w start
+    if ($LASTEXITCODE) { throw 'Pilot database start failed' }
+} elseif ($LASTEXITCODE -ne 0) { throw 'Unexpected pilot database status' }
+(Invoke-WebRequest -Uri 'http://127.0.0.1:8000/readyz' -NoProxy -TimeoutSec 10).StatusCode
+$samples = 'D:/rag/.research_tmp/m5-source-samples'
+$first = (Get-Content -LiteralPath "$samples/wiki-child-live.json" -Raw -Encoding utf8 | ConvertFrom-Json).v1
+$digest = (Get-FileHash -Algorithm SHA256 -LiteralPath "$samples/wiki-child-v1-original.json").Hash
+if ($digest -ine $first.sha256 -or $first.publish.generation -ne 17) { throw 'Child v1 evidence mismatch' }
+[pscustomobject]@{ Batch=$first.batch.id; Revision=$first.revision; Run=$first.run; Release=$first.publish.version; SHA256Match=$true }
+```
+
+本机 shell、用户及机器环境、两个检出的 `.env` 仍未见 GitHub App ID、私钥路径或 AI Studio Access Token。
+GitHub App 仍由运维、安装管理员和仓库维护者补只读凭据与范围。Webhook 仍待接收端维护者部署可达 HTTPS 端点并设置验签。
+AI Studio 仍由运维配置令牌、获准库与日预算，再由资料负责人确认样本外发。到位后按前文相应步骤首发和更新。
+
+全量后端在独立临时 PostgreSQL 上通过 1,864 项测试（241.24 秒，7 条依赖弃用提示），测试数据库已停止。
+上轮失败的语义元数据漂移用例单独复跑通过。Ruff 检查及格式、mypy、前端 37 项单测、格式检查和生产构建均通过。
