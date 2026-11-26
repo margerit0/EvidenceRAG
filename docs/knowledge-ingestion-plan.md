@@ -1116,3 +1116,77 @@ git diff --check a7cb30e HEAD
 提交门禁复跑通过。独立临时 PostgreSQL 上的后端 1,864 项测试通过（250.08 秒，7 条依赖弃用提示），
 临时库已停止。Ruff 检查和格式、mypy、前端 37 项单测、格式检查及生产构建均通过。
 M5 离线联合验收、独立 Milvus Standalone 整包恢复及真实云盘验收沿用上一轮证据。
+
+#### M5 飞书 Wiki 原生表格与正文块分页实测（2026-11-26）
+
+从 `a0cf100` 继续。复用 `m5-pilot`、现有飞书应用和已授权 Wiki 根页。
+07:27 UTC 先复核代次 13、14 的历史调查、引用、原文页及原件，员工均返回 `200`，原件 SHA-256 分别与采集版本一致。
+
+| 检查 | 结果（UTC） |
+| --- | --- |
+| 正文块分页 | 07:38:30.911 粘贴合成标记，07:39:21.649 飞书显示已保存。定时采集修订 5，07:39:52.933 入库，07:40:53.222 首次读到已解析待审。批次 `27596b2d0c0e45b396b61e6700765b35` 有 115 个块、114 个 chunk，103 条分页标记齐全。 |
+| 原生表格源端更新 | 用正文「Table」入口插入 2 行 × 3 列原生表格，两行第一列分别放合成验收值。07:48:07.900 观测第一行录入，07:52:45.125 观测第二行录入，07:53:06.541 确认云端已保存。 |
+| 定时采集及待审 | 正文修订 10，快照 `300b686a54f74e1ff2e69d24152aada7f8b466b8a819d57ff6f05ed8804d0dab`。07:53:18.261 入库，07:54:47.689 首次读到已解析待审。批次 `89981893e97143d0ad0854902835264f` 有 1 份更新且就绪的根页、1 个挂载、129 个块、116 个 chunk，0 个文件错误、0 跳过、0 移除。 |
+| 解析和分页边界 | 原件有一个原生 `table` 块及六个 `table_cell` 块，预览有两行，核对了金额、币种、日期、数量和否定词。正文接口请求 `page_size=100`，本次原件汇集 129 个块，预览保留第 1 到 103 条分页标记及原有正文标记。 |
+| 发布 | 管理端发布返回 `200`。07:56:06.221 激活 `import-307fa64121f7960aea54097365b6dd44`，代次 15。采集原件 47,578 字节，SHA-256 为 `1f75cdcb614222b321ef36908ba0eaa9d477ca96678f2224eda75ccf9e313c9d`。 |
+
+- 正文末条员工调查 `ae99faf8339641c09d2b4011e8ee9e00` 已完成。07:58:00.910 核对调查、引用 1、
+  原文页和原件均 `200`，下载摘要与采集原件一致，匿名原件返回 `401`。
+- 原生表格第二行在 08:04:39.992 的员工检索排第 1。员工调查 `3aca8d0b3a2549cb9422bedb62986b03`
+  已完成，返回 12 箱，引用标题指向表格第 2 行。08:06:40.824 核对调查、引用 1、原文页和原件
+  均 `200`，下载摘要一致，匿名原件返回 `401`。第一行的两次问答均返回 `invalid_answer`，
+  调查没有给出可用引用。第一行内容通过待审解析校对，员工问答仍待复验。
+- HTML 粘贴曾生成一个内嵌 `sheet` 块，其单元格未进入正文预览。本轮表格通过正文原生 `table` 块验收。
+  试探附件入口时产生的编辑字符已撤回。再次保存使上游到修订 13，待审批次
+  `5b46df61480242cf85218becc13e64fb` 有 130 个块。08:05:30.112 实测待审文本预览与代次 15
+  的已发布预览相同，该批次未发布。最后 `/readyz` 返回 `200`，Wiki 和云盘定时核对均成功且未隔离。
+
+待办及复验顺序
+
+- **子页面、附件和 Wiki 节点列表分页。** 资料负责人在同一根页下建合成子文档，复用现成的合成 PDF，
+  在飞书确认子页位置和文件块后做一次采集及更新。逐项核对子页路径、挂载，附件解析及员工原件 SHA-256。
+  这轮浏览器的 Wiki 目录控件始终在可视区外，附件入口尝试也未产生文件块。节点列表的 `page_size=50`，
+  由资料负责人准备至少 51 个同一父节点下的合成子页后核对尾页挂载。正文块分页已通过。
+- **Wiki 撤权与恢复。** 应用在该根页的协作者列表显示 `Can view`。自动审查拒绝 `Remove`，理由是
+  当前用户指令未明确授权撤销该应用对根页及子页的读取权限，故本轮没有发生源端撤权。经用户明确授权后，
+  由获准的资料负责人临时移除此应用对专用合成 Wiki 根页及其子页的查看权限。记下飞书操作 UTC，
+  手动核对后等 `feishu.source.access_unverified`，测代次 13–15 的员工历史引用与原件 `403`。
+  应用源端授权限于合成 Wiki，触发的 `m5-pilot` 隔离会暂时阻止整个试点库的员工访问。
+  恢复相同查看范围后手动核对 `access_rechecked`，解除隔离并回测 `200` 和各版本摘要。
+- **GitHub App、Webhook 和 AI Studio。** 本机复查未登记 GitHub 来源，当前 shell、用户及机器环境和
+  两处 `.env` 未见 GitHub App ID、私钥路径和 AI Studio 令牌。安装管理员、仓库维护者及运维按前文
+  M2–M4 交接补只读安装与获准仓库、HTTPS 接收端及验签配置、AI Studio 库日预算及样本外发确认。
+
+以下命令从指定 worktree 执行，复验代次 15 的正文末条和原生表格第二行。先前两版的复验命令沿用上节。
+采集、检索、员工引用及撤权前基线记录在本机 Git 忽略目录 `D:/rag/.research_tmp/m5-source-samples`。
+
+```powershell
+$origin = 'http://127.0.0.1:8000'
+$samples = 'D:/rag/.research_tmp/m5-source-samples'
+$live = Get-Content -LiteralPath "$samples/wiki-table-live.json" -Raw -Encoding utf8 | ConvertFrom-Json
+$evidence = Get-Content -LiteralPath "$samples/wiki-table-citations.json" -Raw -Encoding utf8 | ConvertFrom-Json
+$employee = (Get-Content -LiteralPath 'indexes/m5-local-pilot/local-accounts.json' -Raw -Encoding utf8 | ConvertFrom-Json).employee
+$headers = @{Origin=$origin}
+$login = Invoke-WebRequest -Uri "$origin/api/session/login" -NoProxy -Method Post -SessionVariable m5WikiFollowup -Headers $headers -ContentType 'application/json' -Body ($employee | ConvertTo-Json -Compress) -TimeoutSec 10
+if ($login.StatusCode -ne 200) { throw 'Employee login failed' }
+foreach ($key in 'pagination','table_second_row') {
+    $entry = $evidence.$key
+    $runUrl = "$origin/api/investigations/$($entry.run)"
+    $citationUrl = "$runUrl/citations/$($entry.citation_id)"
+    $run = Invoke-RestMethod -Uri $runUrl -NoProxy -WebSession $m5WikiFollowup -TimeoutSec 10
+    if ($run.status -ne 'completed' -or $run.library_release -ne $live.publish.version) { throw 'Investigation mismatch' }
+    $cite = Invoke-WebRequest -Uri $citationUrl -NoProxy -WebSession $m5WikiFollowup -TimeoutSec 10
+    $page = Invoke-WebRequest -Uri "$citationUrl/document" -NoProxy -WebSession $m5WikiFollowup -TimeoutSec 10
+    $raw = Invoke-WebRequest -Uri "$citationUrl/original" -NoProxy -WebSession $m5WikiFollowup -TimeoutSec 10
+    $raw.RawContentStream.Position = 0
+    $hash = (Get-FileHash -InputStream $raw.RawContentStream -Algorithm SHA256).Hash
+    $anonymous = Invoke-WebRequest -Uri "$citationUrl/original" -NoProxy -SkipHttpErrorCheck -TimeoutSec 10
+    if ($hash -ine $live.sha256 -or $anonymous.StatusCode -ne 401) { throw 'Original verification failed' }
+    [pscustomobject]@{Case=$key; Citation=$cite.StatusCode; Document=$page.StatusCode; Download=$raw.StatusCode; Anonymous=$anonymous.StatusCode; SHA256Match=$true}
+}
+git diff --check a0cf100 HEAD
+```
+
+提交门禁通过。独立临时 PostgreSQL 上的后端测试 1,864 项通过（369.52 秒，7 条依赖弃用提示），
+临时库已停止。Ruff 检查及格式、mypy、前端 37 项单测、格式检查和生产构建均通过。
+构建有既有的 Zod 注释位置提示。Git 差异检查和上述只读命令均通过。
