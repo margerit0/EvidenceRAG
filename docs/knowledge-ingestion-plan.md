@@ -1190,3 +1190,53 @@ git diff --check a0cf100 HEAD
 提交门禁通过。独立临时 PostgreSQL 上的后端测试 1,864 项通过（369.52 秒，7 条依赖弃用提示），
 临时库已停止。Ruff 检查及格式、mypy、前端 37 项单测、格式检查和生产构建均通过。
 构建有既有的 Zod 注释位置提示。Git 差异检查和上述只读命令均通过。
+
+#### M5 飞书 Wiki 撤权、自动隔离及恢复实测（2026-11-26）
+
+从 `f3390f9` 继续。用户明确授权临时移除 `EvidenceRAG 试点` 对专用合成 Wiki 根页及子页的查看权限，
+完成后恢复原授权。本轮只操作该应用在该根页的协作者条目。工作台 `m5-pilot` 的库级隔离和恢复
+通过正常核对及恢复接口验证。
+
+| 事件 | UTC 与观测 |
+| --- | --- |
+| 撤权前 | 08:11:04.019–08:11:08.047 实测代次 13、14 及代次 15 的正文分页和表格两条引用。四组员工调查、引用、原文页、原件均 `200`，四次下载 SHA-256 匹配。 |
+| 源端撤权 | 08:15:28.857 发起移除，08:15:50.530 操作返回。飞书「Manage collaborators」确认应用已移除。 |
+| 发现及自动隔离 | 08:16:45.041 手动核对审计，返回 `204`。08:16:57.466 写入 `feishu.source.access_unverified`，距手动核对 12.425 秒。08:16:57.692 轮询见 `error_step=list`、`feishu_access_unverified`，Wiki 来源和试点库均隔离。 |
+| 员工首次拒绝 | 08:16:58.113 首个调查返回 `403`，08:16:58.313 首个引用返回 `403`，08:16:58.701 首次原件下载返回 `403`。截至 08:17:01.444，四组共 16 个端点均返回 `403`。 |
+| 源端授权恢复 | 08:21:39.174 提交，08:22:00.814 操作返回。恢复同一应用的 `Can view` 并保留 `Allow access to sub-pages`，关闭通知。 |
+| 重新核对与解除隔离 | 08:22:32.976 手动核对审计。08:22:43.917 来源最近核对成功，08:22:44.315 读到 `access_rechecked=true` 且仍隔离。随后执行恢复，返回 `204`，08:22:44.475 写入 `feishu.source.restore`，距写入隔离审计 5 分 47.009 秒。 |
+| 员工访问恢复 | 08:22:44.770 首个调查恢复 `200`，08:22:45.437 首次原件下载恢复 `200`。截至 08:22:48.325，四组共 16 个端点均返回 `200`，四次下载 SHA-256 匹配原发布版本。 |
+
+恢复使库代次由 15 增到 16，在用发布版本是 `import-307fa64121f7960aea54097365b6dd44`。
+飞书 Wiki 和云盘均无错误、未隔离，`/readyz` 返回 `200`。已发布 Wiki 快照为
+`300b686a54f74e1ff2e69d24152aada7f8b466b8a819d57ff6f05ed8804d0dab`。重新核对生成的待审
+批次 `72adc984bb0540a287a52bbd34447955` 对应修订 13 快照，留待审核。
+
+本机逐请求记录在 Git 忽略目录 `D:/rag/.research_tmp/m5-source-samples/wiki-revocation-live.json`。
+从指定 worktree 执行下列只读命令核对三个阶段的记录及路由结果。实时员工访问继续用前两节的只读复验命令。
+
+```powershell
+$file = 'D:/rag/.research_tmp/m5-source-samples/wiki-revocation-live.json'
+$evidence = Get-Content -LiteralPath $file -Raw -Encoding utf8 | ConvertFrom-Json -AsHashtable
+foreach ($mode in 'baseline','deny','recover') {
+    $entry = $evidence[$mode][-1]
+    $status = if ($mode -eq 'deny') { 403 } else { 200 }
+    if ($entry.employee.Count -ne 4) { throw "Missing employee cases: $mode" }
+    foreach ($case in $entry.employee.GetEnumerator()) {
+        if ($case.Value.Count -ne 4 -or @($case.Value.Values | Where-Object status -ne $status).Count) {
+            throw "Unexpected employee route status: $mode $($case.Key)"
+        }
+        if ($status -eq 200 -and $case.Value.original.expected_match -ne $true) {
+            throw "Original digest mismatch: $mode $($case.Key)"
+        }
+    }
+    [pscustomobject]@{Phase=$mode; RouteStatus=$status; SourceIsolated=$entry.after.isolated; LibraryIsolated=$entry.after.library_isolated; Generation=$entry.generation}
+}
+if (-not $evidence.deny[-1].after.library_isolated -or $evidence.deny[-1].after.error -ne 'feishu_access_unverified') { throw 'Isolation missing' }
+if (-not $evidence.recover[-1].check.access_rechecked -or $evidence.recover[-1].after.library_isolated -or $evidence.recover[-1].generation -ne 16) { throw 'Recovery mismatch' }
+git diff --check f3390f9 HEAD
+```
+
+后端 1,864 项测试通过（310.49 秒，7 条依赖弃用提示），隔离测试 PostgreSQL 已停止。
+Ruff 检查及格式、mypy、前端 37 项单测、格式检查、生产构建、Git 差异检查和以上只读复验均通过。
+构建仍有 Zod 注释位置提示。
