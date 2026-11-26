@@ -950,3 +950,68 @@ Ruff 检查和格式、mypy、37 项前端单测、前端格式和生产构建�
 
 提交前重跑后端全量 1,864 项测试、Ruff 检查及格式、mypy、前端 37 项单测、格式和生产构建，均通过。
 测试使用独立的临时 PostgreSQL，结束后已停止。
+
+#### M5 真实来源前置复核（2026-11-26）
+
+从 `eff207e` 续接 `codex/knowledge-ingestion`，起始 worktree 干净。沿用 `m5-pilot`、原飞书应用和云盘来源。
+当前版本为 `import-b8c0f9daa1ef51705d2d9ae682e9c520`，发布代次 12。
+
+- `03:53:27.283 UTC` 和 `03:55:52.687 UTC`，本机 `/readyz` 均返回 HTTP `200`。独立飞书 worker 仍在运行，
+  沿用已注入配置，本轮无需重新输入密钥。云盘成功核对时间从 `03:49:46.357 UTC` 前进到
+  `03:55:00.190 UTC`，配置周期 300 秒。后一次核对无错误，来源未隔离。
+- 当前采集和发布快照均为 `a260e9ce656d792e845a317da02b68c8e1e610f6bf0c6acd42322bad85a453dd`。
+  最近采集批次 4 份就绪，其他状态 0 份。数据库中有 1 个云盘来源、0 个 Wiki 来源和 0 个 GitHub 来源。
+- 本轮新来源首发、更新、发布和撤权实测均为 0 次。已有云盘文档、PDF、原生表格的真实首发、更新，
+  PDF 下载限制及恢复，沿用上文对应记录。M5 离线联合验收和独立 Milvus Standalone 整包恢复沿用已有证据。
+
+按 Wiki、GitHub App、AI Studio 的顺序复核前置条件。当前 shell、用户与机器环境、worktree 和
+旧版 `D:/rag/.env` 中未发现 GitHub App ID、部署私钥路径或 AI Studio Access Token 主机配置，
+检查只记录配置状态。运行中的试点 worker 未配置 OCR 库与日预算。
+本分支中的 GitHub 触发方式为手动与定时核对，试点未发现 HTTPS 回调部署或签名配置。
+
+| 项目 | 仍需提供及负责人 | 到位后复验 |
+| --- | --- | --- |
+| 飞书 Wiki | 飞书租户管理员确认原应用已开通 Wiki 只读权限，并对指定节点及内容对象有实际读权限。资料负责人提供获准子树、租户文档域名及可编辑的合成样本，注明可撤权的测试范围。 | 在 `m5-pilot` 登记子树。完成首发后修改正文或移动获准节点并更新，核对节点、挂载、块、解析及员工两版原件。获准后测试节点和应用撤权，记录显式错误或静默缺失、隔离、拒绝及恢复。 |
+| GitHub App | 运维注入 App ID 和只供 worker 读取的 PEM 路径。安装管理员提供只读安装 ID，仓库维护者指定获准的私有仓库、分支和目录并准备更新提交。 | 手动核对首发，推送一次变更后等定时核对更新，检查目录边界、安装令牌范围和刷新、固定 commit 链接及新旧原件。获准后复验仓库移除和安装撤销、隔离及重新授权。 |
+| GitHub Webhook | 运维与接收端维护者提供 GitHub 可达的 HTTPS 回调、已部署接收端和签名密钥。安装管理员配置事件订阅。 | 独立验证合法签名、无效签名拒绝、重复 delivery 去重，以及乱序、漏投后按轮询分支头收敛。GitHub App 轮询可先验收。 |
+| AI Studio | 运维注入 Access Token、配置获准库与正数日预算。资料负责人提供明确获准外发的中文截图、拍摄通知、表格图片及更新样本。 | 同一目录、同一路径上传两版图片并发布，核对 OCR 任务 ID、重启后续查、额度、布局、金额、单位、日期、否定词与行列。复核员工两版引用与原图，获准后撤销员工库访问并核对拒绝和恢复。 |
+
+从指定 worktree 运行以下检查。飞书 worker 停机时，在本机运行
+`./indexes/m5-local-pilot/Connect-Feishu.ps1` 并用隐藏输入恢复。新来源就绪后按
+[试点资料负责人操作说明](knowledge-ingestion-pilot-operations.md)发布，逐轮记录远端修订、源端变更和
+首次看到已解析待审的 UTC、触发方式、解析结果、发布版本及员工引用和原件。获准撤权单独记录发现、拒绝及恢复 UTC。
+
+```powershell
+[DateTime]::UtcNow.ToString('o')
+(Invoke-WebRequest -Uri 'http://127.0.0.1:8000/readyz' -NoProxy -TimeoutSec 10).StatusCode
+Get-CimInstance Win32_Process | Where-Object {
+    $_.Name -eq 'python.exe' -and $_.CommandLine -match 'directory_ingestion_worker\.py' -and
+    $_.CommandLine -match 'm5-local-pilot'
+} | Select-Object ProcessId, ParentProcessId
+$pilot = Get-Content -LiteralPath 'indexes/m5-local-pilot/runtime.json' -Raw -Encoding utf8 | ConvertFrom-Json
+$sql = @'
+BEGIN READ ONLY;
+SET LOCAL TIME ZONE 'UTC';
+SELECT active_release, release_generation FROM libraries WHERE id='m5-pilot';
+SELECT s.kind, s.last_checked, s.next_check, s.interval_seconds, s.error, s.error_step, s.isolated,
+       observed.remote_commit AS observed_snapshot, published.remote_commit AS published_snapshot,
+       (SELECT count(*) FROM directory_files f
+        WHERE (f.library_id,f.batch_id)=(s.library_id,s.last_batch) AND f.status='ready') AS ready,
+       (SELECT count(*) FROM directory_files f
+        WHERE (f.library_id,f.batch_id)=(s.library_id,s.last_batch) AND f.status<>'ready') AS other
+FROM feishu_sources s JOIN libraries l ON l.id=s.library_id
+LEFT JOIN directory_batches observed ON (observed.library_id, observed.id)=(s.library_id,s.last_batch)
+LEFT JOIN feishu_release_sources r ON (r.library_id,r.version,r.source_id)=(s.library_id,l.active_release,s.source_id)
+LEFT JOIN directory_batches published ON (published.library_id,published.id)=(r.library_id,r.batch_id)
+WHERE s.library_id='m5-pilot';
+SELECT count(*) AS github_source_count FROM github_sources WHERE library_id='m5-pilot';
+ROLLBACK;
+'@
+& 'D:/PostgreSQL/server/bin/psql.exe' -X -v ON_ERROR_STOP=1 --no-password "--dbname=$($pilot.database_url)" -c $sql
+git diff --check eff207e HEAD
+git log -1 --format=%H -- docs/knowledge-ingestion-plan.md
+```
+
+提交门禁沿用上文的全量复验命令。独立临时 PostgreSQL 上的后端测试通过 1,864 项（254.94 秒，
+7 条依赖弃用提示），测试库已停止。Ruff 检查和格式、mypy、前端 37 项单测、格式检查及生产构建均通过。
+构建仍有 Zod 注释位置提示。本节只读复验命令和 Git 差异检查均通过。
