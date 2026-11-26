@@ -1290,3 +1290,39 @@ AI Studio 仍由运维配置令牌、获准库与日预算，再由资料负责�
 
 全量后端在独立临时 PostgreSQL 上通过 1,864 项测试（241.24 秒，7 条依赖弃用提示），测试数据库已停止。
 上轮失败的语义元数据漂移用例单独复跑通过。Ruff 检查及格式、mypy、前端 37 项单测、格式检查和生产构建均通过。
+
+#### M5 试点数据库恢复与子页首版员工复验（2026-11-26）
+
+从 `925c6e0` 继续。旧主进程已退出，残留后端仍占用旧共享内存及原回环端口 50621。
+以管理员身份终止进程仍被 Windows 拒绝，PostgreSQL 自带的 TERM 命令也未使残留进程退出。
+C 盘现有卷影副本的试读结果有多份文件含异常零字节，隔离副本启动失败。试点继续使用从原数据目录读取的独立副本。
+
+复制前后两次确认原 PostgreSQL 主进程停止。数据库和 WAL 无目录链接、无外置表空间。
+原目录复制前、复制后与独立副本的 1,096 份文件 SHA-256 全部一致，排除运行时的 `postmaster.pid` 和 `postmaster.opts`。
+副本完成 WAL 自动恢复，实测保留 `import-85b477bdeead397689aaf109bbdb9c18`、库代次 17、
+发布审计和首版调查。原数据目录保留。Windows 没有重启。
+
+- 当前 PostgreSQL 数据目录为 `D:/rag/.research_tmp/m5-pg-physical-b45f03f6/postgres`，监听 `127.0.0.1:55438`。
+  工作台已连接恢复库。本机忽略的 `indexes/m5-local-pilot/runtime.json` 同步更新了连接端口。
+  工作台仍使用原 Milvus 路径和原件目录，`/readyz` 返回 `200`。
+- 16:36:50.613 UTC，员工调查 `e3f2e44a1b77474194269623c7faab5f` 已完成回答，绑定代次 17 的发布版本。
+  引用 1 命中首版子页且来源链接与其挂载一致。调查、引用、原文页和原件分别返回 `200`。
+  原件为 1,146 字节，SHA-256 与发布原件一致。匿名原件返回 `401`。
+- 飞书 worker 尚需切到 `55438`。由持有密钥的人在 PowerShell 7 运行
+  `indexes/m5-local-pilot/Connect-Feishu.ps1`，在本机隐藏提示输入原 App Secret。
+  检查云盘和 Wiki 最近成功核对时间超过各自原值 `11:51:17.095569 UTC`、`11:47:48.038986 UTC`，
+  再继续子页更新和原生 PDF 附件的首发与更新实测。
+
+可从指定 worktree 复核当前端口，以及已保存的员工复验记录。文件在本机 Git 忽略目录。
+
+```powershell
+$cfg = Get-Content -LiteralPath 'indexes/m5-local-pilot/runtime.json' -Raw -Encoding utf8 | ConvertFrom-Json
+if ($cfg.postgres_port -ne 55438) { throw 'Pilot PostgreSQL port changed' }
+(Invoke-WebRequest -Uri "$($cfg.origin)/readyz" -NoProxy -TimeoutSec 8).StatusCode
+$test = Get-Content -LiteralPath 'D:/rag/.research_tmp/m5-source-samples/wiki-child-v1-employee.json' -Raw -Encoding utf8 | ConvertFrom-Json
+if ($test.generation -ne 17 -or $test.run_status -ne 'completed' -or -not $test.matched_original -or
+    ($test.route_statuses -join ',') -ne '200,200,200,200' -or $test.anonymous_original_status -ne 401) {
+    throw 'Wiki child v1 evidence mismatch'
+}
+$test | Select-Object observed_utc, run, generation, citation_id, employee_original_sha256
+```
