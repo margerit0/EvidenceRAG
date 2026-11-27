@@ -2260,3 +2260,181 @@ npm.cmd --prefix frontend run test:pilot -- --grep 'Feishu workbench|M5 joint in
 提交前在独立 PostgreSQL 复跑全量 pytest，1,866 项通过，无失败或跳过，7 条依赖弃用提示。
 Ruff 检查及格式、mypy、前端格式、38 项单测和生产构建通过。构建报告既有 Zod 注释告警。
 全量后端 JUnit 为同一忽略目录中的 `m5-feishu-commit-pytest-20261127.xml`。
+
+#### M5 AI Studio OCR 上线前复查（2026-11-27）
+
+从 `75cd2619120a6a285ed7efa49c4c34ef8358942e` 续接 `codex/knowledge-ingestion`，工作树起始干净。
+12:36:13 UTC，本机 `/readyz` 返回 `200`，`m5-pilot` 发布代次为 27，飞书 Wiki 和云盘
+均无错误且未隔离。PostgreSQL 中 2026-11-27 UTC 的 OCR 提交计数为 0，待处理图片为 0。
+执行会话的 Process、User、Machine 未发现 OCR 令牌，现有飞书 worker 无 OCR 库和预算参数。
+
+两版各三张合成 PNG 均与本机清单的 SHA-256 一致。已目检两版，其中各有一张四列、两行数据的表格。
+原件、逐文件摘要和试点预检证据 `m5-ocr-preflight-20261127T123613Z.json` 留在
+Git 忽略目录 `D:/rag/.research_tmp/m5-source-samples/`。在知识接入 worktree 运行以下只读复验：
+
+```powershell
+& ./.venv/Scripts/python.exe 'D:/rag/.research_tmp/m5-source-samples/verify-m5-ocr-preflight.py'
+```
+
+待授权两版合成图片外发、目标库与正数日预算，并在本机配置令牌。随后验收同来源同路径的首发与更新、
+实际解析及布局、已持久化任务重启续查、日预算暂停和恢复、员工引用和原图摘要以及匿名拒绝。
+员工库成员撤权和恢复需单独获准。真实手机拍摄件仍待补测。
+
+#### M5 AI Studio OCR 真实首发、更新与续查（2026-11-27）
+
+经用户批准，将两版共六张合成 PNG 发往 AI Studio。沿用 `m5-pilot`、同一个目录来源
+`aadddf52d1904231a136c420273488a2` 和三条相对路径。共用 worker 使用 `PaddleOCR-VL-1.6`，
+库开关为 `m5-pilot`，本机隐藏输入凭据。时间均为 UTC。
+
+| 版本 | 批次及建批时间 | 三份待审均已解析 | 发布时间及代次 |
+| --- | --- | --- | --- |
+| v1 | `88a7570260bc4fff8d3dfd33a4e292d4`，12:51:28.012 | 12:56:42.358，三份新增 | 12:57:16.974，28，`import-9d3896066209078dc3e7e8410121c61d` |
+| v2 | `446d90b041f94db887ed23077a687f2f`，12:57:19.090 | 13:00:22.954，三份更新 | 13:02:25.135，29，`import-dbad552e866d5f0ac8bb03913ac03f5a` |
+
+| 样本 | v1 真实 job ID / 修订前缀 | v2 真实 job ID / 修订前缀 |
+| --- | --- | --- |
+| 截图 | `119782142571388928` / `a838c8932b04` | `119783618055708672` / `4dbd96e30ee3` |
+| 拍摄风格通知 | `119783410457985024` / `49a991fe8a0a` | `119783877879607296` / `7b5b00976d6a` |
+| 表格 | `119782663861915648` / `8a2236384cc8` | `119784136669335552` / `f4bb61724378` |
+
+六份金额、币种、数量、单位、日期和否定词均与原图一致。两版截图和通知均返回五行两列
+HTML 键值表，表格样本均返回四列、表头及两个数据行，逐单元格和行列顺序匹配。每版三类图片
+分别保留 3、2、4 个版面矩形，均在对应原图内。资料管理的六份原件和本机样本摘要一致。
+
+12:51:29.341 读到首个真实 job 已持久化。停止 worker 后查到远端状态为 `running`。
+12:51:31.611 新 worker 就绪，OCR 提交计数仍为 1。12:51:34.523 新进程首次轮询同一 job，
+12:51:54.496 取回结果。12:52:32.663 观测到 `paddle_daily_budget`，提交仍为 1。
+12:52:32.906 将 worker 预算提高到获准的 6，后续任务继续。v1 通知在第一次重启时已领到
+本地处理租约，等待 300 秒到期后接续，随后才获得其唯一远端 job。v2 有并发容量等待。
+六个 job 各提交、完成一次，共 17 次轮询，其中 11 次等待，最终无 OCR 失败。12:55:12
+确认最后一次重启后 Wiki 和云盘都已成功核对，13:02:59 再查 `/readyz=200`，两来源无
+错误、未隔离，当日已用 6 次，待处理图片为 0。
+
+完整修订、原件摘要、区域和解析预览保存在 Git 忽略目录
+`D:/rag/.research_tmp/m5-source-samples/`。本轮运行标识为 `506c84e1e00c42eca52d930b0019c8dd`，
+对应 `m5-ocr-upload-*`、`m5-ocr-review-*`、`m5-ocr-publication-*`、
+`m5-ocr-layout-and-submit-*`、`m5-ocr-restart-*` 和 `m5-ocr-worker-trace-*`。
+飞书重启后探针为 `m5-closeout-worker-20261127T125512Z.json`。
+原始样本和凭据继续留在本机，真实手机拍摄件仍待补测。
+
+#### M5 AI Studio OCR 员工验收与撤权恢复（2026-11-27）
+
+员工调查固定到各自发布版本及图片来源。v1 通知和 v2 三张图均完成回答并引用对应原图。
+v1 截图初次 `insufficient_evidence`，截图和表格复验均已取得对应来源，回答生成返回
+`generation_failed`。v1 表格首轮也返回 `generation_failed`。两张图均可经已保存来源打开原图。
+
+| 样本 | v1 员工调查 | v2 员工调查 |
+| --- | --- | --- |
+| 截图 | `8dcafc9fa00f436a807a53c5cdcc0c71` | `51df63e0e41a456bb5b729b2dc7bd677` |
+| 拍摄风格通知 | `2a65723dfd4d4c17a50bf1c7073aa89f` | `df46dca8819249adaf3b936055857ec7` |
+| 表格 | `e28a29daa7314fddba1dad8634def7a3` | `41affaf0856b40a887da8c8c3140a553` |
+
+代次 29 激活后，员工通过六条保存调查的首条来源打开当前或历史版本。存档、引用详情、原文页、
+下载和内联原图均返回 `200`，两种下载逐份匹配上传 SHA-256，匿名同路径均为 `401`。
+按用户授权，13:13:39.222 UTC 临时撤销验收员工在 `m5-pilot` 的成员权限，六条调查的上述
+五个请求均变为 `403`。13:13:43.495 UTC 恢复成员权限，逐份复查均恢复 `200` 且摘要匹配，
+审计 `library.revoke` 和 `library.grant` 均成功。13:13:51 UTC 复查 `/readyz=200`，飞书
+Wiki、云盘无错误且未隔离，代次 29。
+
+从知识接入 worktree 执行只读复验。员工复验读取本轮已保存调查和历史原图。
+
+```powershell
+$samples = 'D:/rag/.research_tmp/m5-source-samples'
+& ./.venv/Scripts/python.exe "$samples/verify-m5-ocr-preflight.py"
+& ./.venv/Scripts/python.exe "$samples/verify-m5-ocr-employee.py" reads
+$run = '506c84e1e00c42eca52d930b0019c8dd'
+Get-Content -LiteralPath "$samples/m5-ocr-membership-$run.json" -Raw -Encoding utf8 |
+    ConvertFrom-Json | Select-Object revoked_utc, restored_utc, membership_present, passed
+```
+
+员工证据保存在同一忽略目录的 `m5-ocr-employee-*`、`m5-ocr-membership-*`、
+`m5-ocr-historical-reads-*` 和最终飞书基线 `m5-closeout-worker-20261127T131351Z.json`。
+待补真实手机照片，以及 v1 截图和表格的完整回答生成。
+
+#### M5 AI Studio OCR v1 截图与表格问答补验（2026-11-27）
+
+13:22:12–13:25:53 UTC，在临时 PostgreSQL schema 和 v1 Milvus 集合副本中复验。复制前后
+核对四份索引文件摘要，使用发布快照 `e7a4049cf92d67667b34d0c6a71aef7ef0303ea123e9207220836d3d9e9495b5`。
+经同一试点员工身份登录，沿用 `grok-4.7` 和服务的固定来源调查。将问法收窄为预算上限
+及币种，隔离配置允许一次生成重试。
+
+| 样本 | 隔离调查 | 结果 |
+| --- | --- | --- |
+| v1 截图 | `3b639ebfff4442b9931882a7a303aa52` | 13:24:00.809 UTC `completed / answered` |
+| v1 表格 | `5a3a1f71a83a4bcfaf19a73493be3963` | 13:25:52.866 UTC `completed / answered` |
+
+两条回答的金额和币种准确，均引用对应原图。存档、引用、原文页、下载和内联原图均为
+`200`，两种下载均匹配各自上传 SHA-256，匿名均为 `401`。临时 schema 和索引副本
+已清理。正式试点仍为代次 29，UTC 当日 OCR 用量仍为 6。13:26:31 UTC 复查
+`/readyz=200`，飞书 Wiki 与云盘均健康。真实手机拍摄件仍待补测。
+
+复验会在隔离环境发起两条真实调查。原始证据为本机 Git 忽略目录的
+`m5-ocr-v1-retest-16eee7690f7547bd.json`。从知识接入 worktree 运行：
+
+```powershell
+& ./.venv/Scripts/python.exe 'D:/rag/.research_tmp/m5-source-samples/retest-m5-ocr-v1.py'
+```
+
+#### M5 AI Studio OCR 纸质件实拍补测（2026-11-27）
+
+用户指定此照片作为纸质件实拍样本并授权外发。按提供的 JPEG 原样上传至 `m5-pilot`
+的独立目录来源，批次 `310715259baf21b531163379f9edd230`。13:34 UTC 核对 1706 × 1280
+原件，管理端下载和本机归档 SHA-256 均为
+`310715259baf21b531163379f9edd23005585dd7d1ef474e4f73091c77d079c0`，匿名访问管理端原件
+返回 `401`。UTC 日预算原为 6，已用 6，批次进入 `queued / paddle_daily_budget`，
+此时没有远端 job ID。
+
+13:41:43.514 UTC 按用户批准的预算 10 启动 worker，沿用 `m5-pilot` 和飞书配置。
+13:42:28.407 首次读到远端 job `119794958132518912`，模型 `PaddleOCR-VL-1.6`。
+13:42:48.642 观测到 `ready` 和修订
+`d4a9a6e33e62dd2f790db3c034f78c4e0032442e4ce2f192994d02b6d5969617`，待审页返回 `200`。
+用量从 6 增至 7，仅观测到一个远端 job。最终没有任务错误。
+
+标题、识别标记、否定词及两行四列的金额、币种、数量、单位和日期逐项吻合。实际返回
+HTML 表格，含一行表头与两行数据，单元格顺序正确。4 个布局矩形均在原图范围内。
+本轮纸质件核对到待审阶段，试点仍为代次 29。该批次尚未发布，员工引用验收沿用此前
+对两版六张图的结果。
+
+13:46:27.506 UTC 完成重启后探针，`/readyz=200`，Wiki 与云盘均完成新一轮成功检查，
+无错误且未隔离。发布代次为 29，证据为 `m5-closeout-worker-20261127T134627Z.json`。
+
+从知识接入 worktree 执行以下命令读取状态，并在 OCR 完成后复核。命令只读试点，
+本机证据追加到 Git 忽略目录的 `m5-ocr-phone-310715259baf21b531163379f9edd230.json`。
+
+```powershell
+& ./.venv/Scripts/python.exe 'D:/rag/.research_tmp/m5-source-samples/check-m5-ocr-phone.py'
+```
+
+#### M5 AI Studio OCR 正式试点验收完成（2026-11-27）
+
+13:54:44.919 UTC，`m5-pilot` 短暂切回 v1（代次 30），为非管理员员工创建两个固定到 v1
+快照和单一图片来源的调查。13:54:45.780 UTC 恢复 v2（代次 31），两条调查继续读取各自固定的快照。
+
+| 样本 | 正式员工调查 | 完成时间（UTC） |
+| --- | --- | --- |
+| v1 截图 | `8f0603a21cbe49f0af99ef297e90c887` | 13:57:19.687 |
+| v1 表格 | `e88afe21d23646d180058521f3a0504e` | 13:58:45.137 |
+| 纸质件实拍 | `168bdf17583347e3b3b8fced743e2f79` | 16:24:55.571 |
+
+13:59:16.286 UTC 发布纸质件，代次 32，版本 `import-4c37a4cdcb87455034ce69a13f3eff1e`。
+发布前后的清单核对保留了原有 14 份文档，仅新增该 JPEG。沿用 OCR job `119794958132518912`，
+发布和问答复验前后的 UTC 当日 OCR 提交计数均为 7，获准日预算为 10。
+
+纸质件前三次调查均返回 `generation_failed`。首条已完成检索和原文读取，后两条在首个模型
+调用阶段失败。16:23:28.595 UTC 用表格标记 `梅湾灯塔-W02` 发起同来源调查，沿用正式模型
+`grok-4.7`。一次检索、一次原文读取后完成回答，金额和币种与表格一致。三条补验调查
+均为 `completed / answered` 且引用各自原图。员工访问存档、引用详情、原文页、下载和内联
+原图均为 `200`，两种原图逐份匹配上传 SHA-256，同路径匿名请求均为 `401`。
+
+16:25:02 UTC 在代次 32 再次检查两版六张合成图的历史原图，员工访问和原图摘要全部通过，
+匿名全部为 `401`。16:25:29 UTC `/readyz=200`，飞书 Wiki 和云盘无错误且未隔离。
+
+正式调查证据为 `m5-ocr-formal-gaps.json`，飞书健康证据为 `m5-closeout-worker-20261127T162529Z.json`。
+从知识接入 worktree 运行以下命令复验已有调查和服务状态，证据写入 Git 忽略目录。
+
+```powershell
+$samples = 'D:/rag/.research_tmp/m5-source-samples'
+& ./.venv/Scripts/python.exe "$samples/verify-m5-ocr-formal-gaps.py" reads
+& ./.venv/Scripts/python.exe "$samples/verify-m5-ocr-employee.py" reads
+& ./.venv/Scripts/python.exe "$samples/verify-m5-worker.py"
+```
