@@ -1628,3 +1628,47 @@ Webhook 需由运维及接收端维护者部署 GitHub 可达的 HTTPS 接收端
 
 独立临时 PostgreSQL 的后端 1,864 项通过（221.13 秒，7 条既有弃用提示），临时库已停止。
 Ruff 检查与格式、mypy、前端 37 项单测、前端格式与生产构建通过。
+
+#### M5 重复 PDF 的指定来源引用复验（2026-11-27）
+
+从 `049ac28` 继续。工作台调查 API 可接受可选的 `source_key`。员工先在其有权使用的库中查找目标，
+再用命中结果携带的来源键创建调查。工作台从已经返回的检索候选中只选取该来源的片段，并将选择保存到
+调查检查点。相同请求 ID 改用其他来源会返回 `409`。筛选使用的来源键留在本机，模型提示继续使用
+原有字段，两份 PDF 的标题沿用页标题。两份副本保持在原发布库。工作台复验时模型单次时限为 105 秒，
+总调查时限为 270 秒。
+
+| 样本 | 检索与实际调查 | 引用与原件 |
+| --- | --- | --- |
+| 首版 `PILOT-ATTACH-61` | 云盘第 1、Wiki 第 2。05:46:17.267 UTC 发起 `df913383fa0d468d862157d7ce13e1fa`，05:47:53.292 UTC 复验为 `completed / answered`。 | 回答正文使用 Wiki 文件块引用 1，链接以 `WjrcdBfRAowOSmx0GpAcRwoCnBG` 结尾。调查、引用、原文页和两种下载均 `200`，原文定位第 1 页。下载均为 1,773 字节，与本机原件逐字节一致。匿名下载 `401`。 |
+| 第二版 `PILOT-ATTACH-74` | Wiki 第 1、云盘第 2。05:53:18.904 UTC 发起 `9ad6ead54688458ea3bb1994eae8e79d`，05:55:19.723 UTC 复验为 `completed / answered`。 | 回答正文使用 Wiki 文件块引用 1，链接以 `TibJdaPqcoxFcRx3UK8c3fEdnuf` 结尾。调查、引用、原文页和两种下载均 `200`，原文定位第 1 页。下载均为 1,773 字节，与本机原件逐字节一致。匿名下载 `401`。 |
+
+两条复验均绑定代次 22 `import-88ddad197d7e81ebc5585586d1a2225b`。第二版 05:48:06.720 UTC 的
+`44c19bc6642946868cf22e961c2d9b76` 已读到正确 Wiki 片段，但返回 `insufficient_evidence`。其
+已读证据在 05:52:44.455 UTC 复验，员工链接、原文页和下载均 `200`，下载字节一致，匿名 `401`。
+05:51:26.608 UTC 的金额提问 `d825e9363a934f6a8ed3f44ad17103ea` 返回 `invalid_answer`。
+
+复验从指定 worktree 启动，保持云盘和 Wiki 两份副本在同一发布库内。脚本以员工身份用
+`POST /api/search` 获取 PDF 编号的所有匹配结果，按预期 Wiki 锚点选中 `source_key`，然后提交
+`POST /api/investigations`。通过已保存调查的 `citations/{id}`、`document`、`original`
+和 `original?inline=1` 校验答复引用位置、原件下载和匿名拒绝。单纯打开调查的已读证据与
+回答正文引用分别记录。
+
+```powershell
+$samples = 'D:/rag/.research_tmp/m5-source-samples'
+Get-ChildItem -LiteralPath $samples -Filter 'wiki-scoped-*.json'
+# 如需重新发起两次付费调查：
+& ./.venv/Scripts/python.exe "$samples/verify-scoped-pdf.py" v1 v2
+```
+
+05:57:13.886 UTC 工作台就绪接口为 `200`，代次仍为 22。云盘 05:54:24.083 UTC、Wiki
+05:54:17.583 UTC 核对成功，两个来源均无错误、未隔离。
+
+完整 M4 异常场景另行验收。本轮飞书自动审批在新建合成云端文档前拒绝该动作，要求明确授权具体样本，
+源端未发生移动或删除。本机故障演练脚本 `D:/rag/.research_tmp/m5-source-samples/verify-live-feishu-faults.py`
+使用真实合成 Wiki 子页、独立 PostgreSQL 和只读应用访问，在客户端各注入一次尾页中断与单文件下载失败。
+脚本需在本机隐藏提示录入原应用密钥后运行。此前已有离线回归覆盖移动、移除候选、分页续抓和单项补抓，
+本节不把离线结果记作真实租户实测。
+
+后端共 1,865 项通过。PDF 解析用例单独进程跑 6 项，其余 1,859 项通过，另复跑了新增的来源范围
+回归用例。首次全量进程在 Windows Docling 原生模型加载处崩溃，拆分后 PDF 用例通过。新增测试的创建
+断言对齐既有 `201` 契约后复跑通过。Ruff 检查和格式、mypy、前端 37 项、前端格式和生产构建均通过。

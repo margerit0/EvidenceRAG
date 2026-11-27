@@ -77,11 +77,11 @@ def unpack(value: Any) -> Any:
     return _TYPES[name](**args)
 
 
-def new_checkpoint(question: str) -> dict[str, Any]:
+def new_checkpoint(question: str, *, source_key: str | None = None) -> dict[str, Any]:
     return {
         "schema_version": 1,
         "phase": "decision",
-        "state": pack(_Run(question, 0)),
+        "state": pack(_Run(question, 0, source_key=source_key)),
         "raw": None,
         "search_result": None,
         "error": None,

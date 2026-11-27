@@ -33,6 +33,7 @@ class CreateRun(BaseModel):
     query: Annotated[str, Field(min_length=1, max_length=2000)]
     model: Annotated[str, Field(min_length=1, max_length=120)] | None = None
     library_id: Annotated[str, Field(min_length=1, max_length=64)]
+    source_key: Annotated[str, Field(min_length=1, max_length=2048)] | None = None
 
 
 class RunCommand(BaseModel):
@@ -90,6 +91,7 @@ def _run_response(
         "library_release": row["library_release"],
         "created_by": row["created_by"],
         "query": row["query"],
+        "source_key": state.source_key,
         "model": row["model"],
         "status": row["status"],
         "reason": row["reason"],
@@ -196,6 +198,7 @@ def install_investigations(
                     payload.query,
                     model,
                     library_id=payload.library_id,
+                    source_key=payload.source_key,
                     created_by=actor.id,
                     actor=actor,
                     audit_id=correlation(request),

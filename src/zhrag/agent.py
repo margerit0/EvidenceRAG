@@ -278,6 +278,7 @@ class _Run:
     # Durable execution parses/validates a decision before committing its dispatch.
     defer_actions: bool = False
     action: dict[str, object] | None = None
+    source_key: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -497,7 +498,11 @@ class DocumentAgent:
         for row in passages:
             if len(state.candidates) >= self.settings.max_candidates:
                 break
-            if row.passage.doc_id in seen or not row.passage.text.strip():
+            if (
+                (state.source_key is not None and row.passage.source_key != state.source_key)
+                or row.passage.doc_id in seen
+                or not row.passage.text.strip()
+            ):
                 continue
             title = row.passage.metadata.get("heading_path") or row.passage.metadata.get("path")
             key = len(state.candidates) + 1

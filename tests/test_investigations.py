@@ -16,6 +16,7 @@ from fastapi.testclient import TestClient
 
 from conftest import LOOPBACK_ORIGIN, TEST_LIBRARY, TEST_PASSWORD, TEST_USER, PgCase
 from test_agent import ANSWER, READ, SEARCH, make_agent
+from test_service import FakeRetriever
 from zhrag.agent import AgentSettings
 from zhrag.agent_checkpoint import new_checkpoint, unpack
 from zhrag.identity import IdentityStore
@@ -325,8 +326,8 @@ def test_active_time_is_cumulative_and_waiting_time_is_excluded(pg_case):
     assert store.get(run_id)["active_seconds"] == 6
 
 
-def make_app(pg_case: PgCase, *actions: object):
-    agent, generator = make_agent(*actions)
+def make_app(pg_case: PgCase, *actions: object, fake: FakeRetriever | None = None):
+    agent, generator = make_agent(*actions, fake=fake)
     retriever = cast(Any, agent.retriever)
     app = create_app(
         retriever,
@@ -420,6 +421,53 @@ def test_real_app_recreation_restore_history_supplement_and_sse_cursor(pg_case):
         )
         assert client.delete(f"/api/investigations/{run_id}").status_code == 200
         assert client.get(f"/api/investigations/{run_id}").status_code == 404
+
+
+def test_requested_source_is_local_and_survives_app_restart(pg_case):
+    app, generator = make_app(pg_case, SEARCH, READ, CLARIFY, fake=FakeRetriever())
+    scoped = {
+        "request_id": "source-check",
+        "query": "合成问题",
+        "library_id": TEST_LIBRARY,
+        "source_key": "source:doc-b",
+    }
+    with TestClient(app) as client:
+        login(client)
+        response = client.post("/api/investigations", json=scoped)
+        assert response.status_code == 201
+        run_id = response.json()["run_id"]
+        row = wait_status(client, run_id, "waiting_input")
+        assert row["source_key"] == "source:doc-b"
+        assert row["response"]["sources"][0]["text"] == "second passage"
+        assert generator.calls[1]["candidates"] == [
+            {"id": 1, "title": "", "preview": "second passage"}
+        ]
+        assert "source:doc-b" not in repr(generator.calls)
+        assert client.post("/api/investigations", json=scoped).json()["run_id"] == run_id
+        different = client.post(
+            "/api/investigations", json={**scoped, "source_key": "source:doc-a"}
+        )
+        assert different.status_code == 409
+    restored, _ = make_app(pg_case, ANSWER, fake=FakeRetriever())
+    with TestClient(restored) as client:
+        login(client)
+        row = client.get(f"/api/investigations/{run_id}").json()
+        assert row["source_key"] == "source:doc-b"
+        assert (
+            client.post(
+                f"/api/investigations/{run_id}/supplement",
+                json={
+                    "request_id": "scope-supplement",
+                    "version": row["version"],
+                    "wait_id": row["wait_id"],
+                    "text": "合成补充",
+                },
+            ).status_code
+            == 200
+        )
+        row = wait_status(client, run_id, "completed")
+        assert row["response"]["blocks"][0]["citations"] == [1]
+        assert [item["text"] for item in row["response"]["sources"]] == ["second passage"]
 
 
 def test_pre_call_pause_wins_transaction_without_charging_unstarted_call(pg_case):

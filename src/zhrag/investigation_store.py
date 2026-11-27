@@ -138,8 +138,12 @@ class InvestigationStore:
         check_release: bool = False,
         actor: Principal | None = None,
         audit_id: str | None = None,
+        source_key: str | None = None,
     ) -> str:
-        request = json_text({"query": query, "model": model, "library_id": library_id})
+        requested = {"query": query, "model": model, "library_id": library_id}
+        if source_key is not None:
+            requested["source_key"] = source_key
+        request = json_text(requested)
         run_id = uuid.uuid4().hex
         with self.database.transaction() as db:
             if actor is not None:

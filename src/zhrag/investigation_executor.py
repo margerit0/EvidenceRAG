@@ -475,6 +475,7 @@ class InvestigationExecutor:
         actor: Principal | None = None,
         audit_id: str | None = None,
         selected: InvestigationProfile | None = None,
+        source_key: str | None = None,
     ) -> str:
         profile = selected or self.profiles.get(library_id)
         if profile is None:
@@ -493,7 +494,8 @@ class InvestigationExecutor:
             actor=actor,
             audit_id=audit_id,
             settings=asdict(agent.settings),
-            checkpoint=new_checkpoint(query),
+            checkpoint=new_checkpoint(query, source_key=source_key),
+            source_key=source_key,
             library_release=profile.version,
             check_release=self.historical_profile is not None,
         )
