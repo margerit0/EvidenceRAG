@@ -3,6 +3,7 @@ import {
   capabilitiesSchema,
   progressSchema,
   resultSchema,
+  safeSourceUrl,
   sourceSchema,
   durableRunSchema,
   type DurableRun,
@@ -27,6 +28,52 @@ export function accessLost(error: unknown) {
     ([401, 403, 404].includes(error.status ?? 0) ||
       ['authentication_required', 'access_denied'].includes(error.code))
   );
+}
+
+const sourceSearchSchema = z.object({
+  passages: z.array(
+    z.object({
+      source_key: z.string().min(1),
+      metadata: z.object({
+        path: z.string().optional().catch(undefined),
+        source_url: z.string().optional().catch(undefined),
+      }),
+    }),
+  ),
+});
+
+export type InvestigationSource = { key: string; label: string };
+
+export async function findInvestigationSources(
+  libraryId: string,
+  query: string,
+  signal: AbortSignal,
+): Promise<InvestigationSource[]> {
+  const response = await fetch('/api/search', {
+    method: 'POST',
+    signal,
+    cache: 'no-store',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ library_id: libraryId, query }),
+  });
+  if (!response.ok)
+    throw new ApiError('source_search_failed', '无法查找来源，请稍后重试。', response.status);
+  const { passages } = sourceSearchSchema.parse(await response.json());
+  const sources = new Map<string, InvestigationSource>();
+  for (const { source_key: key, metadata } of passages) {
+    if (sources.has(key)) continue;
+    const href = safeSourceUrl(metadata.source_url ?? null);
+    const url = href ? new URL(href) : undefined;
+    const isFeishu = url?.hostname.endsWith('.feishu.cn');
+    const provider = isFeishu
+      ? url?.pathname.startsWith('/wiki/')
+        ? '飞书 Wiki'
+        : '飞书云盘'
+      : url?.hostname;
+    const title = metadata.path || url?.pathname || '文档';
+    sources.set(key, { key, label: [provider, title].filter(Boolean).join(' · ') });
+  }
+  return [...sources.values()];
 }
 
 async function runRequest(path: string, signal: AbortSignal, body?: unknown): Promise<unknown> {
@@ -54,9 +101,16 @@ export async function createRun(
   requestId: string,
   signal: AbortSignal,
   libraryId?: string,
+  sourceKey?: string,
 ) {
   return durableRunSchema.parse(
-    await runRequest('', signal, { query, model, request_id: requestId, library_id: libraryId }),
+    await runRequest('', signal, {
+      query,
+      model,
+      request_id: requestId,
+      library_id: libraryId,
+      source_key: sourceKey,
+    }),
   );
 }
 export async function getRun(id: string, signal: AbortSignal) {

@@ -14,6 +14,7 @@ import time
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from typing import Literal, Protocol
+from urllib.parse import urlsplit
 
 from zhrag.access_control import check_access
 from zhrag.agent_answer_review import REVIEW_CONTRACT, REVIEW_PROMPT, parse_review, review_prompt
@@ -207,6 +208,29 @@ def _json(value: object) -> str:
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
 
 
+def _prompt_passage(key: int, row: Evidence, *, preview: bool) -> dict[str, int | str]:
+    passage = row.ranked.passage
+    body: dict[str, int | str] = {
+        "id": key,
+        "title": row.title,
+        ("preview" if preview else "text"): passage.text[:240] if preview else passage.text,
+    }
+    url = passage.metadata.get("source_url")
+    if not passage.source_key.startswith("directory-") or not isinstance(url, str):
+        return body
+    try:
+        origin = urlsplit(url)
+    except ValueError:
+        return body
+    if origin.scheme != "https" or not (origin.hostname or "").endswith(".feishu.cn"):
+        return body
+    if origin.path.startswith("/wiki/"):
+        body["source_kind"] = "飞书 Wiki (Feishu Wiki)"
+    elif origin.path.startswith(("/docx/", "/sheets/", "/file/")):
+        body["source_kind"] = "飞书云盘 (Feishu Drive)"
+    return body
+
+
 def _unique(pairs: list[tuple[str, object]]) -> dict[str, object]:
     result: dict[str, object] = {}
     for key, value in pairs:
@@ -344,12 +368,10 @@ class DocumentAgent:
             "question": state.question,
             "searched_queries": sorted(state.searches),
             "candidates": [
-                {"id": key, "title": row.title, "preview": row.ranked.passage.text[:240]}
-                for key, row in state.candidates.items()
+                _prompt_passage(key, row, preview=True) for key, row in state.candidates.items()
             ],
             "evidence": [
-                {"id": key, "title": row.title, "text": row.ranked.passage.text}
-                for key, row in state.evidence.items()
+                _prompt_passage(key, row, preview=False) for key, row in state.evidence.items()
             ],
             "observations": [
                 {

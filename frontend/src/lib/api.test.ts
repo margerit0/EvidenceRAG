@@ -1,5 +1,13 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { investigate, SseDecoder, RunEventCursor, commandRun, watchRun } from './api';
+import {
+  investigate,
+  SseDecoder,
+  RunEventCursor,
+  commandRun,
+  watchRun,
+  createRun,
+  findInvestigationSources,
+} from './api';
 import { demoScript } from './demo';
 import { resumableDemo, advanceDemo } from './demo';
 
@@ -97,6 +105,37 @@ describe('SSE transport', () => {
 });
 
 describe('persistent investigations', () => {
+  it('distinguishes same-name sources and sends only the selected key', async () => {
+    const wiki = {
+      source_key: 'wiki-key',
+      metadata: { path: '合成.pdf', source_url: 'https://example.feishu.cn/wiki/test' },
+    };
+    const drive = {
+      source_key: 'drive-key',
+      metadata: { path: '合成.pdf', source_url: 'https://example.feishu.cn/file/test' },
+    };
+    const run = resumableDemo('run', '合成问题').durable!;
+    const request = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json({ passages: [wiki, wiki, drive] }))
+      .mockResolvedValueOnce(Response.json(run))
+      .mockResolvedValueOnce(Response.json(run));
+    vi.stubGlobal('fetch', request);
+    const signal = new AbortController().signal;
+    const matches = await findInvestigationSources('pilot', '合成.pdf', signal);
+    expect(matches).toEqual([
+      { key: 'wiki-key', label: '飞书 Wiki · 合成.pdf' },
+      { key: 'drive-key', label: '飞书云盘 · 合成.pdf' },
+    ]);
+    expect(JSON.parse(request.mock.calls[0][1].body)).toEqual({
+      query: '合成.pdf',
+      library_id: 'pilot',
+    });
+    await createRun('合成问题', undefined, 'first', signal, 'pilot', matches[0].key);
+    await createRun('合成问题', undefined, 'second', signal, 'pilot');
+    expect(JSON.parse(request.mock.calls[1][1].body).source_key).toBe('wiki-key');
+    expect(JSON.parse(request.mock.calls[2][1].body)).not.toHaveProperty('source_key');
+  });
   it('deduplicates replayed events and refuses gaps', () => {
     const cursor = new RunEventCursor(12);
     expect(cursor.accept(12)).toBe(false);

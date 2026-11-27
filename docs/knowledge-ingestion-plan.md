@@ -1719,3 +1719,544 @@ Get-Content -Encoding utf8 -LiteralPath "$samples/transactions/wiki-mutations.js
 
 独立 PostgreSQL 后端 1,865 项通过，含单独运行的 6 项文件格式测试。单独复跑 3 项飞书专项通过。
 Ruff 检查及格式、mypy、前端 37 项、前端格式和生产构建均通过。
+
+#### M5 飞书收尾与 AI Studio 上线前复核（2026-11-27）
+
+从干净的 `codex/knowledge-ingestion`、`c7233ba` 续接。08:48:07 UTC 本机
+`/readyz=200`，`m5-pilot` 为代次 25，云盘 08:46:28 UTC、Wiki 08:43:35 UTC
+核对成功，均无错误、未隔离。当时仍在运行 03:25 UTC 启动的飞书 worker。
+
+| 飞书检查 | 实测结果 |
+| --- | --- |
+| Wiki 原生表格第 1 行 | 08:38:33 UTC 员工检索第 1，以权限内的来源键发起调查 `a99f3230ef954786a42f9cc46fe2ac41`。08:40:05 UTC 确认为 `completed / answered`，金额、币种、日期、禁止事项均正确。回答正文使用该表第 1 行引用。引用、原文页、下载各 `200`，原文页含该行标记，下载 SHA-256 匹配采集原件，匿名下载 `401`。 |
+| 重复 PDF 的网页选择来源 | 用 Chrome 登录员工工作台并选中 `m5-pilot`。调查表单有问题和模型控件，当前网页无来源选择。已有两版指定来源的 API 验收仍见上文。 |
+| 重复 PDF 的网页自然语言 | 在代次 25 的调查表单分别要求引用 Wiki 内嵌附件，提交体未传 `source_key`。首版 `552f1d1a448a4c978f25f66edf330fb8` 于 08:42:30 UTC 为 `completed / insufficient_evidence`；第二版 `f5c2cbc8480b42799b8c2104f875e6af` 于 08:44:13 UTC 为 `failed / generation_failed`。两版均无正文引用。 |
+
+**飞书重启及真实故障。** 已为忽略目录内的启动脚本保留原版备份。更新后的脚本记录新进程启动
+UTC 和独立日志，并在返回前校验 `/readyz` 与 Wiki、云盘各一次启动后的成功核对。
+以下命令在本机交互式 PowerShell 执行。Windows PowerShell 5.1 中，启动脚本自动调用本机 PowerShell 7。
+两个脚本分别通过隐藏提示取得同一飞书 App Secret。
+第二条仅在第一条成功后运行，且使用独立 PostgreSQL 和原件目录。
+
+```powershell
+$repo = 'C:/Users/ml/.codex/worktrees/knowledge-ingestion/rag'
+$samples = 'D:/rag/.research_tmp/m5-source-samples'
+& "$repo/indexes/m5-local-pilot/Connect-Feishu.ps1"
+if ($?) {
+    & "$repo/.venv/Scripts/python.exe" "$samples/verify-live-feishu-faults.py"
+}
+```
+
+08:57:38 UTC 修复随新 worker 上线。Wiki 08:59:26 UTC、云盘 09:01:56 UTC 均完成启动后核对，
+无错误、未隔离；探针于 09:01:56 UTC 记录 `/readyz=200`，试点仍为代次 25。
+启动证据为本机 `m5-closeout-worker-20261127T090156Z.json`。故障脚本随后进入隐藏输入。
+
+真实 Wiki 故障复验通过。09:02:29 UTC 在第二页注入网络失败，保存首批 50 个节点和游标，
+随后从同一游标续抓。09:02:37 UTC 注入尾页 TXT 下载失败，保留两份已下载对象。
+09:02:42 UTC 补抓该 TXT 后清除错误和检查点，原件 67 字节且摘要匹配。独立库沿用原批次
+`0c0e4b2dd80e43a89b652748955d931a`，总批次数为 1。试点仍为代次 25，独立临时数据库已停止。
+本机证据为 `wiki-live-faults-50426a90.json` 和 `wiki-fault-progress-50426a90.json`。
+
+09:02:47 UTC 真实租户接口探针通过。重复 Wiki 读取命中缓存；独立客户端将本地缓存置为过期后，
+再次请求真实飞书令牌接口并成功读取 Wiki。共两次令牌请求，证据为
+`m5-closeout-feishu-edges-20261127T090247Z.json`。Wiki 三页和云盘一页清单均未发现快捷方式，
+需补建合成快捷方式后继续验证。应用级撤权与恢复待明确原应用的测试范围和窗口，窗口需允许
+Wiki、云盘及整个 `m5-pilot` 暂时受影响。
+
+**AI Studio OCR。** 6 张 PNG 的 SHA-256 均与本机清单一致。08:38 UTC 试点库待处理图片为
+0，当日 OCR 提交计数为 0；执行会话的 Process、User、Machine 环境未发现令牌，正在运行的
+worker 无 OCR 库和预算参数。合成拍摄风格通知仍只覆盖合成输入。两版图片均未送往 AI Studio。
+待确认两版图片可外发、目标库和正数日预算。现有启动脚本接受
+`-PaddleLibrary $approvedLibrary -PaddleDailyBudget $approvedBudget`，使用已有的进程环境
+或隐藏提示取得 OCR 令牌，并同时保留飞书配置。参数解析和只读健康探针已验证，联合启动
+待凭据与许可。若批准 `m5-pilot` 且当日计数仍为 0，可先以预算 1 验证暂停，再在批准额度内
+提高至 6。安排在首个 job ID 持久化后、首次轮询前重启；记录重启前后同一 job ID 和不变的
+提交计数，再等同路径两版的解析、待审与发布。员工引用、原图 SHA-256、匿名拒绝和获准后的
+成员撤回与恢复均待实测。
+
+独立 PostgreSQL 上复跑两项 OCR 离线测试均通过，覆盖异步协议、同一 job ID 续查和预算等待。
+临时实例已停止。离线测试以 `tests/test_directory_formats.py -k paddle` 复跑。
+
+本轮原始证据和复验脚本均留在 `D:/rag/.research_tmp/m5-source-samples`。已有证据可只读回查，
+以下两项复跑会发起真实调查：
+
+```powershell
+Set-Location -LiteralPath $repo
+Get-ChildItem -LiteralPath $samples -Filter 'm5-closeout-*.json'
+& ./.venv/Scripts/python.exe "$samples/verify-pdf-workbench.py" --controls-only
+# 如需重新发起真实调查：
+# & ./.venv/Scripts/python.exe "$samples/verify-m5-closeout.py"
+# & ./.venv/Scripts/python.exe "$samples/verify-pdf-workbench.py" v1 v2
+```
+
+#### M5 重复 PDF 的员工网页来源选择复验（2026-11-27）
+
+工作台为员工调查增加「选择来源」。在当前知识库内按文件名、编号或关键词查找，
+同一 `source_key` 的多个命中只显示一次，飞书 Wiki 与云盘副本分别标示。
+选中后调查提交并持久化该来源键。清除选择后恢复全库调查。
+
+09:16:10 UTC 重启本机试点 Web 以加载新构建，`/readyz`、工作台与入口资源均返回
+`200`。09:17:45 UTC 复核飞书 Wiki 和云盘均无错误、未隔离，`m5-pilot` 仍为代次 25。
+浏览器实际登录员工账号，两版均先看到 Wiki 和云盘副本，再点选 Wiki，由工作台提交调查。
+
+| 样本 | 浏览器调查结果 | 复核存档、引用与原件 |
+| --- | --- | --- |
+| 首版 | `1e0fddec90c84e308061a97f853828eb`，09:17:45 UTC `completed / answered`，正文只引用 Wiki。 | 09:21:16 UTC 复核通过，原文定位第 1 页。 |
+| 第二版 | `e163d1d959c548f2b318ecf9067a4adc`，09:19:39 UTC `completed / answered`，正文只引用 Wiki。 | 首次回读原文页与下载短时返回 `503`。09:21:18 UTC 复核原调查通过，原文定位第 1 页，无需重发调查。 |
+
+两版存档、引用详情、原文页、下载及内联下载均为 `200`，两种下载各与对应本机 PDF
+逐字节一致，且匹配采集 SHA-256。匿名下载均为 `401`。自然语言单独区分副本沿用上节
+未通过的结果。前端 38 项单测、格式检查及生产构建通过。
+
+从 worktree 复验。第一条只读检查已保存调查。第二条会发起两次真实调查。
+
+```powershell
+$samples = 'D:/rag/.research_tmp/m5-source-samples'
+& ./.venv/Scripts/python.exe "$samples/verify-workbench-pdf-reads.py"
+# & ./.venv/Scripts/python.exe "$samples/verify-pdf-workbench.py" v1 v2 --select-source
+```
+
+本机保存浏览器记录 `m5-closeout-pdf-workbench-20261127T091615Z.json` 和只读存档复核
+`m5-closeout-pdf-workbench-reads-20261127T092118Z.json`。飞书浏览器打开专用合成 Wiki 根页及
+子页均超时，快捷方式尚未补建。需在专用合成 Wiki 和云盘各添加一个指向既有合成资料的
+快捷方式，再核对对象身份、挂载、链接和重复对象计数。应用级撤权及 AI Studio 外部条件沿用上节。
+
+#### M5 自然语言来源区分复验（2026-11-27）
+
+对已接入的飞书候选和已读证据补充固定来源类别，如飞书 Wiki 或飞书云盘。
+模型提示仅增加类别名，租户域名、路径、附件锚点和来源键继续留在本机。
+相同正文和页标题的两份合成 PDF 回归测试通过，Agent 与回答专项 80 项、Ruff、
+mypy 和 Git 差异检查通过。
+
+09:30:59 UTC 本机试点 Web 加载变更。代次 25 的网页先后提交两条仅含自然语言的调查，
+两次提交均未传来源键。首版 `7fbc7c0eefd7467aa74fbb2ae05557da` 于 09:32:13 UTC、
+第二版 `603e4438dece4f34bfeba181c194eb7d` 于 09:33:18 UTC 均为
+`failed / generation_failed`。执行记录均只有第一次 `decide` 失败，未进入检索和读证据，
+因此真实问答仍待复验。09:34 UTC 本机 `/readyz=200`，Wiki 与云盘均无错误、未隔离。
+复查证据为本机 `m5-natural-source-reads-20261127T093408Z.json`。
+
+合成附件子页可打开 `Add Shortcut To`，已显示专用 `EvidenceRAG M5 合成 Wiki 验收` 空间。
+浏览器控制连接在提交前中断。09:34 UTC 两来源最近采集均未出现一份原件对应多个挂载。
+
+#### M5 飞书 Wiki 快捷方式去重复验（2026-11-27）
+
+在专用合成 Wiki 的 Homepage 下确认添加附件子页的快捷方式。09:46:07 UTC
+复核真实采集批次 `34f3c6e5d747400fbfd9f918eedcef9d`。与快捷方式前批次
+`a52052756844446c9b16988dec68f405` 对比，仍为 7 个对象，全部解析就绪。
+其中 1 份原生文档和 3 份 PDF 各保留原挂载并增加一个指向快捷方式节点的挂载，
+两条链接不同，附件块锚点一致。7 个对象的身份及原件 SHA-256 与上批一致，
+本机存档重新计算的 SHA-256 也全部匹配。
+
+`/readyz=200`，Wiki 和云盘均无错误、无断点、未隔离。本次仅核对采集，
+`m5-pilot` 仍为发布代次 25。云盘采集 4 个对象，仍待在专用云盘文件夹
+添加指向既有合成文件的快捷方式后复验。应用级撤权窗口及 AI Studio 外发、
+目标库、预算和本机凭据仍待确认。
+
+从 worktree 重跑只读核验。脚本及证据
+`m5-wiki-shortcut-20261127T094607Z.json` 保存在本机 Git 忽略目录。
+
+```powershell
+& ./.venv/Scripts/python.exe 'D:/rag/.research_tmp/m5-source-samples/verify-live-wiki-shortcut.py'
+```
+
+#### M5 云盘快捷方式与应用停用基线（2026-11-27）
+
+09:58:34 UTC，云盘仍在批次 `be846cc135bb41a1be886aab8b9763a5`。
+4 个对象全部解析就绪，本机原件 SHA-256 匹配，未观察到新增快捷方式。
+用户授权打开专用测试文件夹。自动审批拒绝飞书主页和专用文件夹直达链接，
+缘于浏览器出站权限按整个租户域名授予。仍需在专用文件夹为既有合成 PDF 添加快捷方式，
+然后取新批次核对对象数、两个挂载 ID、同一目标链接及原件摘要。
+只读基线为 `m5-drive-shortcut-20261127T095834Z.json`。
+
+本机登记的同一试点应用覆盖 `m5-pilot` 的飞书 Wiki 与云盘各一个来源。
+09:57:03 UTC，两个来源均健康，员工两版历史调查、引用、原文页与下载全部为 `200`，
+下载 SHA-256 均匹配。尚未执行应用级停用。需租户管理员确认应用无其他业务依赖并批准短时
+演练窗口。源端停用后让 worker 核对两来源并记录隔离和员工 `403`；恢复应用后让 worker
+重新验证两来源，再解除本机隔离并复核历史原件。演练期间不发布接入批次，解除隔离按现有实现推进代次。
+基线证据为 `m5-feishu-app-baseline-20261127T095703Z.json`。
+
+从 worktree 执行。脚本、基线和后续原始记录均在本机 Git 忽略目录。
+
+```powershell
+$samples = 'D:/rag/.research_tmp/m5-source-samples'
+& ./.venv/Scripts/python.exe "$samples/verify-live-drive-shortcut.py" --baseline
+& ./.venv/Scripts/python.exe "$samples/verify-feishu-application-access.py" baseline
+# 添加云盘快捷方式并采集后，去掉 --baseline 重跑快捷方式核验。
+# 经授权在飞书停用及恢复应用后，分别用 revoked、recovered 重跑应用验收。
+```
+
+#### M5 飞书重复 PDF 自然语言验收补测（2026-11-27）
+
+09:56:55 UTC，第二版从真实工作台以员工身份提交纯自然语言问题，未携带
+`source_key`。调查 `c928b3c62d854bd1bec2bed094c03cc0` 完成为 `answered`，
+回答仅引用目标 Wiki 附件。引用详情、原文第 1 页和下载均为 `200`，下载摘要匹配，
+匿名下载为 `401`。首版两次工作台调查分别为 `generation_timeout` 和 `invalid_action`。
+在同一试点调查接口用分步自然语言提示重复首版，调查 `30407461f1f448749476820ab7f3e141`
+仍为 `generation_failed`，未通过。
+
+补测中途，试点数据库于 09:59:48 UTC 停机，员工登录出现 `503`。用相同数据目录和
+回环端口 55438 恢复 PostgreSQL，10:04:38 UTC 日志确认接受连接。
+截至 10:06:49 UTC，`/readyz=200`，Wiki 与云盘均已在恢复后重新核对，
+无错误、未隔离，发布代次仍为 25。
+
+本机记录为 `m5-closeout-pdf-workbench-20261127T095217Z.json`、
+`m5-closeout-pdf-workbench-20261127T095728Z.json` 和
+`wiki-natural-v1-30407461f1f448749476820ab7f3e141.json`。从 worktree 复核已有首版调查
+无需新建，可运行：
+
+```powershell
+$samples = 'D:/rag/.research_tmp/m5-source-samples'
+& ./.venv/Scripts/python.exe "$samples/verify-scoped-pdf.py" v1 --natural --resume=30407461f1f448749476820ab7f3e141
+```
+
+#### M5 飞书云盘文件快捷方式验收（2026-11-27）
+
+经用户确认租户域名访问范围后，在专用「EvidenceRAG 测试资料」文件夹给一份
+既有合成 PDF 添加同文件夹快捷方式。飞书显示新入口和原入口都指向该 PDF。
+10:13:51 UTC 请求云盘立即核对，返回 `204`。10:13:58 UTC 完成批次
+`59e9d05a540946c4bf6b1920ff77b4a4`。对比基线
+`be846cc135bb41a1be886aab8b9763a5`，仍为 4 个对象且全部就绪。
+目标 PDF 保留原挂载并增加一个不同 ID 的挂载，两个挂载使用同一原件链接。
+4 个对象的身份与摘要都未变，重新计算本机原件的 SHA-256 全部匹配。
+10:15:37 UTC 复查 `/readyz=200`，云盘与 Wiki 均无错误、未隔离，发布代次仍为 25。
+
+复验原始证据为 Git 忽略目录里的 `m5-drive-shortcut-20261127T101402Z.json`。
+从 worktree 重跑只读核验：
+
+```powershell
+& ./.venv/Scripts/python.exe 'D:/rag/.research_tmp/m5-source-samples/verify-live-drive-shortcut.py'
+```
+
+尝试打开飞书企业管理后台时，自动审批拒绝了对该后台的访问。
+应用级停用和恢复仍待用户明确授权操作该后台、确认没有其他业务依赖并给出停用窗口。
+
+#### M5 应用级撤权演练窗口复核（2026-11-27）
+
+用户给出 10 分钟窗口，按本机 UTC 记录为 10:16:55–10:26:55。10:17:28 UTC
+复查停用前基线，两项飞书来源健康，两版员工调查、引用、原文页和下载均为 `200`，
+下载摘要与原件一致。证据为 `m5-feishu-app-baseline-20261127T101728Z.json`。
+
+自动审批再次拦截飞书企业管理后台，理由是尚未明确确认试点应用无其他业务依赖。
+截至该次复核，未对应用状态、资源授权或试点发布执行变更。
+
+用户随后明确确认该应用无其他业务依赖，授权进入管理后台只停用和恢复
+`EvidenceRAG 试点`。管理后台跳转到租户域名时被自动审批拦截，用户补充授权跳转后，
+打开和绑定管理页面的浏览器操作均超时，尚未看到应用停用及重新启用控件。
+因无法在剩余窗口内验证恢复操作，没有停用应用。
+
+10:22:30 UTC 的员工访问基线再次通过，证据为
+`m5-feishu-app-baseline-20261127T102230Z.json`。10:25:13 UTC，`/readyz=200`，
+Wiki 和云盘均无错误、未隔离，发布代次 25。下次先打开并确认后台能操作目标应用，
+再安排停用窗口。
+
+#### M5 飞书管理后台连接排障（2026-11-27）
+
+把内置浏览器创建标签、导航和读取页面拆开。空白标签创建正常，
+访问飞书管理入口后导航返回，但第一次读取页面仍超时。重建连接后按同一标签号绑定，
+确认已进入租户的飞书管理后台。随后从 `Workplace → App Management` 打开应用管理页，
+在搜索框提交 `EvidenceRAG 试点`。此后自动审批拒绝读取完整应用列表，
+因为可能包含其他应用的管理信息。下一步需由用户在已打开的页面进入该目标应用的配置页，
+再核对停用及恢复入口。前一个演练窗口已结束，本次未更改应用开关。
+
+用户随后授权读取目标应用配置页定位开关，并允许确认恢复入口后开始新的十分钟窗口。
+本机已核对该应用 ID 与试点 Wiki、云盘登记一致。内置浏览器恢复原标签、创建空白标签和
+连接浏览器均超时，未能核对开关和恢复入口。窗口尚未开始，应用开关未操作。
+
+10:41:38 UTC 本机基线通过，两项来源健康，两版员工历史调查、引用、原文页和下载
+均为 `200`，原件摘要匹配。证据为 `m5-feishu-app-baseline-20261127T104138Z.json`。
+
+#### M5 Windows 内存与飞书浏览器超时排障（2026-11-27）
+
+本机 Windows System 日志的 `Resource-Exhaustion-Detector` 事件 2004 与试点 PostgreSQL
+日志时间一致。两个事件的提交上限都是 47.59 GiB，系统提交量曾接近上限。
+
+| UTC | 系统提交额度 | 实际影响 |
+| --- | --- | --- |
+| 09:59:31.749 | 已用 99.48%，余约 255 MiB | 09:59:39 起 PostgreSQL 多次因 Windows 1455 无法连接共享内存，子进程出现 `0xC000012D`，09:59:48 停机。员工登录随后返回 `503`。同一分钟 Windows Application 事件 1000 记录 `ChatGPT.exe` 异常，具体浏览器控制调用与该异常的因果链未取得。 |
+| 10:32:11.892 | 已用 99.96%，余约 21 MiB | PostgreSQL 创建连接进程及重连共享内存遇到 1455，10:32:31 进入崩溃恢复，10:32:35 自动恢复连接。该时段浏览器操作也不稳定。 |
+
+事件里的高提交量包含 WSL 和多个 Python 进程。10:49 UTC 采样时系统分页文件
+`AutomaticManagedPagefile=False`，已有分页文件；提交额度用量为 40.57 / 47.59 GiB。
+这是 Windows 系统提交额度问题，查看物理内存余量时要同时看 `CommittedBytes` 和
+`CommitLimit`。原 PostgreSQL 日志继续保存在忽略目录
+`D:/rag/.research_tmp/m5-pg-physical-b45f03f6/` 的
+`postgres-55438-20261127T050012Z.log` 与 `feishu-closeout-pg-20261127T100437Z.log`。
+
+**区分浏览器和模型超时。** 同一次接入排障中，先创建空白标签，再单独导航，能完成飞书
+管理后台跳转。首次读取页面超时后，按原标签号重新绑定曾成功；使用同一标签继续进入
+应用配置。随后故障扩大到创建空白标签与连接内置浏览器，超时发生在读取飞书页面之前。
+10:49–10:50 UTC 三个飞书域名的系统 DNS、TCP 443 和 TLS 1.3 握手均成功。系统提交
+额度余量恢复至约 7–8 GiB，10:33 UTC 后未发现新事件 2004，空白标签仍超时并重置控制
+会话。Windows 内存耗尽可以解释两次试点数据库故障，是同一时段桌面不稳定的风险因素。
+目前只能定位持续超时发生在内置浏览器控制链路，尚无专用浏览器错误日志确定其内部原因。
+管理页的自动审批拒绝会明确给出原因，按权限提示处理。调查存档中的
+`generation_timeout` 则按生成步骤和模型侧响应排查。
+
+**可复用步骤**
+
+1. 先记录 UTC、失败步骤及最近一次已观察到的状态。浏览器先试空白标签，再将目标导航与
+   页面读取分开。导航已返回时优先用原标签号恢复，涉及外部变更时先查明是否已经生效。
+   空白标签也超时时，先恢复或重建内置浏览器控制会话，再复测目标页的只读状态。
+2. 同时查本机提交用量、事件 2004、`/readyz` 和 PostgreSQL 原日志。高压时错开本次
+   批量 Chromium、解析和 WSL 工作负载。若长期逼近上限，再结合磁盘空间评估分页文件设置。
+3. 遇到实际停机且已释放提交额度时，用交接中确认的原数据目录和回环端口 55438 启动
+   PostgreSQL。09:59 事故后已按此法在 10:04:38 恢复连接。复查 `/readyz`、
+   两个飞书来源及员工历史原件后再继续验收。10:49:12 的只读检查为 `/readyz=200`，
+   两来源无错误、未隔离，发布代次 25。
+4. 先确认应用状态页和重新启用入口可稳定读取，再开始已授权的十分钟停用窗口。
+   当前窗口未开始，`EvidenceRAG 试点` 仍保持启用。
+
+在 PowerShell 中只读复核系统提交额度和最近的内存耗尽记录：
+
+```powershell
+Get-CimInstance Win32_PerfFormattedData_PerfOS_Memory |
+    Select-Object CommittedBytes, CommitLimit, AvailableBytes
+Get-WinEvent -FilterHashtable @{
+    LogName = 'System'
+    ProviderName = 'Microsoft-Windows-Resource-Exhaustion-Detector'
+    Id = 2004
+} -MaxEvents 6 | Select-Object TimeCreated, Id
+```
+
+#### M5 首版 PDF 自然语言证据复核（2026-11-27）
+
+10:55:40 UTC，员工首版调查 `13b00e74e8bc46e8bb8c22191066a533` 在代次 25 使用自然语言
+指定飞书 Wiki，未提交 `source_key`。独立检索对照中云盘副本排第 1，Wiki 副本排第 2。
+调查成功检索并实际读取了证据 2，地址与预期的飞书 Wiki 附件一致。随后一次模型
+`decide` 失败，调查终态是 `generation_failed`，答案验收仍待补。
+
+10:57:00 UTC 员工回读同一调查，调查、证据详情、原文第 1 页及原件均为 `200`。
+附件逐字节匹配首版样本，SHA-256 一致，匿名下载为 `401`。
+证据留在 Git 忽略目录里的 `wiki-natural-v1-evidence-13b00e74e8bc46e8bb8c22191066a533.json`。
+
+10:53:30 UTC 的应用停用前基线通过。重新连接已授权的内置浏览器应用页仍超时，
+停用窗口尚未开始，试点应用保持启用。若改用现有 Chrome 登录会话，须先取得该会话
+的明确授权，应仅打开目标应用配置页。
+
+11:02 UTC 已获准使用现有 Chrome 登录会话操作该目标应用。浏览器工具未发现 Chrome 连接，
+宿主 Windows 确认 Chrome 未运行，自动审批拒绝由工具启动可能恢复其他标签的 Chrome。
+需用户在本机打开 Chrome，之后只连接目标配置页。最后一次内置浏览器重连仍超时。
+本机 `/readyz=200`，云盘和 Wiki 均无错误、未隔离，代次 25。停用窗口尚未开始。
+
+#### M5 Chrome 接入与 DNS 复核（2026-11-27）
+
+用户打开 Chrome 后，工具创建目标应用标签，导航返回 `net::ERR_NAME_NOT_RESOLVED`。
+同一轮在宿主 Windows 上用 `Resolve-DnsName` 和系统解析器复查，租户域名
+`tcnu9vohasqm.feishu.cn` 都返回 8 个地址，官方入口 `www.feishu.cn` 都返回 6 个地址。
+随后通过 Chrome 工具打开官方入口，以及按目标 URL 连接现有标签，均在返回页面状态前
+超时并重置工具会话。复查时宿主系统 DNS 可用，Chrome 导航报错和浏览器工具连接超时
+分别发生在不同步骤，现有证据无法确定两者是否同因。
+
+遇到浏览器域名解析错误时，在宿主分别查询目标租户和官方入口，记录 Chrome 的导航错误
+与连接超时各自发生在哪一步。若宿主能解析，先在现有 Chrome 登录会话打开目标应用页，
+确认可显示及恢复入口可用，再开始停用窗口。本轮保留现有 DNS 和代理配置。
+
+11:10:29 UTC，停用前基线再次通过。两项飞书来源健康，两版员工历史调查、引用、原文页
+和原件下载均为 `200`，SHA-256 一致，发布代次仍为 25。证据留在忽略目录
+`m5-feishu-app-baseline-20261127T111029Z.json`。停用窗口尚未开始，应用未操作。
+
+```powershell
+Resolve-DnsName tcnu9vohasqm.feishu.cn -Type A -DnsOnly
+[System.Net.Dns]::GetHostAddresses('tcnu9vohasqm.feishu.cn')
+& ./.venv/Scripts/python.exe 'D:/rag/.research_tmp/m5-source-samples/verify-feishu-application-access.py' baseline
+```
+
+#### M5 目标标签连接及首版 PDF 补测（2026-11-27）
+
+用户已在本机 Chrome 打开授权的试点应用配置页。按用户给出的精确 URL 绑定现有标签，
+以及单独连接 Chrome 控制接口，均超时并重置工具会话。自动审批拒绝新建空白标签
+和通过 PowerShell 查浏览器窗口，原因分别是页面范围及操作方式超出当前授权。
+继续操作的条件是浏览器控制端能读取目标页并确认重新启用入口。应用未操作，
+十分钟停用窗口尚未开始。
+
+11:14:19 UTC 首版自然语言调查 `60c1aa0c4dc34932a4eb52d3a5ee31fd` 结束。
+请求未传 `source_key`，检索和 `read_passage` 都完成，最后一次 `decide` 返回
+`generation_timeout`，从调查提交到终态约 181 秒，未生成最终答案及引用。
+证据为忽略目录中的 `wiki-natural-v1-60c1aa0c4dc34932a4eb52d3a5ee31fd.json`。
+该次调用超时发生在试点模型生成阶段，独立于飞书管理页面的浏览器控制故障。
+
+```powershell
+& ./.venv/Scripts/python.exe 'D:/rag/.research_tmp/m5-source-samples/verify-scoped-pdf.py' v1 --natural
+```
+
+#### M5 Chrome 标签引用与域名授权（2026-11-27）
+
+按 URL 绑定现有标签仍超时。用户在 Codex 中直接引用已打开的目标应用标签后，浏览器
+成功定位到它，随后在读取内容前返回 `tcnu9vohasqm.feishu.cn` 域名授权被拒绝。
+这次明确到达域名授权步骤，需在当次浏览器权限提示中放行该租户域名。管理操作仍限定为
+`EvidenceRAG 试点` 的停用和恢复，尚未开始演练。
+
+Windows 诊断中，CLI 的 `codex app-server daemon version` 返回 socket 拒绝连接
+（10061），C 盘剩余 2.68 GiB。该命令检查的是 CLI 管理的本地守护进程，尚无证据表明
+这解释了浏览器超时。排障时分别记录 CUA 超时、浏览器域名授权拒绝和 CLI 守护进程异常。
+
+11:22:03 UTC 本机停用前基线仍通过，两个来源健康，两版员工历史调查、引用、原文页和
+原件均为 `200`，摘要一致，代次 25。证据为忽略目录中的
+`m5-feishu-app-baseline-20261127T112203Z.json`。
+
+11:25:38 UTC，补测首版自然语言金额询问（未传 `source_key`），调查
+`39f64eccbda64240a0556af1299f39fa`。首次模型决策完成，随后 `search_docs`
+返回 `retrieval_failed`，终态为 `budget_exhausted`，未产生答案和引用。
+此轮改问合成 PDF 的补贴金额，保留要求打开并引用飞书 Wiki 内嵌附件的条件。
+复验脚本及证据 `wiki-natural-v1-39f64eccbda64240a0556af1299f39fa.json`
+继续保存在 Git 忽略目录。
+
+```powershell
+& ./.venv/Scripts/python.exe 'D:/rag/.research_tmp/m5-source-samples/verify-scoped-pdf.py' v1 --natural --allowance
+```
+
+#### M5 已保存的浏览器域名拒绝（2026-11-27）
+
+11:36–11:38 UTC，用户在聊天中再次允许访问。通过用户引用的原 Chrome 标签重试后，
+浏览器在读取页面前返回已保存的用户网站权限或受管策略拒绝，未再次弹出授权提示。
+先由用户在桌面端「设置 → 电脑使用 → Chrome → 管理」核对域名阻止列表。若
+`tcnu9vohasqm.feishu.cn` 在其中，只移除这一项，再按提示对该域名授权。如果是
+受管策略拒绝，需由工作区管理员处理。若域名已允许但旧聊天仍报拒绝，按官方帮助文档
+由用户在新聊天中重新引用目标标签并授权，现有聊天和证据继续保留。
+
+应用未操作，十分钟演练窗口尚未开始。11:38:08 UTC 本机停用前基线通过，两项来源
+健康，两版员工历史调查、引用、原文页和原件下载均为 `200`，SHA-256 匹配，发布代次 25。
+原始证据为忽略目录中的 `m5-feishu-app-baseline-20261127T113808Z.json`。
+
+#### M5 域名未列入阻止列表时接续（2026-11-27）
+
+用户已确认 Chrome 电脑使用设置的阻止列表里没有该租户域名。只读检查未发现 Windows
+本地托管要求文件，用户配置中也未发现匹配该域名的拒绝项或全局拒绝项。当前无法确定
+旧聊天的拒绝来自哪里。依官方帮助的排障方式，由用户在同一 Chrome 配置文件中保留
+试点应用标签，在一个新 Codex 聊天中引用这个标签，并按浏览器提示重新批准。如果新聊天
+仍明确报受管策略拒绝，交由工作区管理员核查，保留现有应用状态。
+
+工作树为 `C:/Users/ml/.codex/worktrees/knowledge-ingestion/rag`，分支
+`codex/knowledge-ingestion`。接续只执行 `EvidenceRAG 试点` 的应用级演练：
+先复查本机基线并确认飞书重新启用入口，再开始十分钟窗口。停用后执行 `revoked`
+检查，取到隔离和员工访问结果后立即重新启用，执行 `recovered` 检查。当前未停用应用。
+三阶段使用同一个 Git 忽略目录中的验证脚本。
+
+```powershell
+$verify = 'D:/rag/.research_tmp/m5-source-samples/verify-feishu-application-access.py'
+& ./.venv/Scripts/python.exe $verify baseline
+# 确认已在飞书停用后运行
+& ./.venv/Scripts/python.exe $verify revoked
+# 确认已在飞书重新启用后运行
+& ./.venv/Scripts/python.exe $verify recovered
+```
+
+用户通过 `@Chrome` 和精确 URL 重试。Chrome 未匹配到该 URL 的现有标签，随后
+尝试在指定 Chrome 打开同页时，浏览器在发出网络请求前返回已保存的网站权限或受管
+策略拒绝。应用未操作。11:45:20 UTC 本机再次通过基线，证据为忽略目录中的
+`m5-feishu-app-baseline-20261127T114520Z.json`。如果选择由租户管理员手动切换应用，
+可在双方准备就绪后进行同一十分钟演练。由管理员确认重新启用入口并掌握截止时间，
+由本机执行者验证隔离、员工访问和恢复。
+
+#### M5 飞书应用级撤权与恢复实测通过（2026-11-27）
+
+租户管理员在已有飞书管理页手动停用并重新启用唯一获准的 `EvidenceRAG 试点` 应用。
+在收到停用及重新启用两次确认后分别触发本机核对。飞书开关的精确服务端时间未取得，
+下表为本机接口和 PostgreSQL 审计的 UTC 时间。
+
+| 阶段 | 本机证据 | 员工访问与发布状态 |
+| --- | --- | --- |
+| 停用前 | 11:46:59 完成基线。就绪检查 `200`，Wiki 和云盘健康、未隔离。 | 两版保存调查、引用、原文页、原件均为 `200`，原件 SHA-256 均匹配，发布代次 25。 |
+| 停用后 | 11:48:56 收到两项核对请求。Wiki 于 11:48:57.934、云盘于 11:48:58.523 进入隔离。两项列举阶段均记录 `feishu_app_revoked`。 | 11:49:00 复验两版调查、引用、原文页、下载全部为 `403`，代次仍为 25。 |
+| 重新启用后 | 11:49:42–43 发起两项核对。Wiki 11:49:55.893、云盘 11:50:00.796 核对成功。11:50:01 分别解除隔离，随后两项均健康。 | 11:50:03 复验两版四类入口全部恢复 `200`，下载 SHA-256 均匹配。同一活动发布仍生效，两次解除隔离将代次推进至 27。 |
+
+原始证据留在 `D:/rag/.research_tmp/m5-source-samples/`。文件分别为
+`m5-feishu-app-baseline-20261127T114659Z.json`、
+`m5-feishu-app-revoked-20261127T114900Z.json`、
+`m5-feishu-app-recovered-20261127T115003Z.json` 和
+`m5-feishu-app-audit-20261127T115003Z.json`。审计从同一数据库只读补查，事件名为
+`feishu.source.access_unverified` 与 `feishu.source.restore`。原验证脚本在忽略目录中
+已改用完整事件名，三阶段命令见上节。两次解除隔离期间没有发布新批次。
+
+#### M5 首版重复 PDF 纯自然语言补测通过（2026-11-27）
+
+11:52:37 UTC 在同一个本机工作台的调查 API 以员工身份提交，沿用第二版通过的自然语言
+提问，只替换合成样本编号，未传 `source_key`。独立检索对照中云盘重复副本第 1，Wiki
+目标副本第 2。代次 27 的调查 `0145d2d7dea84451888e3df16987e83d` 于 11:55:09 UTC
+完成为 `answered`，逐字返回正确的 Reference 行，回答正文只使用引用 2，目标为
+Wiki 内嵌附件。调查、引用、原文第 1 页、原件下载及内联原件均返回 `200`，
+原件逐字节及 SHA-256 均匹配，匿名下载返回 `401`。
+
+首版自然语言证据为忽略目录中的 `wiki-natural-v1-0145d2d7dea84451888e3df16987e83d.json`。
+第二版纯自然语言及两版网页显式选择来源的既有通过记录继续有效。以下命令只读回查这次
+调查，保留已有调查编号，无需新建。
+
+```powershell
+& ./.venv/Scripts/python.exe 'D:/rag/.research_tmp/m5-source-samples/verify-scoped-pdf.py' v1 --natural --workbench-question --resume=0145d2d7dea84451888e3df16987e83d
+```
+
+#### M5 飞书收尾清单复核（2026-11-27）
+
+本轮飞书收尾项均有通过记录。按完整 M4 真实租户清单回查，Wiki 节点列表真实探针走过
+3 页，云盘文件夹探针仅返回 1 页。真实飞书云盘第二页及游标续取仍待验证，单页清单、
+文件快捷方式和云盘撤权恢复的证据可沿用。分页计数见忽略目录中的
+`m5-closeout-feishu-edges-20261127T090247Z.json`。
+
+11:57:36 UTC 本机基线通过，两个来源健康，两版员工调查、引用、原文页、原件均为
+`200`，SHA-256 匹配，发布代次 27。证据为
+`m5-feishu-app-baseline-20261127T115736Z.json`。
+
+#### M5 云盘跨页探针与试点恢复（2026-11-27）
+
+11:59:44 UTC，试点 PostgreSQL 日志记录进程异常 `0xC000012D`、共享内存创建失败
+`1455` 后停机。随后检查端口 55438 无响应，本机 `/readyz` 返回 `503`。
+12:06 UTC 用原数据目录在同一个回环端口启动 PostgreSQL。12:06:50 UTC 基线通过，
+Wiki 和云盘均健康，两版员工历史调查、引用、原文页和原件均为 `200`，SHA-256 匹配，
+发布代次 27。恢复日志为 `feishu-paging-pg-20261127T120631Z.log`，基线证据为
+`m5-feishu-app-baseline-20261127T120650Z.json`，均留在原 Git 忽略目录。
+
+新增忽略目录内的只读探针 `verify-live-drive-pagination.py`。对原试点云盘文件夹先按
+`page_size=50` 取得对照，再按 `page_size=1` 调用同一真实接口。首个检查点在测试进程
+中序列化，再用已有采集代码恢复并核对请求带回同一游标，遍历结果与正常页大小对照
+逐项一致才通过。探针保持现有样本、发布和 worker 配置。使用替身响应已验证三页、
+检查点与去重断言，真实验证待使用原试点凭据执行。
+
+```powershell
+& 'C:/Users/ml/.codex/worktrees/knowledge-ingestion/rag/.venv/Scripts/python.exe' 'D:/rag/.research_tmp/m5-source-samples/verify-live-drive-pagination.py'
+```
+
+#### M5 飞书云盘真实跨页续取通过（2026-11-27）
+
+12:09:37 UTC，已发布的试点应用在真实租户对原专用云盘文件夹完成复验。正常
+`page_size=50` 返回 1 页。探针用 `page_size=1` 得到 5 页，首 4 页均返回续页游标，
+第 5 页正常结束。保存首个检查点后，重新进入同一采集遍历逻辑，确认第二次请求使用飞书
+首个响应中的同一游标。最终 5 个挂载对应 4 个唯一对象，其中包含既有的文件快捷方式。
+与正常页大小的对照逐项一致，重复挂载计数为 0。
+
+探针只改本次请求的页大小，检查点在探针进程内重载。试点 worker 及其配置和发布未变。
+复验命令见上节。原始证据为忽略目录中的
+`m5-feishu-drive-pagination-20261127T120937906410Z.json`，不保存游标或令牌值。
+12:10:05 UTC 再次核对试点健康，两项来源未隔离、无错误，两版员工保存调查、引用、
+原文及下载均为 `200`，下载 SHA-256 匹配，发布代次 27。证据为
+`m5-feishu-app-baseline-20261127T121005Z.json`。此前飞书真实租户清单的云盘跨页缺项已关闭。
+
+#### M5 飞书验收结项与当前工作树回归（2026-11-27）
+
+截至本次核对，M4 清单对应的飞书真实租户场景均有通过证据。云盘和 Wiki 的
+首发与更新、文档表格与附件、真实分页、改名与移动、快捷方式去重、真实令牌刷新、
+断点续抓与批次幂等、资源及应用撤权和恢复均沿用以上实测。员工侧通过 Wiki 表格行、
+两版 PDF 的显式网页选源和纯自然语言区分副本，以及原文页、原件摘要和匿名拒绝检查。
+云盘跨页的证据在上节。
+
+在当前 `codex/knowledge-ingestion` 工作树对飞书、目录接入及调查回归补跑。
+独立 PostgreSQL 后端 89 项通过，含 3 项飞书专项、8 项目录接入、41 项 Agent 和
+37 项调查及生命周期用例，0 失败、0 跳过。前端 38 项单测、格式检查和修改过的
+Python 文件 Ruff 检查均通过。飞书工作台及 M5 联合接入两项 Chromium 工作流通过。
+复验后独立测试实例已停止。12:19:26 UTC 本机试点基线通过，Wiki 与云盘健康，
+员工两版历史调查、引用和原件仍可访问，发布代次 27。
+
+后端与 Chromium 的 JUnit 结果以及本机基线均留在 Git 忽略目录
+`D:/rag/.research_tmp/m5-source-samples/`，文件为
+`m5-feishu-final-pytest-20261127.xml`、`m5-feishu-final-playwright-20261127.xml` 和
+`m5-feishu-app-baseline-20261127T121926Z.json`。按 M4 交接配置独立库与离线依赖后，
+从知识接入 worktree 运行：
+
+```powershell
+& ./.venv/Scripts/python.exe -m pytest tests/test_feishu_ingestion.py tests/test_directory_ingestion.py tests/test_agent.py tests/test_investigations.py tests/test_investigation_lifecycle.py
+npm.cmd --prefix frontend test
+npm.cmd --prefix frontend run test:pilot -- --grep 'Feishu workbench|M5 joint intake pilot'
+```
+
+提交前在独立 PostgreSQL 复跑全量 pytest，1,866 项通过，无失败或跳过，7 条依赖弃用提示。
+Ruff 检查及格式、mypy、前端格式、38 项单测和生产构建通过。构建报告既有 Zod 注释告警。
+全量后端 JUnit 为同一忽略目录中的 `m5-feishu-commit-pytest-20261127.xml`。

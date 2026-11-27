@@ -547,6 +547,46 @@ main {
 .scenario-control .select-trigger:hover {
   background: var(--hover);
 }
+.investigation-source,
+.source-search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.investigation-source {
+  margin-bottom: 8px;
+}
+.source-selected {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+  font-size: 12px;
+}
+.source-search input {
+  flex: 1;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  color: var(--text);
+  background: var(--surface);
+}
+.source-options {
+  display: grid;
+  gap: 6px;
+  margin-top: 12px;
+  padding: 0;
+  list-style: none;
+}
+.source-options .button {
+  width: 100%;
+  justify-content: flex-start;
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 .input-wrap {
   border: 1px solid var(--line-strong);
   border-radius: 8px;

@@ -101,6 +101,58 @@ def test_can_read_second_candidate_without_renumbering() -> None:
     assert outcome.status == "answered" and outcome.evidence[0].citation_id == 2
 
 
+def test_feishu_copies_have_source_kinds_without_provider_identifiers() -> None:
+    class Copies(FakeRetriever):
+        def retrieve(self, query: str) -> OnlineRetrievalResult:
+            rows = []
+            for rank, route in enumerate(("file", "wiki"), 1):
+                row = ranked("同一份合成 PDF", rank=rank, doc_id=route)
+                passage = replace(
+                    row.passage,
+                    source_key=f"directory-pilot:{route}:opaque-key",
+                    metadata={
+                        "heading_path": "第 1 页",
+                        "source_url": f"https://tenant.feishu.cn/{route}/opaque-token",
+                    },
+                )
+                rows.append(replace(row, passage=passage))
+            return replace(super().retrieve(query), passages=tuple(rows))
+
+    agent, generator = make_agent(
+        SEARCH,
+        {"action": "read_passage", "evidence_id": 2},
+        {
+            "action": "answer",
+            "answer": {"answerable": True, "blocks": [{"text": "合成回答", "citations": [2]}]},
+        },
+        fake=Copies(),
+    )
+    assert agent.run("请引用飞书 Wiki 副本").blocks[0].citations == (2,)
+    assert generator.calls[1]["candidates"] == [
+        {
+            "id": 1,
+            "title": "第 1 页",
+            "preview": "同一份合成 PDF",
+            "source_kind": "飞书云盘 (Feishu Drive)",
+        },
+        {
+            "id": 2,
+            "title": "第 1 页",
+            "preview": "同一份合成 PDF",
+            "source_kind": "飞书 Wiki (Feishu Wiki)",
+        },
+    ]
+    assert generator.calls[2]["evidence"] == [
+        {
+            "id": 2,
+            "title": "第 1 页",
+            "text": "同一份合成 PDF",
+            "source_kind": "飞书 Wiki (Feishu Wiki)",
+        },
+    ]
+    assert "opaque-" not in json.dumps(generator.calls)
+
+
 @pytest.mark.parametrize(
     "actions,status",
     [

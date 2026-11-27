@@ -47,6 +47,7 @@ import { DecisionDetails } from './components/DecisionDetails';
 import { SessionGate, type WorkbenchSession } from './components/SessionGate';
 import { LibraryImportButton } from './components/LibraryImport';
 import { InvestigationControls } from './components/InvestigationControls';
+import { InvestigationSourcePicker } from './components/InvestigationSourcePicker';
 import { ExecutionGraph } from './components/ExecutionGraph';
 import {
   accessLost,
@@ -57,6 +58,7 @@ import {
   getCitation,
   listRuns,
   watchRun,
+  type InvestigationSource,
 } from './lib/api';
 import { playDemo, scenarios, resumableDemo, advanceDemo, type ScenarioId } from './lib/demo';
 import {
@@ -161,6 +163,7 @@ function Workbench({ shared }: { shared?: WorkbenchSession }) {
   });
   const [scenario, setScenario] = useState<ScenarioId>('answered');
   const [query, setQuery] = useState<string>(shared ? '' : scenarios[0].question);
+  const [investigationSource, setInvestigationSource] = useState<InvestigationSource>();
   const [runs, setRuns] = useState<Run[]>([]);
   const [selectedRun, setSelectedRun] = useState<string>();
   const [selectedCall, setSelectedCall] = useState<string>();
@@ -183,9 +186,9 @@ function Workbench({ shared }: { shared?: WorkbenchSession }) {
   const [creating, setCreating] = useState(false);
   const [createError, setCreateError] = useState('');
   const [pendingControls, setPendingControls] = useState(0);
-  const createRequest = useRef<{ query: string; model?: string; id: string } | undefined>(
-    undefined,
-  );
+  const createRequest = useRef<
+    { query: string; model?: string; sourceKey?: string; id: string } | undefined
+  >(undefined);
   const formRef = useRef<HTMLFormElement>(null);
   const timelineRef = useRef<HTMLDivElement>(null);
   const executionRef = useRef<HTMLElement>(null);
@@ -403,13 +406,16 @@ function Workbench({ shared }: { shared?: WorkbenchSession }) {
       setCreating(true);
       setCreateError('');
       const question = query.trim();
+      const sourceKey = investigationSource?.key;
       if (
         createRequest.current?.query !== question ||
-        createRequest.current?.model !== selectedModel?.id
+        createRequest.current?.model !== selectedModel?.id ||
+        createRequest.current?.sourceKey !== sourceKey
       )
         createRequest.current = {
           query: question,
           model: selectedModel?.id,
+          sourceKey,
           id: crypto.randomUUID(),
         };
       const controller = new AbortController();
@@ -421,6 +427,7 @@ function Workbench({ shared }: { shared?: WorkbenchSession }) {
           createRequest.current.id,
           controller.signal,
           libraryId,
+          sourceKey,
         );
         if (controller.signal.aborted) return;
         acceptPersistent(persistentRun(saved));
@@ -428,6 +435,7 @@ function Workbench({ shared }: { shared?: WorkbenchSession }) {
         setSelectedCall(undefined);
         setSourceId(undefined);
         setQuery('');
+        setInvestigationSource(undefined);
         createRequest.current = undefined;
       } catch (error) {
         if (controller.signal.aborted) return;
@@ -556,6 +564,7 @@ function Workbench({ shared }: { shared?: WorkbenchSession }) {
     setSelectedRun(undefined);
     setSelectedCall(undefined);
     setSourceId(undefined);
+    setInvestigationSource(undefined);
     setQuery(mode === 'demo' ? scenarios.find((s) => s.id === scenario)!.question : '');
   }
   async function copyAnswer() {
@@ -998,6 +1007,15 @@ function Workbench({ shared }: { shared?: WorkbenchSession }) {
                           options={scenarios.map((s) => ({ value: s.id, label: s.name }))}
                         />
                       </div>
+                    )}
+                    {shared && caps?.agent_persistence && (
+                      <InvestigationSourcePicker
+                        libraryId={shared.libraryId}
+                        selected={investigationSource}
+                        disabled={busy || connection !== 'ready'}
+                        onSelect={setInvestigationSource}
+                        onAccessLost={shared.onAccessLost}
+                      />
                     )}
                     <div className="input-wrap">
                       <label className="sr-only" htmlFor="query">
