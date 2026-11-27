@@ -281,7 +281,7 @@ def _assert_checkpoint_originals(pg_database: Postgres, directory: DirectoryInge
             entry.verify(directory.originals)
 
 
-def test_feishu_page_and_download_resume(pg_database: Postgres, tmp_path: Path) -> None:
+def test_feishu_page_and_download_resume(pg_database: Postgres, tmp_path: Path) -> None:  # noqa: PLR0915 - one checkpoint lifecycle
     _, actor = _actor(pg_database)
     directory = DirectoryIngestion(ReleaseRegistry(pg_database), tmp_path / "originals")
     remote = FakeFeishu()
@@ -332,6 +332,17 @@ def test_feishu_page_and_download_resume(pg_database: Postgres, tmp_path: Path) 
     review = directory.review(actor, LIBRARY, result["id"], table["ordinal"])
     assert "tab01!A2:B2" in document_view(review, "./original").body.decode()
     assert "¥120.50" in review["parsed_text"]
+
+    # Replaying a failed download loads captures through PostgreSQL JSONB.
+    # Unchanged source data must still resolve to the existing review batch.
+    remote.break_once[download] = FeishuError("feishu_network")
+    _sync(worker, actor)
+    assert _current(directory, actor)["error_step"] == "download"
+    assert _current(directory, actor)["batch"] == result["id"]
+    worker = FeishuIngestion(directory, remote.app())
+    _sync(worker, actor)
+    assert _current(directory, actor)["error"] is None
+    assert _parsed(directory, actor)["id"] == result["id"]
 
     remote.edit_on_page = True
     _sync(worker, actor)

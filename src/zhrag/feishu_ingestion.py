@@ -585,7 +585,20 @@ class FeishuIngestion:
                 if mount["kind"] == "file"
             }
         )
-        revision = fingerprint([files, skipped, present])
+        # JSONB can reorder dictionaries when an interrupted scan resumes.
+        # Keep the original fingerprint field order for already recorded batches.
+        snapshot_files = [
+            {
+                **{key: file[key] for key in ("identity", "path")},
+                "mounts": [
+                    {key: mount[key] for key in ("id", "path", "link")} for mount in file["mounts"]
+                ],
+                **{key: file[key] for key in ("url", "size", "digest", "format")},
+            }
+            for file in files
+        ]
+        snapshot_skipped = [{"path": item["path"], "reason": item["reason"]} for item in skipped]
+        revision = fingerprint([snapshot_files, snapshot_skipped, present])
         with self.database.transaction() as db:
             self._fence(db, row)
             former = db.execute(
