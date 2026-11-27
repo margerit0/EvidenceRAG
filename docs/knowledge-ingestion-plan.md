@@ -1559,3 +1559,72 @@ GitHub App、Webhook 和 AI Studio 的账号、安装范围、HTTPS 接收端、
 
 独立临时 PostgreSQL 的后端 1,864 项通过（209.94 秒，7 条既有弃用提示），临时库已停止。
 Ruff 检查及格式、mypy、前端 37 项单测、前端格式及生产构建通过。
+
+#### M5 Wiki 与云盘重复 PDF 的员工引用复验（2026-11-27）
+
+从 `b137b05` 继续。在已有代次 22（`import-88ddad197d7e81ebc5585586d1a2225b`）复验，两版 Wiki
+附件和两份云盘副本同时可检索。探针用现有员工会话，启动时 `/readyz` 为 `200`。
+
+| 证据 | 首版 `PILOT-ATTACH-61` | 第二版 `PILOT-ATTACH-74` |
+| --- | --- | --- |
+| 员工按编号检索 | `200`，云盘 PDF 第 1，Wiki 文件块第 2 | `200`，云盘 PDF 第 1，Wiki 文件块第 2 |
+| 明确要求引用 Wiki 附件的调查 | 05:10:37.241 UTC 提交 `39c9cbf7d9274c81b19948c320282832`，05:13:41.761 UTC 复验 `failed / generation_timeout`，无引用。 | 05:10:37.112 UTC 提交 `a739f5bec98f4d80ac4e13e3d3d35fd6`，05:13:53.749 UTC 复验 `failed / generation_timeout`，无引用。 |
+
+两条调查运行时并发检索收到 `429`，待调查退出后依次重试均为 `200`。两组重复片段各自有不同的
+`path` 和 `source_url`。Wiki 链接锚点分别以 `WjrcdBfRAowOSmx0GpAcRwoCnBG` 和
+`TibJdaPqcoxFcRx3UK8c3fEdnuf` 结尾。原件预期摘要仍采用代次 19、20 的采集回读证据。
+
+调查的候选和已读证据只向模型提供编号、标题和片段内容，标题优先使用 `heading_path`。实测两个副本的
+标题均为「第 1 页」，编号行正文完全相同。调查返回引用时才带回来源链接。这些记录确认了来源信息缺口，
+超时原因仍待从回答端核对。后续可在调查中提供员工有权访问的来源标识或可选的来源范围，再用两个副本
+同时在库的条件重跑。每一版需让回答正文引用对应 Wiki 文件块，并复验第 1 页、原始与内联下载、逐字节
+一致、SHA-256 及匿名 `401`。
+
+依次发起要求同时引用两个副本的短问题。首版 `3dffe52a64824276a5548e7c1ba0d1e9` 于
+05:14:30.981 UTC 提交，05:16:24.630 UTC 复验；第二版 `90ffd401944c474a9ed16fbbd3f7968c` 于
+05:16:36.508 UTC 提交，05:18:19.737 UTC 复验。两条均为 `failed / generation_timeout`，无引用。
+持久化调用记录显示，四条调查均完成第一次 `decide` 和 `search_docs`，在第二次 `decide` 超时
+（60.76 至 61.71 秒），没有读到可生成引用的证据。因此重复 Wiki PDF 的员工引用及引用原件下载仍未验收通过。
+
+在同一代次用无云盘副本的 Wiki 专用 PDF 作当轮对照。05:19:59.084 UTC 提交
+`a64ef3aedcc84dca9fc61f78715ad346`，05:21:13.372 UTC 复验为 `completed / answered`，回答引用 1
+指向正确的 Wiki 文件块并包含 `RIVERCOPPER-WK-6938`。05:22:02.051 UTC 员工原文页、原件及内联
+下载均为 `200`，定位第 1 页，两种下载的 SHA-256 均匹配原件，匿名下载 `401`，`/readyz` 为 `200`。
+
+从指定 worktree 用 PowerShell 7 读取本机记录和复验已保存调查。读取时沿用原员工会话及审批范围。
+已保存调查可以通过现有脚本重新读取，脚本只在没有对应 JSON 记录时发起新的调查。
+
+```powershell
+$samples = 'D:/rag/.research_tmp/m5-source-samples'
+foreach ($phase in 'v1','v2') {
+    foreach ($mode in 'filename','compare') {
+        $evidence = Get-Content -LiteralPath "$samples/wiki-duplicate-$phase-$mode.json" -Raw -Encoding utf8 | ConvertFrom-Json
+        if (!$evidence.run -or $evidence.library_release -ne 'import-88ddad197d7e81ebc5585586d1a2225b') {
+            throw "Missing investigation or release: $phase $mode"
+        }
+        [pscustomobject]@{
+            Run = $evidence.run
+            Status = $evidence.run_status
+            Reason = $evidence.reason
+            WikiRank = ($evidence.employee_search | Where-Object { $_.source_url -ceq $evidence.expected_wiki }).rank
+            Citation = ($evidence.wiki_matches | Where-Object { $_.used_in_fact_block }).citation_id
+        }
+    }
+}
+& ./.venv/Scripts/python.exe "$samples/wiki-duplicate-verify.py" v1 filename
+& ./.venv/Scripts/python.exe "$samples/wiki-duplicate-verify.py" v2 filename
+```
+
+05:16:58 UTC 工作台 `/readyz` 为 `200`，Wiki 核对出现 `original_unavailable`（`read` 阶段）。
+worker 自动重试后，Wiki 于 05:17:46.284 UTC、云盘于 05:17:59.636 UTC 核对成功，两个来源均无当前错误、
+未隔离。05:18:41.299 UTC 用代次 21 已保存调查 `431f80fcb187434ab8559a1933d32bd0` 复验 Wiki 专用 PDF
+历史原件，员工下载 `200`、摘要匹配，匿名下载 `401`。
+
+GitHub 来源计数仍为 0。运维需配置 GitHub App ID 和 worker 可读的私钥路径，安装管理员和仓库维护者
+需提供获准的只读安装 ID、仓库、分支及目录。先测手动首发与定时更新，再核对固定 commit 引用和撤权恢复。
+Webhook 需由运维及接收端维护者部署 GitHub 可达的 HTTPS 接收端并配置验签，由安装管理员订阅事件。
+到位后测合法与错误签名、重复投递及乱序漏投后的收敛。AI Studio 需由运维配置 Access Token、获准库和
+正数日预算，并由资料负责人确认图像可外发。到位后按 M2 交接测两版 OCR 任务、重启续查及员工原图。
+
+独立临时 PostgreSQL 的后端 1,864 项通过（221.13 秒，7 条既有弃用提示），临时库已停止。
+Ruff 检查与格式、mypy、前端 37 项单测、前端格式与生产构建通过。
