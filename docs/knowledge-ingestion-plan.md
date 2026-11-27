@@ -1326,3 +1326,82 @@ if ($test.generation -ne 17 -or $test.run_status -ne 'completed' -or -not $test.
 }
 $test | Select-Object observed_utc, run, generation, citation_id, employee_original_sha256
 ```
+
+#### M5 Wiki 子页更新与原生 PDF 附件实测（2026-11-27）
+
+从 `b89be82` 继续。启动原恢复副本 `D:/rag/.research_tmp/m5-pg-physical-b45f03f6/postgres`，
+监听 `127.0.0.1:55438`。工作台继续用同一 Milvus 和原件目录，启动时用 `--env D:/rag/.env`
+加载现有供应商配置。03:21:51.259 UTC 复验 `/readyz` 为 `200`，代次 17 的员工首版调查、
+引用、原文页和原件均为 `200`，匿名下载为 `401`。
+
+用户在 PowerShell 7 通过 `indexes/m5-local-pilot/Connect-Feishu.ps1` 的本机隐藏提示输入原应用密钥。
+Windows PowerShell 5.1 缺少脚本调用的 `Invoke-WebRequest -NoProxy` 参数。
+03:25:13.776 UTC Wiki 核对成功，03:25:21.052 UTC 云盘核对成功。两者均超过恢复前最后成功时间，
+无错误、未隔离。已保存的两版子页调查和附件证据可用以下记录复验。
+
+| 检查（UTC） | 子页正文更新 | 子页插入首版 PDF | 同一子页补入第二版 PDF |
+| --- | --- | --- | --- |
+| 源端观测 | 编辑调用超时，准确保存时刻未取得。03:25:13.776 核对仍为首版，03:30:21.097 已采集新版，后续浏览器显示已保存。 | 03:43:36.078 确认已选择文件，随后页面显示文件卡片和 Saved to cloud。 | 03:53:37.542 确认已选择文件，随后页面显示两张已保存的文件卡片。保留首版，以带 `-v2` 后缀的文件名区分第二版。 |
+| 采集与待审 | 手动核对返回 `204`。03:30:21.085 入库，03:30:49.500 完整复验已解析待审。修订 8，批次 `da824172b8a04db78520c612e6944e93`。 | 定时核对，03:45:43.454 入库，03:46:31.791 首次读到已解析待审。修订 12，批次 `2df9d0b887c24decb672b856f6b8b509`。 | 03:54:49.946 手动核对返回 `204`，03:54:58.893 入库，03:55:02.512 首次读到已解析待审。修订 16，批次 `39a58ca2e63145b1b54d6f92a7ab246c`。 |
+| 解析 | 两份文档就绪。根页预览一致，子页 `updated`，同一对象、同一路径、一个挂载。3 个正文块，2 个 chunk，数量、日期和否定词均匹配。 | 三份资料就绪。一个原生 `file` 块，PDF 为新增，一个挂载，链接定位文件块，5 个 chunk。金额、币种和有效日期预览均匹配。 | 四份资料就绪。两个原生 `file` 块，第二版为新增，一个挂载，链接定位新文件块，5 个 chunk。两版以独立附件保留。 |
+| 发布 | 03:30:55.309，`import-858658dc1d86a479f2c2cf16ac9a34d8`，代次 18。 | 03:46:38.131，`import-e64fe3499bf825a23590d9b5d9d6931e`，代次 19。 | 03:55:08.755，`import-148beec22c207920c1ea16163c5db4a3`，代次 20。 |
+
+三个正式批次均无文件解析错误、跳过项或移除候选。采集快照依序为
+`9ca433c607aad812f03e9a9e3b25dfa9aff258ae3b9db79b4e909cc45e85a78a`、
+`e3feb84243e453eaae5a806d6b09d973c1018b03a056d097ad314a22c5e6108f`、
+`38a9870dc420089bd692781c91656dfb0bc1a012a5004283ec57b3a6ea6716b7`。
+两版 PDF 均为 1,773 字节，管理端采集原件与本机各版 PDF 逐字节一致，SHA-256 依序为
+`7a19d65951b8af7e4b5ff6762200c728803bd5d7d1b608b775b711358a7dc1cc` 和
+`571d41340bc5e2998ce06dce3d1882f4425056ccf7507406292478f161bab3ad`。
+在专用子页中，浏览器恢复后点击正文空白段落，输入 `/`，选择 `Video or File`。
+点击控件前订阅文件选择事件，再向选择器传入本机 PDF 绝对路径。仅在页面显示正确文件名且已保存后进入采集核对。
+
+子页正文两版员工调查 `e3f2e44a1b77474194269623c7faab5f` 和 `a6aedcbcc3734c7d8d2b671d1f7cc23c`
+均完成回答，绑定各自发布版本。03:31:41.046 与 03:32:17.838 UTC 复验引用 1、原文页和原件均为 `200`，
+摘要与各自采集版本一致，匿名下载均为 `401`。
+
+两版 Wiki PDF 均进入员工前十条检索结果。首版 PDF 的金额、日期、编号片段分别排第 2、3、6，
+第二版 PDF 的金额、日期片段排第 3、5。此前云盘留有相同内容的 PDF，第二版还有表格带相同金额和日期。
+首版两条调查分别出现 `generation_timeout` 和 `insufficient_evidence`，未产生 Wiki PDF 引用。
+第二版初次调查完成，引用了云盘表格。03:57:43.878–03:57:44.182 UTC 在代次 20 分别按文件名、唯一文件块锚点
+和 PDF 编号发起两条调查。首版 `b102cc7d36724a28bbbc6bfb353aa3d3` 到 03:58:45.050 返回
+`generation_timeout`，新版 `8f49b0dce9ae474c98be9dc9c32952f4` 到 03:59:09.995 返回
+`insufficient_evidence`。两条均未产生可核对的 Wiki PDF 引用，员工经引用访问原文页及下载摘要仍待验收。
+复验时由资料负责人准备只出现在 Wiki 中的合成 PDF 内容，发布后以专属编号查询，检查引用链接锚点、
+原文页、原件下载、SHA-256 和匿名拒绝。当前员工检索和调查记录分别保存在 `wiki-attachment-search.json`
+与 `wiki-attachment-targeted.json`。
+
+节点列表分页仍待实测。资料负责人在获准测试树下准备同父节点至少 51 个可列举节点，
+用少量实际文档配合指向同一获准文档的快捷方式等测试节点，使不同可导入对象及原生附件合计在 50 份以内。
+采集并核对尾页挂载，最后查员工引用和下载。Wiki 正文块分页、Wiki 撤权恢复及飞书云盘验收沿用此前证据。
+
+GitHub 来源计数仍为 0，本机环境及两个检出的 `.env` 未发现 GitHub App ID、私钥路径和 AI Studio 令牌。
+GitHub App 由运维和安装管理员补凭据、仓库维护者确认只读试点路径，再按 M3 交接实测首发和更新。
+Webhook 由接收端维护者提供可达 HTTPS 地址和验签配置，再测签名、去重及漏投补核对。
+AI Studio 由运维配置令牌、获准库和正数日预算，资料负责人确认合成 OCR 样本外发，再按 M2 交接实测两版及重启续查。
+
+从指定 worktree 查看本机 Git 忽略目录中的记录，员工正文和 PDF 的验收分别对照对应采集版本。
+
+```powershell
+$dir = 'D:/rag/.research_tmp/m5-source-samples'
+$pilot = Get-Content -LiteralPath 'indexes/m5-local-pilot/runtime.json' -Raw -Encoding utf8 | ConvertFrom-Json
+$child = Get-Content -LiteralPath "$dir/wiki-child-live.json" -Raw -Encoding utf8 | ConvertFrom-Json
+$employee = Get-Content -LiteralPath "$dir/wiki-child-history-recheck.json" -Raw -Encoding utf8 | ConvertFrom-Json
+$pdf = Get-Content -LiteralPath "$dir/wiki-attachment-live.json" -Raw -Encoding utf8 | ConvertFrom-Json
+(Invoke-WebRequest -Uri "$($pilot.origin)/readyz" -NoProxy -TimeoutSec 8).StatusCode
+foreach ($phase in 'v1','v2') {
+    $case = $employee.$phase
+    if ($case.release -ne $child.$phase.publish.version -or ($case.route_statuses -join ',') -ne '200,200,200,200' -or
+        $case.employee_original_sha256 -ne $child.$phase.sha256 -or $case.anonymous_original_status -ne 401) {
+        throw "Wiki child evidence mismatch: $phase"
+    }
+    $sample = "D:/rag/.research_tmp/m5-live-drive-samples/output/pdf/$phase/EvidenceRAG-M5-attachment.pdf"
+    if ((Get-FileHash -LiteralPath $sample -Algorithm SHA256).Hash -ine $pdf.$phase.sha256) {
+        throw "Wiki PDF evidence mismatch: $phase"
+    }
+    $pdf.$phase | Select-Object revision, batch, generation, version, sha256
+}
+```
+
+全量后端在独立临时 PostgreSQL 上通过 1,864 项测试（245.35 秒，7 条既有依赖弃用提示），临时库已停止。
+Ruff 检查及格式、mypy、前端 37 项单测、前端格式检查和生产构建均通过，构建仍报告 Zod 注释位置提示。
