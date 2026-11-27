@@ -1480,3 +1480,82 @@ AI Studio 令牌及预算继续按上一节的责任人和步骤准备。
 
 独立临时 PostgreSQL 的后端 1,864 项通过（213.80 秒，7 条既有弃用提示），临时库已停止。
 Ruff 检查及格式、mypy、前端 37 项单测、前端格式和生产构建均通过。
+
+#### M5 飞书 Wiki 节点列表真实分页（2026-11-27）
+
+从 `7725f87` 继续。在既有获准的「M5 合成附件验收子页」下，通过目录菜单 `Upload or Import → Upload Local File`
+一次上传 52 个同父节点文件。样本由 51 个合成 ZIP 和一个可导入的 TXT 组成。ZIP 在节点清点中可见，
+但其扩展名会进入解析前的跳过清单，因而可以实测超过 50 个节点，同时保持可导入资料总量低于每批 50 份上限。
+04:55:20.957 UTC 发起选择，04:56:25.357 UTC 观测到已选中，04:58:22.011 UTC 飞书显示全部 52 份已上传。
+文件和摘要清单保存在本机忽略目录 `D:/rag/.research_tmp/m5-source-samples/wiki-pagination/`。
+
+上传期间本机 PostgreSQL 子进程异常，日志记录 04:57:53.212 UTC 试点数据库停机。
+在原试点恢复目录和端口 55438 启动 PostgreSQL，05:00:15.187 UTC `/readyz` 恢复 `200`。
+保留现有工作台和飞书 worker 进程，worker 重新连库后于 05:00:26.633 UTC 写入批次
+`c02ebe36fc83487aaf79a608b3534d1f`。
+
+05:00:54.421 UTC 对原 Wiki 来源手动核对，返回 `204`。在同一 worker 尝试 102 中只读采样数据库检查点，
+以文件名差集确定确实落在第二页的两个节点。以下页数为 worker 累计值，其中包含先前列出的上级目录。
+
+| 阶段（UTC） | 累计第 2 页 | 累计第 3 页 |
+| --- | --- | --- |
+| 首次清点 | 05:00:57.133，已见 50 个样本节点，存在下一页游标 | 05:00:57.742，已见 52 个样本节点，游标耗尽 |
+| 下载后复核 | 05:01:05.983，已见 50 个样本节点，存在下一页游标 | 05:01:06.474，已见 52 个样本节点，游标耗尽 |
+
+两轮第二页均补齐 `M5-Wiki-Pagination-51.zip` 和 `M5-Wiki-Pagination-99-GLASSHERON.txt`。
+05:01:06.508 UTC 核对完成，批次与自动采集一致。51 个 ZIP 全部以 `feishu_unsupported:file` 跳过，
+清单没有额外跳过项。六份可导入资料全部就绪，零解析错误、零移除，五份此前资料均为 `unchanged`。
+第二页 TXT 为新增，一个挂载、一个 chunk，引用源地址指向对应 Wiki 节点。管理端原件与本机 67 字节的样本一致，
+SHA-256 为 `ee82e8ba3cba0d6db65fe7da6a20ce213e11ebcd81aa40bfdcb706820e53f9fc`。
+05:02:37.922 UTC 完成发布前核验，代次 21 员工搜索 `200` 且前十条不含新编号。
+05:02:51.980 UTC 按严格模式发布 `import-88ddad197d7e81ebc5585586d1a2225b`，代次 22，
+采集快照为 `6693abd3e8347e263ca00673b410b54f82069717a54e81cd7234e1e9149b175b`。
+
+05:02:52.406 UTC 发起员工调查 `2c2b6ad3c5df44289893b59dbe1294e0`。
+05:04:11.676 UTC 复验为 `completed / answered`，回答给出正确数量并引用第二页 TXT 的 Wiki 节点。
+发布后员工检索排第 1。调查、引用 1、原文页和原件下载均为 `200`，原文页含该引用片段。
+下载与本机 TXT 逐字节一致，匿名下载为 `401`。同次复验中，代次 21 的 Wiki 专用 PDF 历史下载仍为 `200`，
+其 SHA-256 与原发布证据一致。
+
+从指定 worktree 使用 PowerShell 7 复验分页快照和已保存的员工引用。检查点、发布和员工证据均位于上述本机忽略目录。
+
+```powershell
+$dir = 'D:/rag/.research_tmp/m5-source-samples/wiki-pagination'
+$check = Get-Content -LiteralPath "$dir/checkpoints.json" -Raw -Encoding utf8 | ConvertFrom-Json
+$published = Get-Content -LiteralPath "$dir/publication.json" -Raw -Encoding utf8 | ConvertFrom-Json
+$evidence = Get-Content -LiteralPath "$dir/employee-accepted.json" -Raw -Encoding utf8 | ConvertFrom-Json
+foreach ($phase in 'scan','verify') {
+    $first = $check.observations | Where-Object { $_.phase -eq $phase -and $_.expected_nodes_seen -eq 50 } | Select-Object -First 1
+    $last = $check.observations | Where-Object { $_.phase -eq $phase -and $_.expected_nodes_seen -eq 52 } | Select-Object -First 1
+    $tail = @($last.names | Where-Object { $_ -notin $first.names })
+    if (-not $first.outstanding_cursor -or $last.outstanding_cursor -or $last.scan_pages -ne ($first.scan_pages + 1) -or
+        $first.attempt -ne $last.attempt -or ($tail -join ',') -ne 'M5-Wiki-Pagination-51.zip,M5-Wiki-Pagination-99-GLASSHERON.txt') {
+        throw "Wiki pagination evidence mismatch: $phase"
+    }
+}
+$origin = 'http://127.0.0.1:8000'
+$user = (Get-Content -LiteralPath 'indexes/m5-local-pilot/local-accounts.json' -Raw -Encoding utf8 | ConvertFrom-Json).employee
+$null = Invoke-WebRequest -Uri "$origin/api/session/login" -NoProxy -Method Post -SessionVariable empPaged -Headers @{Origin=$origin} -ContentType 'application/json' -Body ($user | ConvertTo-Json -Compress) -TimeoutSec 8
+$run = "$origin/api/investigations/$($evidence.run)"
+$link = "$run/citations/$($evidence.citation)"
+$investigation = Invoke-RestMethod -Uri $run -NoProxy -WebSession $empPaged -TimeoutSec 8
+$cite = Invoke-RestMethod -Uri $link -NoProxy -WebSession $empPaged -TimeoutSec 8
+$page = Invoke-WebRequest -Uri "$link/document" -NoProxy -WebSession $empPaged -TimeoutSec 8
+$raw = Invoke-WebRequest -Uri "$link/original" -NoProxy -WebSession $empPaged -TimeoutSec 8
+$anon = Invoke-WebRequest -Uri "$link/original" -NoProxy -SkipHttpErrorCheck -TimeoutSec 8
+$raw.RawContentStream.Position = 0
+$digest = (Get-FileHash -InputStream $raw.RawContentStream -Algorithm SHA256).Hash
+if ($investigation.status -ne 'completed' -or $investigation.reason -ne 'answered' -or
+    $investigation.library_release -ne $published.version -or $cite.source_url -ne $published.source_url -or
+    $digest -ine $published.sha256 -or $anon.StatusCode -ne 401 -or $page.Content -notmatch 'GLASSHERON-WK-2951') {
+    throw 'Wiki tail-node citation mismatch'
+}
+[pscustomobject]@{ Page = $page.StatusCode; Download = $raw.StatusCode; Anonymous = $anon.StatusCode; SHA256 = $digest }
+```
+
+GitHub 来源计数仍为 0，本机尚无 GitHub App ID、私钥路径和 AI Studio 令牌。
+GitHub App、Webhook 和 AI Studio 的账号、安装范围、HTTPS 接收端、验签与预算继续按前文交接准备。
+两份与云盘重复的 PDF 引用消歧沿用上轮欠项。
+
+独立临时 PostgreSQL 的后端 1,864 项通过（209.94 秒，7 条既有弃用提示），临时库已停止。
+Ruff 检查及格式、mypy、前端 37 项单测、前端格式及生产构建通过。
