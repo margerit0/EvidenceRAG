@@ -1405,3 +1405,78 @@ foreach ($phase in 'v1','v2') {
 
 全量后端在独立临时 PostgreSQL 上通过 1,864 项测试（245.35 秒，7 条既有依赖弃用提示），临时库已停止。
 Ruff 检查及格式、mypy、前端 37 项单测、前端格式检查和生产构建均通过，构建仍报告 Zod 注释位置提示。
+
+#### M5 Wiki 专用 PDF 员工引用复验（2026-11-27）
+
+从 `78b4764` 继续。在既有获准子页增加一份只用于 Wiki 的合成 PDF，保留两份已发布附件。
+04:11 UTC 复核工作台和云盘可用，Wiki 无错误且未隔离，当前库代次 20。
+
+首份试样在 04:19:39.989 UTC 确认云端保存。04:20:39.733 UTC 批次
+`2776b8994a974ea4b5bf3a1c0dc40603` 入库。原件与本机 1,803 字节的 PDF 一致。PDFium 单独提取
+可读，而使用 worker 相同配置的 Docling 在本机和试点均未产出正文块，工作台将其标为
+`empty_document`。04:23:17.668 UTC 验证默认准备接口返回 `409 directory_batch_failed`。
+此前发布代次仍为 20。本文只记录这一份试样的结果。
+
+用独立编号生成替代 PDF，上传前先走与 worker 相同的本机 `parse_local(".pdf", raw)`，得到 5 个块、0 个警告，
+确认编号和数量在第 1 页同一文本块。04:23:30.316 UTC 员工上传前检索返回 `200`，前十条没有新编号。
+替代件于 04:27:04.137 UTC 确认云端已保存。04:31:49.112 UTC 确认撤下本轮失败测试卡片，
+两份已发布附件和替代件仍在子页。失败批次及本机原件保留作复验。
+
+04:33:30.233 UTC 手动核对，返回 `204`。04:33:37.869 UTC 批次 `5b36f004cb364ef290a6d32367012b2e`
+入库，04:33:39.231 UTC 首次读到 5 份资料均已解析待审（0 错误、0 跳过、0 移除）。
+Wiki 子页修订 25，含三个原生 `file` 块。替代 PDF 作为新增，链接定位至对应文件块，生成 5 个 chunk。
+根页预览与此前一致，两份旧 PDF 状态均为 `unchanged` 且对应原件摘要一致。
+替代 PDF 为 1,962 字节，采集原件与本机文件逐字节一致，SHA-256 为
+`ba1a3aace93277369b7236553bb311d4452b3107415a421dbca5c80c98ff1f5c`。
+采集快照为 `158002079e10febf075fb2fff64901079a01860320a272b9a4d2ed311da9a2c4`。
+04:33:49.315 UTC 按默认严格模式发布 `import-60c8463a80fa619e7e53887e7c5bd648`，代次 21。
+
+04:33:49.824 UTC 发起员工调查 `50aaba4b2c4c4e09adc411a889bbeb15`，问题只包含新编号和待查数量。
+员工检索返回 `200`，第 1 条命中新 Wiki PDF，前十条中的同编号正文只来自该文件块。
+调查在最终生成阶段返回 `generation_timeout`，已生成的引用 1 指向正确的 Wiki 文件块。
+04:35:41.633 UTC 起核对调查、引用、原文页、下载和在线预览，均返回 `200`。原文页定位第 1 页，
+在线预览为 `application/pdf`，预览与下载均匹配本机原件和采集摘要，匿名下载为 `401`。
+04:37:40.738 UTC 再次只读复验，结果一致。中文数量问题的重试
+`c33761516a244ec7a325637f0c79e629` 返回 `invalid_answer`，同编号检索仍排第 1。
+
+04:39:09.325 UTC 发起原句引用调查 `431f80fcb187434ab8559a1933d32bd0`。
+04:40:42.070 UTC 复验为 `completed / answered`，回答给出正确数量并在同一个回答块使用引用 1，
+该引用只指向新 PDF 的 Wiki 文件块。调查、引用、原文页、下载与在线预览均为 `200`，
+原文页仍定位第 1 页，预览与下载逐字节匹配本机原件，匿名下载为 `401`。
+以下只读命令复验这次完成的调查。
+
+```powershell
+$origin = 'http://127.0.0.1:8000'
+$dir = 'D:/rag/.research_tmp/m5-source-samples/wiki-only'
+$published = Get-Content -LiteralPath "$dir/publication.json" -Raw -Encoding utf8 | ConvertFrom-Json
+$evidence = Get-Content -LiteralPath "$dir/employee-accepted.json" -Raw -Encoding utf8 | ConvertFrom-Json
+$user = (Get-Content -LiteralPath 'indexes/m5-local-pilot/local-accounts.json' -Raw -Encoding utf8 | ConvertFrom-Json).employee
+$null = Invoke-WebRequest -Uri "$origin/api/session/login" -NoProxy -Method Post -SessionVariable empWikiPdf -Headers @{Origin=$origin} -ContentType 'application/json' -Body ($user | ConvertTo-Json -Compress) -TimeoutSec 8
+$run = "$origin/api/investigations/$($evidence.run)"
+$target = "$run/citations/$($evidence.citation_id)"
+$investigation = Invoke-RestMethod -Uri $run -NoProxy -WebSession $empWikiPdf -TimeoutSec 8
+$cite = Invoke-RestMethod -Uri $target -NoProxy -WebSession $empWikiPdf -TimeoutSec 8
+$page = Invoke-WebRequest -Uri "$target/document" -NoProxy -WebSession $empWikiPdf -TimeoutSec 8
+$pdf = Invoke-WebRequest -Uri "$target/original" -NoProxy -WebSession $empWikiPdf -TimeoutSec 8
+$inline = Invoke-WebRequest -Uri "$target/original?inline=1" -NoProxy -WebSession $empWikiPdf -TimeoutSec 8
+$anon = Invoke-WebRequest -Uri "$target/original" -NoProxy -SkipHttpErrorCheck -TimeoutSec 8
+$pdf.RawContentStream.Position = 0
+$inline.RawContentStream.Position = 0
+$digest = (Get-FileHash -InputStream $pdf.RawContentStream -Algorithm SHA256).Hash
+$viewDigest = (Get-FileHash -InputStream $inline.RawContentStream -Algorithm SHA256).Hash
+if ($investigation.status -ne 'completed' -or $investigation.reason -ne 'answered' -or
+    $investigation.library_release -ne $published.version -or $cite.source_url -ne $published.pdf_source -or
+    $page.Content -notmatch '#page=1' -or $anon.StatusCode -ne 401 -or
+    $digest -ine $published.pdf_sha256 -or $viewDigest -ine $published.pdf_sha256) {
+    throw 'Employee Wiki PDF citation mismatch'
+}
+[pscustomobject]@{ Citation = $evidence.citation_id; Page = $page.StatusCode; Download = $pdf.StatusCode; Inline = $inline.StatusCode; Anonymous = $anon.StatusCode; SHA256 = $digest }
+```
+
+本机 `/readyz` 返回 `200`，云盘和 Wiki 均无错误、未隔离。此前两份同内容云盘 PDF 与 Wiki 附件的
+回答消歧用例沿用上一轮结果。Wiki 节点列表分页仍需要同父节点超过 50 个节点的测试输入。
+复查 GitHub 来源计数为 0，仍缺 GitHub App ID 和私钥路径。Webhook 的 HTTPS 接收端和验签配置、
+AI Studio 令牌及预算继续按上一节的责任人和步骤准备。
+
+独立临时 PostgreSQL 的后端 1,864 项通过（213.80 秒，7 条既有弃用提示），临时库已停止。
+Ruff 检查及格式、mypy、前端 37 项单测、前端格式和生产构建均通过。
