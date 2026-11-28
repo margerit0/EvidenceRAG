@@ -14,7 +14,8 @@ concurrency:
 jobs:
   frontend:
     name: React workbench
-    runs-on: ubuntu-latest
+    # The locked Playwright 1.56.1 browser installer supports Ubuntu 24.04.
+    runs-on: ubuntu-24.04
     env:
       ZHRAG_TEST_DATABASE_URL: postgresql://zhrag:synthetic@127.0.0.1:5432/zhrag_test
     services:
