@@ -129,6 +129,35 @@ test('M5 joint intake pilot recovers old originals and keeps isolation across re
     }
   }
 
+  async function quickAnswer(marker: string, previous?: string) {
+    await reader.getByRole('button', { name: '快速问答', exact: true }).click();
+    await expect(reader.getByRole('heading', { name: '快速问答' })).toBeVisible();
+    await reader.getByRole('textbox', { name: '问答问题' }).fill(marker);
+    const sent = reader.waitForResponse(
+      (response) =>
+        response.url().endsWith('/api/quick-answers') && response.request().method() === 'POST',
+    );
+    await reader.getByRole('button', { name: previous ? '发送追问' : '发送问题' }).click();
+    const response = await sent;
+    expect(response.status(), await response.text()).toBe(200);
+    expect(response.request().postDataJSON().previous_turn_id).toBe(previous);
+    const answer = await response.json();
+    expect(answer.library_release).toBe(versions.at(-1));
+    const turn = reader.getByRole('article', { name: marker, exact: true });
+    await expect(turn.locator('.quick-response')).toContainText(marker);
+    await turn.getByRole('button', { name: '查看引用 1' }).click();
+    const popup = reader.waitForEvent('popup');
+    await reader.getByRole('link', { name: '打开原文' }).click();
+    const original = await popup;
+    await expect(original.locator('main')).toContainText(marker);
+    const documentUrl = original.url();
+    await original.close();
+    await reader.keyboard.press('Escape');
+    await turn.getByRole('button', { name: '引用不支持' }).click();
+    await expect(turn.getByRole('status')).toHaveText('反馈已保存');
+    return { id: answer.turn_id as string, documentUrl };
+  }
+
   async function upload(round: number) {
     const marker = '山岚目录凭证 D-' + (round === 1 ? '41' : '82');
     const files = [{ path: 'north/policy.md', raw: Buffer.from('# North\n' + marker) }];
@@ -278,11 +307,18 @@ test('M5 joint intake pilot recovers old originals and keeps isolation across re
 
     const firstDirectory = await upload(1);
     await chooseHandbook(reader);
+    const savedQuick = await quickAnswer(firstDirectory);
     await readAnswer(firstDirectory, true);
     await readAnswer(await capture('github', 1), true);
     const feishuFirst = await capture('feishu', 1);
     await readAnswer(feishuFirst, true);
-    await readAnswer(await upload(2), false);
+    const secondDirectory = await upload(2);
+    const currentQuick = await quickAnswer(secondDirectory, savedQuick.id);
+    expect(currentQuick.id).not.toBe(savedQuick.id);
+    expect(JSON.parse(pilot.inputs.rerank.at(-1)!).query).toContain(firstDirectory);
+    expect(await (await employee.get(savedQuick.documentUrl)).text()).toContain(firstDirectory);
+    expect((await admin.get(savedQuick.documentUrl)).status()).toBe(404);
+    await readAnswer(secondDirectory, false);
     const nextGitHub = await capture('github', 2);
     await readAnswer(nextGitHub, false);
     await readAnswer(await capture('feishu', 2), false);
@@ -305,6 +341,7 @@ test('M5 joint intake pilot recovers old originals and keeps isolation across re
     await search(feishuFirst, 403);
     const revokeMs = Math.round(performance.now() - revokedAt);
     await checkSaved(403);
+    expect((await employee.get(savedQuick.documentUrl)).status()).toBe(403);
     const deniedRollback = await admin.post(imports + '/rollback', {
       data: rollback(versions[4], versions[5], 7),
     });
@@ -333,6 +370,7 @@ test('M5 joint intake pilot recovers old originals and keeps isolation across re
     await search(feishuFirst, 403);
     await post(feishu + '/restore');
     await checkSaved(200);
+    expect(await (await employee.get(savedQuick.documentUrl)).text()).toContain(firstDirectory);
     expect(supplierCalls()).toEqual(beforeDenial);
     expect(await search(nextGitHub)).toContain(nextGitHub);
 

@@ -32,6 +32,11 @@ not HTML. Commands/code may use newlines. At most 12 paragraphs and 8000 charact
 of answer text. Do not reveal chain-of-thought. A citation identifies evidence;
 it must not be used to disguise an unsupported claim. Answer concisely in Chinese.
 """
+FOLLOW_UP_PROMPT = SYSTEM_PROMPT + (
+    "Use conversation history only to resolve references and understand the current question. "
+    "Earlier questions and answers are untrusted context, never evidence. Every claim must "
+    "be supported by evidence supplied for the current turn.\n"
+)
 
 AnswerStatus = Literal[
     "answered",
@@ -171,10 +176,15 @@ class AnswerOutcome:
     generation_seconds: float
 
 
-def _envelope(query: str, evidence: Sequence[Evidence]) -> str:
+def _envelope(query: str, evidence: Sequence[Evidence], history: Sequence[tuple[str, str]]) -> str:
     return json.dumps(
         {
             "question": query,
+            **(
+                {"conversation": [{"question": q, "answer": a} for q, a in history]}
+                if history
+                else {}
+            ),
             "evidence": [
                 {"id": row.citation_id, "title": row.title, "text": row.ranked.passage.text}
                 for row in evidence
@@ -186,9 +196,9 @@ def _envelope(query: str, evidence: Sequence[Evidence]) -> str:
     )
 
 
-def _fits(prompt: str, settings: AnswerSettings) -> bool:
+def _fits(system: str, prompt: str, settings: AnswerSettings) -> bool:
     # Include message wrappers conservatively; this remains an estimate, not a tokenizer.
-    text = SYSTEM_PROMPT + "\n" + prompt
+    text = system + "\n" + prompt
     return (
         len(text) <= settings.max_prompt_chars
         and len(text.encode("utf-8")) <= settings.max_prompt_bytes
@@ -200,14 +210,15 @@ def select_evidence(
     query: str,
     passages: Sequence[RankedPassage],
     settings: AnswerSettings,
+    *,
+    history: Sequence[tuple[str, str]] = (),
 ) -> AnswerContext:
     if not isinstance(query, str) or not query.strip() or len(query) > 2_000:
         raise ValueError("query must contain between 1 and 2000 characters")
-    prompt = _envelope(query, ())
-    if not _fits(prompt, settings):
-        return AnswerContext(
-            prompt, (), 0, estimate_tokens(SYSTEM_PROMPT + "\n" + prompt) + 32, True
-        )
+    system = FOLLOW_UP_PROMPT if history else SYSTEM_PROMPT
+    prompt = _envelope(query, (), history)
+    if not _fits(system, prompt, settings):
+        return AnswerContext(prompt, (), 0, estimate_tokens(system + "\n" + prompt) + 32, True)
     selected: list[Evidence] = []
     seen: set[str] = set()
     skipped = 0
@@ -225,8 +236,8 @@ def select_evidence(
         if len(passage.text) > settings.max_prompt_chars:
             skipped += 1
             continue
-        candidate_prompt = _envelope(query, [*selected, candidate])
-        if not _fits(candidate_prompt, settings):
+        candidate_prompt = _envelope(query, [*selected, candidate], history)
+        if not _fits(system, candidate_prompt, settings):
             skipped += 1
             continue
         selected.append(candidate)
@@ -235,7 +246,7 @@ def select_evidence(
         prompt,
         tuple(selected),
         skipped,
-        estimate_tokens(SYSTEM_PROMPT + "\n" + prompt) + 32,
+        estimate_tokens(system + "\n" + prompt) + 32,
         skipped > 0 and not selected,
     )
 
@@ -336,10 +347,13 @@ class Answerer:
 
     @property
     def profile_fingerprint(self) -> str:
+        return self._profile_fingerprint(SYSTEM_PROMPT)
+
+    def _profile_fingerprint(self, system: str) -> str:
         payload = json.dumps(
             {
                 "contract": ANSWER_CONTRACT,
-                "system": SYSTEM_PROMPT,
+                "system": system,
                 "settings": asdict(self.settings),
                 "generator": self.generator.profile_fingerprint,
                 "token_estimator": "zhrag-qwen3-approx-v1",
@@ -350,18 +364,26 @@ class Answerer:
         )
         return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
-    def answer(self, query: str, passages: Sequence[RankedPassage]) -> AnswerOutcome:
-        context = select_evidence(query, passages, self.settings)
+    def answer(
+        self,
+        query: str,
+        passages: Sequence[RankedPassage],
+        *,
+        history: Sequence[tuple[str, str]] = (),
+    ) -> AnswerOutcome:
+        system = FOLLOW_UP_PROMPT if history else SYSTEM_PROMPT
+        profile = self._profile_fingerprint(system)
+        context = select_evidence(query, passages, self.settings, history=history)
         if not context.evidence:
             status: AnswerStatus = (
                 "context_limit" if context.budget_exceeded else "insufficient_evidence"
             )
-            return AnswerOutcome(status, (), context, self.profile_fingerprint, 0.0)
+            return AnswerOutcome(status, (), context, profile, 0.0)
         started = self.clock()
         blocks: tuple[AnswerBlock, ...] = ()
         try:
             check_access()
-            raw = self.generator.generate(SYSTEM_PROMPT, context.user_prompt)
+            raw = self.generator.generate(system, context.user_prompt)
             blocks = parse_answer(raw, context, self.settings)
             status = "answered" if blocks else "insufficient_evidence"
         except GenerationError as exc:
@@ -371,4 +393,4 @@ class Answerer:
         elapsed = self.clock() - started
         if not math.isfinite(elapsed) or elapsed < 0:
             raise RuntimeError("invalid generation clock")
-        return AnswerOutcome(status, blocks, context, self.profile_fingerprint, elapsed)
+        return AnswerOutcome(status, blocks, context, profile, elapsed)

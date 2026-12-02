@@ -18,6 +18,8 @@ _MIGRATIONS = (
     "005_directory_formats.sql",
     "006_github_ingestion.sql",
     "007_feishu_ingestion.sql",
+    "008_quick_answers.sql",
+    "009_quick_answer_requests.sql",
 )
 
 
@@ -38,6 +40,17 @@ class Postgres:
     def ping(self) -> None:
         with self.transaction() as db:
             db.execute("SELECT version FROM schema_migrations LIMIT 1")
+
+    @contextmanager
+    def try_advisory_lock(self, key: str) -> Iterator[bool]:
+        """Hold a lock across transactions on a dedicated, autocommit connection."""
+        with connect(self._dsn, autocommit=True, connect_timeout=3) as db:
+            row = db.execute(
+                "SELECT pg_try_advisory_lock(hashtextextended(%s, 0))",
+                (f"zhrag:{self.schema}:{key}",),
+            ).fetchone()
+            assert row is not None
+            yield bool(row[0])
 
     def migrate(self) -> None:
         with self.transaction() as db:

@@ -21,6 +21,7 @@ test('real backend: refresh, reconnect, supplement, pause, process restart and c
     await page.getByLabel('用户名').fill('demo');
     await page.getByLabel('密码').fill('synthetic-demo-password');
     await page.getByRole('button', { name: '登录', exact: true }).click();
+    await page.getByRole('button', { name: '文档调查', exact: true }).click();
     await expect(page.getByRole('combobox', { name: '调查模型' })).toContainText('synthetic-demo');
     await page.getByRole('textbox', { name: '调查问题' }).fill('星桥集群可以升级吗？');
     const creation = page.waitForResponse(

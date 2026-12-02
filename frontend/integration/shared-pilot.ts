@@ -20,7 +20,15 @@ export async function signIn(page: Page, username: string) {
   await page.getByLabel('用户名').fill(username);
   await page.getByLabel('密码').fill(pilotPassword);
   await page.getByRole('button', { name: '登录', exact: true }).click();
-  await expect(page.locator('.session-user')).toHaveText(username);
+  await expect(page.locator('.session-user:visible')).toHaveText(username);
+  await expect(page.getByRole('heading', { name: '快速问答' })).toBeVisible();
+  await openInvestigation(page);
+}
+
+export async function openInvestigation(page: Page) {
+  const fromQuickAnswers = page.locator('.quick-shell').getByRole('button', { name: '文档调查' });
+  await expect(page.locator('.session-user:visible')).toBeVisible();
+  if (await fromQuickAnswers.isVisible()) await fromQuickAnswers.click();
   await expect(page.getByRole('combobox', { name: '调查模型' })).toContainText('synthetic-pilot');
 }
 
@@ -30,6 +38,7 @@ export async function chooseHandbook(page: Page) {
 }
 
 export async function startInvestigation(page: Page, query: string) {
+  await openInvestigation(page);
   await page.getByRole('textbox', { name: '调查问题' }).fill(query);
   const created = page.waitForResponse(
     (response) =>
@@ -89,10 +98,11 @@ function offlineProvider(inputs: ProviderInputs, preferExactMatch: boolean) {
         }
         case '/v1/rerank':
           inputs.rerank.push(JSON.stringify(body));
+          const question = String(body.query).split('\n', 1)[0];
           result = {
             results: body.documents.map((document: string, index: number) => ({
               index,
-              relevance_score: !preferExactMatch || document.includes(body.query) ? 1 : 0,
+              relevance_score: !preferExactMatch || document.includes(question) ? 1 : 0,
             })),
           };
           break;

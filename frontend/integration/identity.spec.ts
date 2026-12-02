@@ -30,6 +30,87 @@ async function assertSearch(request: APIRequestContext, url: string, library: st
   expect(result.timings.sparse_search_seconds).toBeGreaterThan(0);
 }
 
+test('quick answers retry a lost response and check access on every citation opening', async ({
+  page,
+  request: admin,
+}) => {
+  const id = randomUUID().replaceAll('-', '');
+  const { url, start, stop } = backend(
+    admin,
+    'scripts/serve_identity_demo.py',
+    ['--schema', `zhrag_demo_${id}`],
+    8015,
+  );
+  try {
+    await start();
+    await page.goto(`${url}/`);
+    await signIn(page, 'pilot-b');
+    await chooseHandbook(page);
+    await page.getByRole('button', { name: '快速问答', exact: true }).click();
+    const api = `${url}/api/quick-answers`;
+    let savedTurn: string;
+    let submission: unknown;
+    await page.route(
+      api,
+      async (route) => {
+        submission = route.request().postDataJSON();
+        const saved = await route.fetch();
+        expect(saved.status()).toBe(200);
+        savedTurn = (await saved.json()).turn_id;
+        await route.abort();
+      },
+      { times: 1 },
+    );
+    await page.getByRole('textbox', { name: '问答问题' }).fill(question);
+    const send = page.getByRole('button', { name: '发送问题' });
+    await send.click();
+    await expect(page.getByRole('alert')).toHaveText('暂时无法回答，请重试。');
+    expect(submission).toMatchObject({ request_id: expect.any(String) });
+    const sent = page.waitForResponse(api);
+    await send.click();
+    const replay = await sent;
+    expect(replay.status()).toBe(200);
+    expect(replay.request().postDataJSON()).toEqual(submission);
+    expect((await replay.json()).turn_id).toBe(savedTurn!);
+    const turn = page.getByRole('article', { name: question });
+    await expect(turn).toHaveCount(1);
+    const citation = turn.getByRole('button', { name: '查看引用 1' });
+    const citationApi = `${api}/${savedTurn!}/citations/1`;
+    const dialog = page.getByRole('dialog');
+    const read = page.waitForResponse(citationApi);
+    await citation.click();
+    expect((await read).status()).toBe(200);
+    await expect(dialog).toContainText(clause);
+    await page.keyboard.press('Escape');
+
+    await page.route(citationApi, (route) => route.abort(), { times: 1 });
+    await citation.click();
+    await expect(dialog.getByRole('alert')).toHaveText('暂时无法读取引用，请关闭后重试。');
+    await expect(dialog).not.toContainText(clause);
+    await page.keyboard.press('Escape');
+
+    const login = await admin.post(`${url}/api/session/login`, {
+      data: { username: 'pilot-admin', password },
+    });
+    expect(login.status()).toBe(200);
+    const access = await (await admin.get(`${url}/api/admin/access`)).json();
+    const subject = access.users.find((row: { username: string }) => row.username === 'pilot-b');
+    // Keep the browser's session snapshot stale until after the citation request.
+    await page.route(`${url}/api/session`, (route) => route.abort());
+    const revoked = await admin.delete(
+      `${url}/api/admin/libraries/team-handbook/members/${subject.id}`,
+    );
+    expect(revoked.status()).toBe(204);
+    const denied = page.waitForResponse(citationApi);
+    await citation.click();
+    expect((await denied).status()).toBe(403);
+    await expect(dialog).toHaveCount(0);
+    await expect(page.locator('.quick-response')).toHaveCount(0);
+  } finally {
+    await stop();
+  }
+});
+
 test('shared workbench: login, scoped evidence, account switch, live revocation and restart', async ({
   page,
   request: admin,
@@ -47,7 +128,7 @@ test('shared workbench: login, scoped evidence, account switch, live revocation 
   try {
     await start();
     await page.goto(`${url}/`);
-    await expect(page.getByRole('heading', { name: '登录文档调查工作台' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: '登录 RAG 工作台' })).toBeVisible();
     await signIn(page, 'pilot-a');
     if (pilot) {
       const session = (await page.context().cookies(url)).find(
@@ -185,7 +266,7 @@ test('shared workbench: login, scoped evidence, account switch, live revocation 
 
     async function assertAfterRestart() {
       await page.reload();
-      await expect(page.locator('.session-user')).toHaveText('pilot-b');
+      await expect(page.locator('.session-user:visible')).toHaveText('pilot-b');
       await assertRevoked();
       await assertAudit();
     }
@@ -312,7 +393,7 @@ test('managed library releases pin investigations and preserve authorization acr
     await pilot.startManaged();
     await page.reload();
     await a.goto(`${url}/workbench/`);
-    await expect(a.locator('.session-user')).toHaveText('pilot-a');
+    await expect(a.locator('.session-user:visible')).toHaveText('pilot-a');
 
     async function publicOnly(stage: string) {
       const start = [inputs.rerank.length, inputs.model.length];

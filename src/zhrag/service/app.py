@@ -22,6 +22,7 @@ from typing import Annotated, Literal, Protocol
 from urllib.parse import urlsplit
 
 from fastapi import FastAPI, Request, Response
+from fastapi.concurrency import contextmanager_in_threadpool
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import (
     FileResponse,
@@ -39,7 +40,7 @@ from zhrag.access_control import access_control
 from zhrag.agent import AGENT_MESSAGES, DocumentAgent
 from zhrag.agent_progress import AgentProgress
 from zhrag.answering import PUBLIC_MESSAGES, Answerer, AnswerOutcome, AnswerStatus
-from zhrag.identity import AccessDenied, AuditEvent
+from zhrag.identity import AccessDenied, AuditEvent, Principal
 from zhrag.investigation_executor import InvestigationExecutor, InvestigationProfile
 from zhrag.investigation_store import InvestigationStore
 from zhrag.io_utils import read_text
@@ -54,6 +55,7 @@ from zhrag.service.access import (
 from zhrag.service.agent_stream import ProgressFeed
 from zhrag.service.investigations import install_investigations
 from zhrag.service.observability import TraceRecorder, TraceSink, profile_fingerprint
+from zhrag.service.quick_answers import QuickAnswers, TurnHistory, install_quick_answer_details
 from zhrag.store.base import MetadataValue
 
 __all__ = ["ServiceInfo", "create_app"]
@@ -96,6 +98,13 @@ class SearchRequest(BaseModel):
     query: Annotated[str, Field(min_length=1, max_length=QUERY_MAX_LENGTH)]
     library_id: Annotated[str, Field(min_length=1, max_length=64)] | None = None
     top_k: Annotated[int, Field(strict=True, ge=1)] | None = None
+
+
+class QuickAskRequest(SearchRequest):
+    query: Annotated[str, Field(min_length=1, max_length=QUERY_MAX_LENGTH, pattern=r"^[^\x00]+$")]
+    library_id: Annotated[str, Field(min_length=1, max_length=64)]
+    previous_turn_id: uuid.UUID | None = None
+    request_id: uuid.UUID | None = None
 
 
 class ErrorResponse(BaseModel):
@@ -219,6 +228,57 @@ class AskResponse(BaseModel):
     context: ContextResponse
     generation_seconds: float
     total_seconds: float
+
+
+class QuickAnswerSource(AnswerSourceResponse):
+    original_url: str | None = None
+
+
+class QuickAskResponse(BaseModel):
+    turn_id: uuid.UUID
+    library_release: str | None
+    library_snapshot: str
+    status: AnswerStatus
+    message: str
+    blocks: list[AnswerBlockResponse]
+    sources: list[QuickAnswerSource]
+    generation_profile: str
+    total_seconds: float
+
+
+def _quick_result(
+    output: AskResponse, turn_id: uuid.UUID, library: LibraryRuntime, *, originals: bool
+) -> tuple[QuickAskResponse, dict[int, tuple[str, str]]]:
+    cited_ids = {citation for block in output.blocks for citation in block.citations}
+    passages = {passage.rank: passage for passage in output.retrieval.passages}
+    sources: list[QuickAnswerSource] = []
+    refs: dict[int, tuple[str, str]] = {}
+    for source in output.sources:
+        if source.citation_id not in cited_ids:
+            continue
+        passage = passages[source.rank]
+        original_url = None
+        if originals and library.version and passage.source_key.startswith("directory-"):
+            refs[source.citation_id] = (passage.source_key, passage.doc_id)
+            original_url = f"/api/quick-answers/{turn_id}/citations/{source.citation_id}/document"
+        sources.append(QuickAnswerSource(**source.model_dump(), original_url=original_url))
+    return QuickAskResponse(
+        turn_id=turn_id,
+        library_release=library.version,
+        library_snapshot=library.snapshot,
+        status=output.status,
+        message=output.message,
+        blocks=output.blocks,
+        sources=sources,
+        generation_profile=output.generation_profile,
+        total_seconds=output.total_seconds,
+    ), refs
+
+
+def _follow_up_search(query: str, history: TurnHistory) -> str:
+    budget = min(800, QUERY_MAX_LENGTH - len(query))
+    context = "\n".join(f"{question}\n{answer[:150]}" for question, answer in reversed(history))
+    return f"{query}\n{context[: budget - 1]}" if budget > 1 and context else query
 
 
 class _RetrieverLike(Protocol):
@@ -499,10 +559,13 @@ def create_app(  # noqa: PLR0912, PLR0915
     app.state.service_info = service_info
     app.state.max_concurrency = max_concurrency
     app.state.admission = _AdmissionGate(max_concurrency)
+    quick_answers = None
     if shared is not None:
         shared.identity.database.migrate()
         store = InvestigationStore(shared.identity.database)
         install_access(app, shared, store)
+        quick_answers = QuickAnswers(shared.identity.database)
+        install_quick_answer_details(app, shared, quick_answers)
         if shared.library_imports is not None:
             from zhrag.service.library_imports import install_library_imports  # noqa: PLC0415
 
@@ -689,12 +752,14 @@ def create_app(  # noqa: PLR0912, PLR0915
         active_answerer: Answerer,
         library: LibraryRuntime | None,
         guard: Callable[[], None] | None,
+        *,
+        history: TurnHistory,
     ) -> AskResponse | JSONResponse:
         started = time.perf_counter()
         span = recorder.start_span()
         try:
             try:
-                result = await retrieve(payload.query, library, guard)
+                result = await retrieve(_follow_up_search(payload.query, history), library, guard)
                 selected_info = _default_info(library.retriever) if library else service_info
                 retrieval = _search_response(result, info=selected_info, top_k=top_k)
             except (AccessDenied, DatabaseError):
@@ -716,6 +781,7 @@ def create_app(  # noqa: PLR0912, PLR0915
                         active_answerer.answer,
                         payload.query,
                         result.passages[:top_k],
+                        history=history,
                     )
                 if guard is not None:
                     await run_in_threadpool(guard)
@@ -748,12 +814,12 @@ def create_app(  # noqa: PLR0912, PLR0915
         finally:
             app.state.admission.release()
 
-    @app.post("/api/ask", response_model=AskResponse)
-    async def ask(
-        payload: SearchRequest, response: Response, request: Request
+    async def submit_ask(
+        payload: SearchRequest,
+        library: LibraryRuntime | None,
+        guard: Callable[[], None] | None,
+        history: TurnHistory = (),
     ) -> AskResponse | JSONResponse:
-        response.headers.update(_no_store_headers())
-        library, guard = await scope(request, payload.library_id)
         if answerer is None:
             return _error(503, "generation_unavailable", "Answer generation is not enabled.")
         limit = library.retriever.settings.output_limit if library else output_limit
@@ -762,10 +828,89 @@ def create_app(  # noqa: PLR0912, PLR0915
             return _error(422, "invalid_top_k", f"top_k must be between 1 and {limit}.")
         if not app.state.admission.try_acquire():
             return _error(429, "service_busy", "The service is at its concurrency limit.")
-        work = asyncio.create_task(run_ask(payload, top_k, answerer, library, guard))
+        work = asyncio.create_task(
+            run_ask(payload, top_k, answerer, library, guard, history=history)
+        )
         pending_asks.add(work)
         work.add_done_callback(pending_asks.discard)
         return await asyncio.shield(work)
+
+    @app.post("/api/ask", response_model=AskResponse)
+    async def ask(
+        payload: SearchRequest, response: Response, request: Request
+    ) -> AskResponse | JSONResponse:
+        response.headers.update(_no_store_headers())
+        library, guard = await scope(request, payload.library_id)
+        return await submit_ask(payload, library, guard)
+
+    if shared is not None and quick_answers is not None:
+        turns = quick_answers
+        originals = shared.directory_ingestion is not None
+
+        async def generate_quick_answer(
+            payload: QuickAskRequest, request: Request, actor: Principal
+        ) -> QuickAskResponse | JSONResponse:
+            library, guard = await scope(request, payload.library_id)
+            assert library is not None
+            previous = payload.previous_turn_id
+            history = (
+                await run_in_threadpool(turns.history, actor, payload.library_id, previous)
+                if previous is not None
+                else ()
+            )
+            output = await submit_ask(payload, library, guard, history)
+            if isinstance(output, JSONResponse):
+                return output
+            turn_id = uuid.uuid4()
+            result, refs = _quick_result(output, turn_id, library, originals=originals)
+            await run_in_threadpool(
+                turns.save,
+                actor,
+                payload.library_id,
+                question=payload.query,
+                previous_turn_id=previous,
+                turn_id=turn_id,
+                request_id=payload.request_id,
+                top_k=payload.top_k,
+                result=result.model_dump(mode="json"),
+                refs=refs,
+            )
+            return result
+
+        async def run_quick_answer(
+            payload: QuickAskRequest, request: Request, actor: Principal
+        ) -> QuickAskResponse | JSONResponse:
+            if payload.request_id is None:
+                return await generate_quick_answer(payload, request, actor)
+            lock_key = f"quick-answer:{actor.id}:{payload.request_id}"
+            async with contextmanager_in_threadpool(
+                turns.database.try_advisory_lock(lock_key)
+            ) as acquired:
+                saved = await run_in_threadpool(
+                    turns.replay,
+                    actor,
+                    payload.library_id,
+                    payload.request_id,
+                    question=payload.query,
+                    previous_turn_id=payload.previous_turn_id,
+                    top_k=payload.top_k,
+                )
+                if saved is not None:
+                    return QuickAskResponse.model_validate(saved)
+                if not acquired:
+                    return _error(409, "quick_answer_in_progress", "This answer is still running.")
+                return await generate_quick_answer(payload, request, actor)
+
+        pending_quick_answers: set[asyncio.Task[QuickAskResponse | JSONResponse]] = set()
+
+        @app.post("/api/quick-answers", response_model=QuickAskResponse)
+        async def quick_ask(
+            payload: QuickAskRequest, request: Request
+        ) -> QuickAskResponse | JSONResponse:
+            work = asyncio.create_task(run_quick_answer(payload, request, principal(request)))
+            pending_quick_answers.add(work)
+            work.add_done_callback(pending_quick_answers.discard)
+            return await asyncio.shield(work)
 
     async def run_investigation(
         payload: InvestigateRequest,

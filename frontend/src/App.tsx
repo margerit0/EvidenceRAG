@@ -49,6 +49,7 @@ import { LibraryImportButton } from './components/LibraryImport';
 import { InvestigationControls } from './components/InvestigationControls';
 import { InvestigationSourcePicker } from './components/InvestigationSourcePicker';
 import { ExecutionGraph } from './components/ExecutionGraph';
+import { QuickAnswers } from './components/QuickAnswers';
 import {
   accessLost,
   ApiError,
@@ -132,17 +133,62 @@ function Evidence({ source, run }: { source: Source; run?: string | undefined })
 export default function App() {
   if (document.querySelector('meta[name="zhrag-mode"][content="shared"]')) {
     return (
-      <SessionGate>
-        {(scope) => (
-          <Workbench key={`${scope.session.user.id}:${scope.libraryId}`} shared={scope} />
-        )}
+      <SessionGate onSignIn={() => setInvestigationLocation(false)}>
+        {(scope) => <SharedWorkbench key={scope.session.user.id} scope={scope} />}
       </SessionGate>
     );
   }
   return <Workbench />;
 }
 
-function Workbench({ shared }: { shared?: WorkbenchSession }) {
+function setInvestigationLocation(show: boolean) {
+  const url = new URL(location.href);
+  url.hash = show ? 'investigation' : '';
+  history.replaceState(history.state, '', url);
+}
+
+function SharedWorkbench({ scope }: { scope: WorkbenchSession }) {
+  const [investigating, setInvestigating] = useState(() => location.hash === '#investigation');
+
+  function showInvestigation(show: boolean) {
+    setInvestigationLocation(show);
+    setInvestigating(show);
+  }
+
+  const viewScope = {
+    ...scope,
+    onSignOut: () => {
+      showInvestigation(false);
+      scope.onSignOut();
+    },
+  };
+  return (
+    <>
+      <div hidden={investigating}>
+        <QuickAnswers
+          key={scope.libraryId}
+          scope={viewScope}
+          onInvestigate={() => showInvestigation(true)}
+        />
+      </div>
+      {investigating && (
+        <Workbench
+          key={scope.libraryId}
+          shared={viewScope}
+          onQuickAnswer={() => showInvestigation(false)}
+        />
+      )}
+    </>
+  );
+}
+
+function Workbench({
+  shared,
+  onQuickAnswer,
+}: {
+  shared?: WorkbenchSession;
+  onQuickAnswer?: () => void;
+}) {
   const [theme, setTheme] = useState<'light' | 'dark'>(() =>
     document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light',
   );
@@ -601,6 +647,9 @@ function Workbench({ shared }: { shared?: WorkbenchSession }) {
               {shared ? (
                 <>
                   <span className="session-user">{shared.session.user.username}</span>
+                  <Button variant="ghost" size="sm" onClick={onQuickAnswer}>
+                    快速问答
+                  </Button>
                   {shared.session.library_imports && (
                     <LibraryImportButton preferredLibrary={shared.libraryId} />
                   )}

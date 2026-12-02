@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 import threading
 import time
+import uuid
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 from fastapi.testclient import TestClient
@@ -53,6 +55,168 @@ def wait_run(client: TestClient, path: str, status: str) -> dict[str, Any]:
             return dict(response.json())
         time.sleep(0.025)
     raise AssertionError(f"investigation did not reach {status}")
+
+
+def test_quick_answers_retrieve_again_and_scope_history_and_feedback(pg_database: Postgres) -> None:
+    ids = seed_pilot(pg_database)
+    capture = CapturedInputs()
+    app = create_pilot_app(pg_database, ORIGIN, captured=capture)
+    route = "/api/quick-answers"
+    with (
+        TestClient(app, base_url=ORIGIN) as reader,
+        TestClient(app, base_url=ORIGIN) as guest,
+        TestClient(app, base_url=ORIGIN) as admin,
+    ):
+        assert guest.post(route, json=payload(TEAM_LIBRARY)).status_code == 401
+        assert login(guest, PILOT_A).status_code == 200
+        assert login(reader, PILOT_B).status_code == 200
+        assert login(admin, PILOT_ADMIN).status_code == 200
+
+        first = reader.post(route, json=payload(TEAM_LIBRARY))
+        assert first.status_code == 200
+        original = first.json()
+        assert original["status"] == "answered" and original["library_snapshot"]
+        assert PILOT_CLAUSE in original["sources"][0]["text"]
+        assert "conversation" not in json.loads(capture.model[-1])
+        previous = original["turn_id"]
+
+        question = "它每周哪天执行？"
+        follow_up = {**payload(TEAM_LIBRARY, query=question), "previous_turn_id": previous}
+        second = reader.post(route, json=follow_up)
+        assert second.status_code == 200
+        assert second.json()["turn_id"] != previous
+        assert second.json()["sources"] == original["sources"]
+        assert len(capture.rerank) == len(capture.model) == 2
+        assert question in capture.rerank[-1][0] and PILOT_QUESTION in capture.rerank[-1][0]
+        prompt = json.loads(capture.model[-1])
+        assert prompt["question"] == question
+        assert prompt["conversation"][0]["question"] == PILOT_QUESTION
+        assert PILOT_CLAUSE in prompt["conversation"][0]["answer"]
+        assert PILOT_CLAUSE in prompt["evidence"][0]["text"]
+
+        feedback = f"{route}/{previous}/feedback"
+        assert guest.put(feedback, json={"reason": "unsupported_citation"}).status_code == 404
+        cross_library = {**follow_up, "library_id": PUBLIC_LIBRARY}
+        assert reader.post(route, json=cross_library).status_code == 404
+        assert guest.post(route, json=follow_up).status_code == 403
+        assert len(capture.rerank) == len(capture.model) == 2
+        assert reader.put(feedback, json={"reason": "incorrect_answer"}).status_code == 204
+        for _ in range(2):
+            assert reader.put(feedback, json={"reason": "unsupported_citation"}).status_code == 204
+
+        with pg_database.transaction() as db:
+            rows = db.execute(
+                "SELECT id, previous_turn_id, result, feedback FROM quick_answer_turns "
+                "ORDER BY created_at"
+            ).fetchall()
+            assert len(rows) == 2
+            assert rows[0]["result"] == original
+            assert rows[0]["feedback"] == "unsupported_citation"
+            assert rows[1]["previous_turn_id"] == rows[0]["id"]
+            events = db.execute(
+                "SELECT resource_id FROM audit_events WHERE action='quick_answer.feedback'"
+            ).fetchall()
+            assert events == [{"resource_id": previous}] * 2
+
+        member = f"/api/admin/libraries/{TEAM_LIBRARY}/members/{ids[PILOT_B]}"
+        assert admin.delete(member).status_code == 204
+        assert reader.put(feedback, json={"reason": "incorrect_answer"}).status_code == 403
+        assert reader.post(route, json=follow_up).status_code == 403
+        assert len(capture.model) == 2
+
+
+def test_quick_answer_preview_requires_current_access(pg_database: Postgres) -> None:
+    ids = seed_pilot(pg_database)
+    app = create_pilot_app(pg_database, ORIGIN)
+    route = "/api/quick-answers"
+    with (
+        TestClient(app, base_url=ORIGIN) as reader,
+        TestClient(app, base_url=ORIGIN) as guest,
+        TestClient(app, base_url=ORIGIN) as admin,
+    ):
+        assert login(reader, PILOT_B).status_code == 200
+        assert login(admin, PILOT_ADMIN).status_code == 200
+        original = reader.post(route, json=payload(TEAM_LIBRARY)).json()
+        citation = f"{route}/{original['turn_id']}/citations"
+        preview = reader.get(f"{citation}/1")
+        assert preview.status_code == 200 and preview.json() == original["sources"][0]
+        assert preview.headers["cache-control"] == "no-store"
+        assert reader.get(f"{citation}/999").status_code == 404
+        assert guest.get(f"{citation}/1").status_code == 401
+        assert login(guest, PILOT_A).status_code == 200
+        assert guest.get(f"{citation}/1").status_code == 404
+        member = f"/api/admin/libraries/{TEAM_LIBRARY}/members/{ids[PILOT_B]}"
+        assert admin.delete(member).status_code == 204
+        denied = reader.get(f"{citation}/1")
+        assert denied.status_code == 403 and PILOT_CLAUSE not in denied.text
+
+
+def test_quick_answer_retry_replays_across_workers(pg_database: Postgres) -> None:
+    ids = seed_pilot(pg_database)
+    entered, finish = threading.Event(), threading.Event()
+
+    class BlockingModelInputs(list[str]):
+        def append(self, item: str) -> None:
+            super().append(item)
+            entered.set()
+            assert finish.wait(10)
+
+    capture = CapturedInputs(model=BlockingModelInputs())
+    primary = create_pilot_app(pg_database, ORIGIN, captured=capture)
+    restarted_capture = CapturedInputs()
+    retry_worker = create_pilot_app(pg_database, ORIGIN, captured=restarted_capture)
+    route = "/api/quick-answers"
+    data = {**payload(TEAM_LIBRARY), "request_id": str(uuid.uuid4())}
+    with (
+        TestClient(primary, base_url=ORIGIN) as first,
+        TestClient(retry_worker, base_url=ORIGIN) as retry,
+        TestClient(retry_worker, base_url=ORIGIN) as guest,
+        TestClient(retry_worker, base_url=ORIGIN) as admin,
+        ThreadPoolExecutor(max_workers=1) as pool,
+    ):
+        assert login(first, PILOT_B).status_code == 200
+        assert login(retry, PILOT_B).status_code == 200
+        assert login(guest, PILOT_A).status_code == 200
+        assert login(admin, PILOT_ADMIN).status_code == 200
+        pending = pool.submit(first.post, route, json=data)
+        try:
+            assert entered.wait(10)
+            in_progress = retry.post(route, json=data)
+            assert in_progress.status_code == 409
+            assert in_progress.json()["code"] == "quick_answer_in_progress"
+        finally:
+            finish.set()
+        original = pending.result(timeout=10)
+        assert original.status_code == 200
+        replay = retry.post(route, json=data)
+        assert replay.status_code == 200 and replay.json() == original.json()
+        assert len(capture.model) == len(capture.rerank) == 1
+        assert not restarted_capture.vector_operations and not restarted_capture.model
+
+        for change in (
+            {"query": "另一个问题"},
+            {"top_k": 1},
+            {"previous_turn_id": original.json()["turn_id"]},
+            {"library_id": PUBLIC_LIBRARY},
+        ):
+            conflict = retry.post(route, json={**data, **change})
+            assert conflict.status_code == 409
+            assert conflict.json()["detail"]["code"] == "quick_answer_request_conflict"
+
+        other = guest.post(route, json={**data, "library_id": PUBLIC_LIBRARY})
+        assert other.status_code == 200 and other.json()["turn_id"] != original.json()["turn_id"]
+        assert PILOT_CLAUSE not in other.text
+        with pg_database.transaction() as db:
+            rows = db.execute(
+                "SELECT id FROM quick_answer_turns WHERE created_by=%s", (ids[PILOT_B],)
+            ).fetchall()
+            assert [str(row["id"]) for row in rows] == [original.json()["turn_id"]]
+
+        member = f"/api/admin/libraries/{TEAM_LIBRARY}/members/{ids[PILOT_B]}"
+        assert admin.delete(member).status_code == 204
+        denied = retry.post(route, json=data)
+        assert denied.status_code == 403 and PILOT_CLAUSE not in denied.text
+        assert len(restarted_capture.model) == 1
 
 
 def test_library_scope_and_shared_investigation_routes(pg_database: Postgres) -> None:

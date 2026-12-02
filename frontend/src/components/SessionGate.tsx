@@ -13,7 +13,13 @@ export type WorkbenchSession = {
   onAccessLost: () => void;
 };
 
-export function SessionGate({ children }: { children: (scope: WorkbenchSession) => ReactNode }) {
+export function SessionGate({
+  children,
+  onSignIn,
+}: {
+  children: (scope: WorkbenchSession) => ReactNode;
+  onSignIn: () => void;
+}) {
   const [session, setSession] = useState<Session | null>();
   const [library, setLibrary] = useState('');
   const [busy, setBusy] = useState(false);
@@ -85,6 +91,7 @@ export function SessionGate({ children }: { children: (scope: WorkbenchSession) 
     form.reset();
     try {
       const value = await signIn(String(values.get('username')), String(values.get('password')));
+      onSignIn();
       setLibrary('');
       setSession(value);
       channel.current?.postMessage('session-changed');
@@ -142,7 +149,7 @@ export function SessionGate({ children }: { children: (scope: WorkbenchSession) 
           <span className="brand-mark">
             <Layers2 size={22} strokeWidth={1.7} />
           </span>
-          <h1 id="session-title">{session ? '知识库访问' : '登录文档调查工作台'}</h1>
+          <h1 id="session-title">{session ? '知识库访问' : '登录 RAG 工作台'}</h1>
           {error && <p role="alert">{error}</p>}
           {session ? (
             <>

@@ -54,6 +54,7 @@ export const progressSchema = z.object({
   decision: decisionSchema.nullish(),
 });
 export const capabilitiesSchema = z.object({
+  generation_enabled: z.boolean().default(false),
   agent_enabled: z.boolean(),
   agent_profile: z.string().nullable(),
   agent_streaming: z.boolean().default(false),
