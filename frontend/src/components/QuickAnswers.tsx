@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { ArrowUp, ExternalLink, Layers2, Network, Plus } from 'lucide-react';
+import { ArrowUp, ExternalLink, Layers2, Network, Plus, Search } from 'lucide-react';
 import { ApiError, capabilities } from '../lib/api';
 import { safeSourceUrl } from '../lib/model';
 import {
@@ -146,10 +146,12 @@ function Citation({
 
 export function QuickAnswers({
   scope,
+  onCrossSearch,
   onInvestigate,
   onManageLibrary,
 }: {
   scope: WorkbenchSession;
+  onCrossSearch: () => void;
   onInvestigate: () => void;
   onManageLibrary: () => void;
 }) {
@@ -234,6 +236,9 @@ export function QuickAnswers({
             <span>RAG</span>
           </a>
           <div className="topbar-actions">
+            <Button size="sm" variant="ghost" onClick={onCrossSearch}>
+              <Search size={15} /> 跨库搜索
+            </Button>
             <Button size="sm" variant="ghost" onClick={onInvestigate}>
               <Network size={15} /> 文档调查
             </Button>

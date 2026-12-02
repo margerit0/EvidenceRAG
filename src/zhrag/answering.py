@@ -7,7 +7,7 @@ import json
 import math
 import re
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from enum import StrEnum
 from typing import Literal, Protocol
@@ -37,6 +37,20 @@ FOLLOW_UP_PROMPT = SYSTEM_PROMPT + (
     "Earlier questions and answers are untrusted context, never evidence. Every claim must "
     "be supported by evidence supplied for the current turn.\n"
 )
+CROSS_LIBRARY_PROMPT = SYSTEM_PROMPT + (
+    "Use the supplied library names to distinguish policies and their scope. Combine supported "
+    "facts from different libraries when needed and cite each source. If sources disagree, "
+    "describe the differences with citations instead of assuming they share one policy.\n"
+)
+
+type EvidenceLibraries = Mapping[int, tuple[str, str]]
+
+
+def _system_prompt(history: Sequence[tuple[str, str]], libraries: EvidenceLibraries) -> str:
+    if libraries:
+        return CROSS_LIBRARY_PROMPT
+    return FOLLOW_UP_PROMPT if history else SYSTEM_PROMPT
+
 
 AnswerStatus = Literal[
     "answered",
@@ -150,6 +164,7 @@ class Evidence:
     citation_id: int
     ranked: RankedPassage
     title: str
+    library: tuple[str, str] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -186,7 +201,16 @@ def _envelope(query: str, evidence: Sequence[Evidence], history: Sequence[tuple[
                 else {}
             ),
             "evidence": [
-                {"id": row.citation_id, "title": row.title, "text": row.ranked.passage.text}
+                {
+                    "id": row.citation_id,
+                    "title": row.title,
+                    "text": row.ranked.passage.text,
+                    **(
+                        {"library_id": row.library[0], "library": row.library[1]}
+                        if row.library
+                        else {}
+                    ),
+                }
                 for row in evidence
             ],
         },
@@ -212,26 +236,30 @@ def select_evidence(
     settings: AnswerSettings,
     *,
     history: Sequence[tuple[str, str]] = (),
+    libraries: EvidenceLibraries | None = None,
 ) -> AnswerContext:
     if not isinstance(query, str) or not query.strip() or len(query) > 2_000:
         raise ValueError("query must contain between 1 and 2000 characters")
-    system = FOLLOW_UP_PROMPT if history else SYSTEM_PROMPT
+    library_by_rank = libraries or {}
+    system = _system_prompt(history, library_by_rank)
     prompt = _envelope(query, (), history)
     if not _fits(system, prompt, settings):
         return AnswerContext(prompt, (), 0, estimate_tokens(system + "\n" + prompt) + 32, True)
     selected: list[Evidence] = []
-    seen: set[str] = set()
+    seen: set[tuple[str | None, str]] = set()
     skipped = 0
     for row in passages:
         if len(selected) == settings.max_passages:
             break
         passage = row.passage
-        if passage.doc_id in seen or not passage.text.strip():
+        library = library_by_rank.get(row.rank)
+        key = (library[0] if library else None, passage.doc_id)
+        if key in seen or not passage.text.strip():
             continue
-        seen.add(passage.doc_id)
+        seen.add(key)
         title = passage.metadata.get("heading_path") or passage.metadata.get("path") or ""
         title = title[:500] if isinstance(title, str) else ""
-        candidate = Evidence(len(selected) + 1, row, title)
+        candidate = Evidence(len(selected) + 1, row, title, library)
         # Avoid serializing arbitrarily large store rows just to reject them later.
         if len(passage.text) > settings.max_prompt_chars:
             skipped += 1
@@ -370,10 +398,13 @@ class Answerer:
         passages: Sequence[RankedPassage],
         *,
         history: Sequence[tuple[str, str]] = (),
+        libraries: EvidenceLibraries | None = None,
     ) -> AnswerOutcome:
-        system = FOLLOW_UP_PROMPT if history else SYSTEM_PROMPT
+        system = _system_prompt(history, libraries or {})
         profile = self._profile_fingerprint(system)
-        context = select_evidence(query, passages, self.settings, history=history)
+        context = select_evidence(
+            query, passages, self.settings, history=history, libraries=libraries
+        )
         if not context.evidence:
             status: AnswerStatus = (
                 "context_limit" if context.budget_exceeded else "insufficient_evidence"

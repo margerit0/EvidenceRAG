@@ -21,6 +21,7 @@ _MIGRATIONS = (
     "008_quick_answers.sql",
     "009_quick_answer_requests.sql",
     "010_knowledge_corrections.sql",
+    "011_cross_library_searches.sql",
 )
 
 

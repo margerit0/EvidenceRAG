@@ -9,6 +9,7 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
+import pytest
 from fastapi.testclient import TestClient
 
 from zhrag.postgres import Postgres
@@ -55,6 +56,127 @@ def wait_run(client: TestClient, path: str, status: str) -> dict[str, Any]:
             return dict(response.json())
         time.sleep(0.025)
     raise AssertionError(f"investigation did not reach {status}")
+
+
+def test_cross_library_search_synthesis_and_revocation(pg_database: Postgres) -> None:
+    ids = seed_pilot(pg_database)
+    capture = CapturedInputs()
+    app = create_pilot_app(pg_database, ORIGIN, captured=capture)
+    route = "/api/cross-library-searches"
+    both = {"query": PILOT_QUESTION, "library_ids": [TEAM_LIBRARY, PUBLIC_LIBRARY]}
+    public = {**both, "library_ids": [PUBLIC_LIBRARY]}
+    with (
+        TestClient(app, base_url=ORIGIN) as reader,
+        TestClient(app, base_url=ORIGIN) as guest,
+        TestClient(app, base_url=ORIGIN) as admin,
+    ):
+        assert guest.post(route, json=both).status_code == 401
+        assert login(guest, PILOT_A).status_code == 200
+        assert login(reader, PILOT_B).status_code == 200
+        assert login(admin, PILOT_ADMIN).status_code == 200
+        assert guest.post(route, json=both).status_code == 403
+        assert admin.post(route, json=both).status_code == 403
+        duplicates = {**both, "library_ids": [PUBLIC_LIBRARY, PUBLIC_LIBRARY]}
+        assert reader.post(route, json=duplicates).status_code == 422
+        assert not capture.vector_operations and not capture.rerank and not capture.model
+
+        found = reader.post(route, json=both)
+        assert found.status_code == 200 and found.headers["cache-control"] == "no-store"
+        result = found.json()
+        assert [(hit["library_name"], hit["title"]) for hit in result["hits"]] == [
+            ("全员资料库", "备份概览"),
+            ("团队手册库", "星桥团队备份制度"),
+        ]
+        assert PILOT_CLAUSE in result["hits"][1]["text"]
+        assert len(capture.rerank) == 2 and not capture.model
+        search_url = f"{route}/{result['search_id']}"
+        private_hit = search_url + "/hits/2"
+        assert reader.get(private_hit).json()["text"] == result["hits"][1]["text"]
+        assert guest.get(private_hit).status_code == 404
+        assert guest.post(search_url + "/answer").status_code == 404
+        assert reader.get(search_url + "/hits/0").status_code == 404
+        answer = reader.post(search_url + "/answer")
+        assert answer.status_code == 200
+        assert [block["citations"] for block in answer.json()["blocks"]] == [[1], [2]]
+        assert PILOT_CLAUSE in answer.text
+        assert len(capture.rerank) == 2 and len(capture.model) == 1
+        prompt = json.loads(capture.model[0])
+        assert [row["library_id"] for row in prompt["evidence"]] == [PUBLIC_LIBRARY, TEAM_LIBRARY]
+        assert [row["text"] for row in prompt["evidence"]] == [
+            hit["text"] for hit in result["hits"]
+        ]
+
+        member = f"/api/admin/libraries/{TEAM_LIBRARY}/members/{ids[PILOT_B]}"
+        assert admin.delete(member).status_code == 204
+        calls = (len(capture.vector_operations), len(capture.rerank), len(capture.model))
+        denied = [
+            reader.post(route, json=both),
+            reader.post(search_url + "/answer"),
+            reader.get(private_hit),
+            reader.get(private_hit + "/document"),
+            reader.get(private_hit + "/original"),
+        ]
+        assert all(
+            response.status_code == 403 and PILOT_CLAUSE not in response.text for response in denied
+        )
+        assert calls == (len(capture.vector_operations), len(capture.rerank), len(capture.model))
+        assert reader.get(search_url + "/hits/1").status_code == 200
+        found = reader.post(route, json=public)
+        assert found.status_code == 200 and PILOT_CLAUSE not in found.text
+        answer = reader.post(f"{route}/{found.json()['search_id']}/answer")
+        assert answer.status_code == 200 and PILOT_CLAUSE not in answer.text
+        assert PILOT_CLAUSE not in capture.model[-1]
+
+
+@pytest.mark.parametrize("boundary", ["fetch", "generation"])
+def test_cross_library_revocation_during_synthesis(pg_database: Postgres, boundary: str) -> None:
+    ids = seed_pilot(pg_database)
+    entered, finish = threading.Event(), threading.Event()
+
+    def hold() -> None:
+        entered.set()
+        assert finish.wait(10)
+
+    class BlockingFetch(list[tuple[str, str, tuple[str, ...]]]):
+        def append(self, value: tuple[str, str, tuple[str, ...]]) -> None:
+            super().append(value)
+            if armed and value[:2] == (TEAM_LIBRARY, "fetch"):
+                hold()
+
+    class BlockingModel(list[str]):
+        def append(self, value: str) -> None:
+            super().append(value)
+            hold()
+
+    armed = False
+    capture = CapturedInputs(
+        vector_operations=BlockingFetch() if boundary == "fetch" else [],
+        model=BlockingModel() if boundary == "generation" else [],
+    )
+    app = create_pilot_app(pg_database, ORIGIN, captured=capture)
+    route = "/api/cross-library-searches"
+    with (
+        TestClient(app, base_url=ORIGIN) as reader,
+        TestClient(app, base_url=ORIGIN) as admin,
+        ThreadPoolExecutor(1) as pool,
+    ):
+        assert login(reader, PILOT_B).status_code == 200
+        assert login(admin, PILOT_ADMIN).status_code == 200
+        search = reader.post(
+            route, json={"query": PILOT_QUESTION, "library_ids": [PUBLIC_LIBRARY, TEAM_LIBRARY]}
+        )
+        assert search.status_code == 200
+        armed = True
+        pending = pool.submit(reader.post, f"{route}/{search.json()['search_id']}/answer")
+        try:
+            assert entered.wait(10)
+            member = f"/api/admin/libraries/{TEAM_LIBRARY}/members/{ids[PILOT_B]}"
+            assert admin.delete(member).status_code == 204
+        finally:
+            finish.set()
+        denied = pending.result(10)
+        assert denied.status_code == 403 and PILOT_CLAUSE not in denied.text
+        assert len(capture.model) == int(boundary == "generation")
 
 
 def test_quick_answers_retrieve_again_and_scope_history_and_feedback(pg_database: Postgres) -> None:

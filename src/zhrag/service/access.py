@@ -75,7 +75,9 @@ class SharedService:
         ):
             raise ValueError("shared service requires libraries and an HTTPS or loopback origin")
 
-    def select(self, actor: Principal, library_id: str | None) -> LibraryRuntime:
+    def select(
+        self, actor: Principal, library_id: str | None, *, allow_unpublished: bool = False
+    ) -> LibraryRuntime:
         if library_id is None:
             raise AccessDenied("library")
         self.identity.authorize(actor, library_id)
@@ -84,7 +86,7 @@ class SharedService:
             raise AccessDenied("library", library_id, library_id=library_id)
         if self.current_runtime:
             runtime = self.current_runtime(library_id)
-            if runtime.version is None:
+            if runtime.version is None and not allow_unpublished:
                 raise HTTPException(409, detail={"code": "library_unpublished"})
         return runtime
 

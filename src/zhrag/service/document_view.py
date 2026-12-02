@@ -6,10 +6,12 @@ from collections.abc import Mapping
 from html import escape
 from pathlib import PurePosixPath
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 from fastapi import Response
 from fastapi.responses import HTMLResponse
+
+from zhrag.store.base import MetadataValue
 
 _HEADERS = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
 _FAILURES = {
@@ -37,6 +39,25 @@ _FAILURES = {
     "empty_document": "没有提取到可发布的内容",
     "parsed_text_too_large": "解析文本超出大小限制",
 }
+
+
+def safe_source_url(value: MetadataValue) -> str | None:
+    if not isinstance(value, str) or len(value) > 4_000:
+        return None
+    if any(ord(char) < 33 for char in value) or "\\" in value:
+        return None
+    try:
+        parsed = urlsplit(value)
+        if (
+            parsed.scheme in {"http", "https"}
+            and parsed.hostname
+            and parsed.username is None
+            and parsed.password is None
+        ):
+            return value
+    except ValueError:
+        pass
+    return None
 
 
 def _media(path: str) -> str | None:

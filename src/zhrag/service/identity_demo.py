@@ -94,7 +94,14 @@ class _Generator:
         self.captured.model.append(user)
         prompt = json.loads(user)
         if "candidates" not in prompt:
-            action = self._answer(prompt["evidence"])
+            evidence = prompt["evidence"]
+            if evidence and "library" in evidence[0]:
+                action = {
+                    "answerable": True,
+                    "blocks": [{"text": row["text"], "citations": [row["id"]]} for row in evidence],
+                }
+            else:
+                action = self._answer(evidence)
         elif not prompt["candidates"]:
             action = {"action": "search_docs", "query": PILOT_QUESTION}
         elif not prompt["evidence"]:

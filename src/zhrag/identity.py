@@ -7,7 +7,7 @@ import hmac
 import re
 import secrets
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -264,9 +264,13 @@ class IdentityStore:
             AuditEvent("session.logout", "user", request_id, actor.id, actor.id, actor.id).write(db)
 
     def authorize(self, actor: Principal, library_id: str) -> None:
+        self.authorize_libraries(actor, (library_id,))
+
+    def authorize_libraries(self, actor: Principal, library_ids: Iterable[str]) -> None:
         with self.database.transaction() as db:
             require_session(db, actor)
-            require_library(db, actor.id, library_id)
+            for library_id in sorted(library_ids):
+                require_library(db, actor.id, library_id)
 
     def visible_libraries(self, actor: Principal) -> list[dict[str, Any]]:
         with self.database.transaction() as db:

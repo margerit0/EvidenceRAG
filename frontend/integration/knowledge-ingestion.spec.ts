@@ -308,6 +308,20 @@ test('M5 joint intake pilot recovers old originals and keeps isolation across re
 
     const firstDirectory = await upload(1);
     await chooseHandbook(reader);
+    const crossApi = pilot.url + '/api/cross-library-searches';
+    const crossSearch = await employee.post(crossApi, {
+      data: { library_ids: ['all-staff', library], query: firstDirectory },
+    });
+    expect(crossSearch.status(), await crossSearch.text()).toBe(200);
+    const { search_id: searchId, hits } = await crossSearch.json();
+    const directoryHit = hits.find(
+      (hit: { library_id: string; text: string }) =>
+        hit.library_id === library && hit.text.includes(firstDirectory),
+    );
+    expect(directoryHit.library_release).toBe(versions[0]);
+    const crossOriginal = `${crossApi}/${searchId}/hits/${directoryHit.id}`;
+    const crossDetail = await get(crossOriginal, employee);
+    expect(crossDetail.original_url).toBe(new URL(crossOriginal).pathname + '/document');
     const savedQuick = await quickAnswer(firstDirectory);
     await readAnswer(firstDirectory, true);
     await readAnswer(await capture('github', 1), true);
@@ -319,6 +333,13 @@ test('M5 joint intake pilot recovers old originals and keeps isolation across re
     expect(JSON.parse(pilot.inputs.rerank.at(-1)!).query).toContain(firstDirectory);
     expect(await (await employee.get(savedQuick.documentUrl)).text()).toContain(firstDirectory);
     expect((await admin.get(savedQuick.documentUrl)).status()).toBe(404);
+    expect(await (await employee.get(crossOriginal + '/document')).text()).toContain(
+      firstDirectory,
+    );
+    expect(await (await employee.get(crossOriginal + '/original')).text()).toContain(
+      firstDirectory,
+    );
+    expect((await admin.get(crossOriginal + '/document')).status()).toBe(404);
     await readAnswer(secondDirectory, false);
     const nextGitHub = await capture('github', 2);
     await readAnswer(nextGitHub, false);
@@ -343,6 +364,9 @@ test('M5 joint intake pilot recovers old originals and keeps isolation across re
     const revokeMs = Math.round(performance.now() - revokedAt);
     await checkSaved(403);
     expect((await employee.get(savedQuick.documentUrl)).status()).toBe(403);
+    for (const suffix of ['', '/document', '/original']) {
+      expect((await employee.get(crossOriginal + suffix)).status()).toBe(403);
+    }
     const deniedRollback = await admin.post(imports + '/rollback', {
       data: rollback(versions[4], versions[5], 7),
     });
@@ -366,12 +390,16 @@ test('M5 joint intake pilot recovers old originals and keeps isolation across re
     await pilot.startRestored();
     expect((await request.get(pilot.url + '/readyz')).status()).toBe(200);
     await checkSaved(403);
+    expect((await employee.get(crossOriginal + '/document')).status()).toBe(403);
     await post(feishu + '/sync');
     await pilot.processFeishuQueue(false, 2);
     await search(feishuFirst, 403);
     await post(feishu + '/restore');
     await checkSaved(200);
     expect(await (await employee.get(savedQuick.documentUrl)).text()).toContain(firstDirectory);
+    expect(await (await employee.get(crossOriginal + '/document')).text()).toContain(
+      firstDirectory,
+    );
     expect(supplierCalls()).toEqual(beforeDenial);
     expect(await search(nextGitHub)).toContain(nextGitHub);
 

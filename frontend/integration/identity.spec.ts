@@ -30,6 +30,77 @@ async function assertSearch(request: APIRequestContext, url: string, library: st
   expect(result.timings.sparse_search_seconds).toBeGreaterThan(0);
 }
 
+test('cross-library search shows excerpts before synthesis and clears revoked evidence', async ({
+  page,
+  request: admin,
+}) => {
+  const { url, start, stop } = backend(
+    admin,
+    'scripts/serve_identity_demo.py',
+    ['--schema', `zhrag_demo_${randomUUID().replaceAll('-', '')}`],
+    8015,
+  );
+  try {
+    await start();
+    await page.goto(`${url}/`);
+    await signIn(page, 'pilot-b');
+    await page.getByRole('button', { name: '快速问答', exact: true }).click();
+    await page.getByRole('button', { name: '跨库搜索' }).click();
+    await expect(page.getByRole('heading', { name: '跨库搜索' })).toBeVisible();
+    await expect(page.getByRole('checkbox', { name: '全员资料库' })).toBeChecked();
+    await expect(page.getByRole('checkbox', { name: '团队手册库' })).toBeChecked();
+
+    const api = `${url}/api/cross-library-searches`;
+    const answerCalls: string[] = [];
+    page.on('request', (request) => {
+      if (request.url().startsWith(api) && request.url().endsWith('/answer')) {
+        answerCalls.push(request.url());
+      }
+    });
+    await page.getByRole('searchbox', { name: '搜索词' }).fill(question);
+    await page.getByRole('button', { name: '搜索原文' }).click();
+    await expect(page.getByRole('heading', { name: '原文命中（2）' })).toBeVisible();
+    const results = page.getByRole('region', { name: '原文命中（2）' });
+    const handbook = results.getByRole('listitem').filter({ hasText: '团队手册库' });
+    await expect(handbook).toContainText('星桥团队备份制度');
+    await expect(handbook).toContainText(clause);
+    expect(answerCalls).toHaveLength(0);
+
+    await page.getByRole('button', { name: '生成综合回答' }).click();
+    const answer = page.getByRole('region', { name: '综合回答' });
+    await expect(answer).toContainText(clause);
+    await expect(results.getByRole('listitem')).toHaveCount(2);
+    expect(answerCalls).toHaveLength(1);
+    const citation = answer.getByRole('button', { name: '查看跨库引用 2' });
+    await citation.click();
+    await expect(page.getByRole('dialog')).toContainText(clause);
+    await page.keyboard.press('Escape');
+
+    expect(
+      (
+        await admin.post(`${url}/api/session/login`, {
+          data: { username: 'pilot-admin', password },
+        })
+      ).status(),
+    ).toBe(200);
+    const access = await (await admin.get(`${url}/api/admin/access`)).json();
+    const subject = access.users.find((row: { username: string }) => row.username === 'pilot-b');
+    // Keep the session list stale until the citation endpoint has a chance to check authorization.
+    await page.route(`${url}/api/session`, (route) => route.abort());
+    const revoke = await admin.delete(
+      `${url}/api/admin/libraries/team-handbook/members/${subject.id}`,
+    );
+    expect(revoke.status()).toBe(204);
+    const denied = page.waitForResponse(answerCalls[0].replace('/answer', '/hits/2'));
+    await citation.click();
+    expect((await denied).status()).toBe(403);
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expect(page.getByText(clause, { exact: false })).toHaveCount(0);
+  } finally {
+    await stop();
+  }
+});
+
 test('quick answers retry a lost response and check access on every citation opening', async ({
   page,
   request: admin,

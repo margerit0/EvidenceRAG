@@ -49,6 +49,7 @@ import { LibraryImportButton, LibraryWorkspace } from './components/LibraryImpor
 import { InvestigationControls } from './components/InvestigationControls';
 import { InvestigationSourcePicker } from './components/InvestigationSourcePicker';
 import { ExecutionGraph } from './components/ExecutionGraph';
+import { CrossLibrarySearch } from './components/CrossLibrarySearch';
 import { QuickAnswers } from './components/QuickAnswers';
 import {
   accessLost,
@@ -134,7 +135,7 @@ function Evidence({ source, run }: { source: Source; run?: string | undefined })
 export default function App() {
   if (document.querySelector('meta[name="zhrag-mode"][content="shared"]')) {
     return (
-      <SessionGate onSignIn={() => setInvestigationLocation(false)}>
+      <SessionGate onSignIn={() => setSharedLocation('')}>
         {(scope) => <SharedWorkbench key={scope.session.user.id} scope={scope} />}
       </SessionGate>
     );
@@ -142,26 +143,31 @@ export default function App() {
   return <Workbench />;
 }
 
-function setInvestigationLocation(show: boolean) {
+type SharedLocation = '' | 'investigation' | 'cross-library';
+
+function setSharedLocation(view: SharedLocation) {
   const url = new URL(location.href);
-  url.hash = show ? 'investigation' : '';
+  url.hash = view;
   history.replaceState(history.state, '', url);
 }
 
 function SharedWorkbench({ scope }: { scope: WorkbenchSession }) {
-  const [investigating, setInvestigating] = useState(() => location.hash === '#investigation');
+  const [view, setView] = useState<SharedLocation>(() => {
+    if (location.hash === '#investigation') return 'investigation';
+    return location.hash === '#cross-library' ? 'cross-library' : '';
+  });
   const [management, setManagement] = useState<{ library: string; trigger: HTMLElement | null }>();
   const managing = Boolean(management && scope.session.library_imports);
 
-  function showInvestigation(show: boolean) {
-    setInvestigationLocation(show);
-    setInvestigating(show);
+  function show(next: SharedLocation) {
+    setSharedLocation(next);
+    setView(next);
   }
 
   const viewScope = {
     ...scope,
     onSignOut: () => {
-      showInvestigation(false);
+      show('');
       scope.onSignOut();
     },
   };
@@ -182,20 +188,31 @@ function SharedWorkbench({ scope }: { scope: WorkbenchSession }) {
     <>
       {scope.libraryId ? (
         <>
-          <div hidden={investigating || managing}>
+          <div hidden={!!view || managing}>
             <QuickAnswers
               key={scope.libraryId}
               scope={viewScope}
-              onInvestigate={() => showInvestigation(true)}
+              onCrossSearch={() => show('cross-library')}
+              onInvestigate={() => show('investigation')}
               onManageLibrary={openManagement}
             />
           </div>
-          {investigating && (
+          {view === 'cross-library' && (
+            <div hidden={managing}>
+              <CrossLibrarySearch
+                key={JSON.stringify(scope.session.libraries.map(({ id }) => id).sort())}
+                scope={viewScope}
+                onQuickAnswer={() => show('')}
+                onManageLibrary={openManagement}
+              />
+            </div>
+          )}
+          {view === 'investigation' && (
             <div hidden={managing}>
               <Workbench
                 key={scope.libraryId}
                 shared={viewScope}
-                onQuickAnswer={() => showInvestigation(false)}
+                onQuickAnswer={() => show('')}
                 onManageLibrary={openManagement}
               />
             </div>
@@ -213,7 +230,7 @@ function SharedWorkbench({ scope }: { scope: WorkbenchSession }) {
           onQuickAnswer={
             scope.libraryId
               ? () => {
-                  showInvestigation(false);
+                  show('');
                   closeManagement();
                 }
               : undefined
@@ -221,7 +238,7 @@ function SharedWorkbench({ scope }: { scope: WorkbenchSession }) {
           onInvestigate={
             scope.libraryId
               ? () => {
-                  showInvestigation(true);
+                  show('investigation');
                   closeManagement();
                 }
               : undefined

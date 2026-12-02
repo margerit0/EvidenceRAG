@@ -19,7 +19,6 @@ from contextlib import asynccontextmanager
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Annotated, Literal, Protocol
-from urllib.parse import urlsplit
 
 from fastapi import FastAPI, Request, Response
 from fastapi.concurrency import contextmanager_in_threadpool
@@ -53,6 +52,8 @@ from zhrag.service.access import (
     principal,
 )
 from zhrag.service.agent_stream import ProgressFeed
+from zhrag.service.cross_library import install_cross_library
+from zhrag.service.document_view import safe_source_url
 from zhrag.service.investigations import install_investigations
 from zhrag.service.observability import TraceRecorder, TraceSink, profile_fingerprint
 from zhrag.service.quick_answers import QuickAnswers, TurnHistory, install_quick_answer_details
@@ -403,25 +404,6 @@ def _trace_retrieval_settings(settings: object) -> dict[str, object]:
     return {name: getattr(settings, name) for name in names}
 
 
-def _safe_source_url(value: MetadataValue) -> str | None:
-    if not isinstance(value, str) or len(value) > 4_000:
-        return None
-    if any(ord(char) < 33 for char in value) or "\\" in value:
-        return None
-    try:
-        parsed = urlsplit(value)
-        if (
-            parsed.scheme in {"http", "https"}
-            and parsed.hostname
-            and parsed.username is None
-            and parsed.password is None
-        ):
-            return value
-    except ValueError:
-        pass
-    return None
-
-
 def _ask_response(
     outcome: AnswerOutcome,
     retrieval: SearchResponse,
@@ -434,7 +416,7 @@ def _ask_response(
             rank=row.ranked.rank,
             title=row.title,
             text=row.ranked.passage.text,
-            source_url=_safe_source_url(row.ranked.passage.metadata.get("source_url")),
+            source_url=safe_source_url(row.ranked.passage.metadata.get("source_url")),
         )
         for row in outcome.context.evidence
     ]
@@ -564,6 +546,7 @@ def create_app(  # noqa: PLR0912, PLR0915
         shared.identity.database.migrate()
         store = InvestigationStore(shared.identity.database)
         install_access(app, shared, store)
+        install_cross_library(app, shared, answerer, app.state.admission)
         quick_answers = QuickAnswers(shared.identity.database)
         install_quick_answer_details(app, shared, quick_answers)
         if shared.library_imports is not None:
@@ -953,7 +936,7 @@ def create_app(  # noqa: PLR0912, PLR0915
                         rank=row.ranked.rank,
                         title=row.title,
                         text=row.ranked.passage.text,
-                        source_url=_safe_source_url(row.ranked.passage.metadata.get("source_url")),
+                        source_url=safe_source_url(row.ranked.passage.metadata.get("source_url")),
                     ).model_dump()
                     for row in outcome.evidence
                 ],
