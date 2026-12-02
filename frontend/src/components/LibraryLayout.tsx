@@ -15,7 +15,14 @@ import {
 } from 'lucide-react';
 import { Button } from './ui';
 
-export type LibraryView = 'overview' | 'upload' | 'batch' | 'sources' | 'difference' | 'publish';
+export type LibraryView =
+  | 'overview'
+  | 'upload'
+  | 'batch'
+  | 'sources'
+  | 'difference'
+  | 'publish'
+  | 'corrections';
 
 export function LibraryPane({
   icon: Icon,

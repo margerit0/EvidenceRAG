@@ -258,8 +258,8 @@ def _quick_result(
             continue
         passage = passages[source.rank]
         original_url = None
+        refs[source.citation_id] = (passage.source_key, passage.doc_id)
         if originals and library.version and passage.source_key.startswith("directory-"):
-            refs[source.citation_id] = (passage.source_key, passage.doc_id)
             original_url = f"/api/quick-answers/{turn_id}/citations/{source.citation_id}/document"
         sources.append(QuickAnswerSource(**source.model_dump(), original_url=original_url))
     return QuickAskResponse(

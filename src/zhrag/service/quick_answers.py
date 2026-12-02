@@ -144,7 +144,8 @@ class QuickAnswers:
             if row["result"]["status"] != "answered":
                 raise HTTPException(409, detail={"code": "answer_required"})
             updated = db.execute(
-                "UPDATE quick_answer_turns SET feedback=%s, feedback_at=clock_timestamp() "
+                "UPDATE quick_answer_turns SET feedback=%s, feedback_at=clock_timestamp(), "
+                "correction_version=NULL, correction_action=NULL, corrected_at=NULL "
                 "WHERE id=%s AND feedback IS DISTINCT FROM %s",
                 (reason, turn_id, reason),
             )
@@ -169,7 +170,7 @@ class QuickAnswers:
             row = _owned_turn(db, turn_id, actor)
         ref = row["document_refs"].get(str(citation_id))
         release = row["result"]["library_release"]
-        if ref is None or release is None:
+        if ref is None or release is None or not ref[0].startswith("directory-"):
             raise HTTPException(404, detail={"code": "original_not_found"})
         source_key, doc_id = ref
         text = _citation_source(row, citation_id)["text"]

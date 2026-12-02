@@ -63,13 +63,15 @@ class Rollback(BaseModel):
     request_id: Annotated[str, Field(pattern=r"^rollback-[0-9a-f]{32}$")]
 
 
-async def _body[T: BaseModel](request: Request, model: type[T], code: str) -> T:
+async def _body[T: BaseModel](
+    request: Request, model: type[T], code: str, *, limit: int = _MAX_BODY
+) -> T:
     content_type = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
     if content_type != "application/json":
         raise ImportErrorResponse(code, 415)
     body = bytearray()
     async for chunk in request.stream():
-        if len(body) + len(chunk) > _MAX_BODY:
+        if len(body) + len(chunk) > limit:
             raise ImportErrorResponse("import_too_large", 413)
         body.extend(chunk)
     try:
@@ -139,6 +141,10 @@ def install_library_imports(
         from zhrag.service.directory_ingestion import install_directory_ingestion  # noqa: PLC0415
 
         install_directory_ingestion(app, directories, imports, libraries, prepare_draft)
+
+    from zhrag.service.knowledge_corrections import install_knowledge_corrections  # noqa: PLC0415
+
+    install_knowledge_corrections(app, imports, directories, check, prepare_draft)
 
     @app.post(prefix + "/{library}/rollback")
     async def rollback(request: Request, library: str) -> dict[str, Any]:

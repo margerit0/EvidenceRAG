@@ -1060,7 +1060,7 @@ test('admin resumes and publishes two directory sources with the same filename',
   }
 });
 
-test('directory workbook citations retain the past original, range and access checks', async ({
+test('workbook feedback corrections publish new evidence and preserve past originals', async ({
   browser,
   page,
   request,
@@ -1113,11 +1113,11 @@ test('directory workbook citations retain the past original, range and access ch
       data: { base_generation: generation },
     });
     expect(prepared.status(), await prepared.text()).toBe(201);
-    const { version } = await prepared.json();
+    const { version, summary } = await prepared.json();
     expect(
       (await page.request.post(pilot.url + imports + '/' + version + '/publish')).status(),
     ).toBe(200);
-    return { raw, version };
+    return { raw, version, files: summary.files };
   }
 
   try {
@@ -1145,7 +1145,123 @@ test('directory workbook citations retain the past original, range and access ch
     await expect(view.locator('section.selected')).toContainText('528');
     await expect(view.locator('main')).toContainText(first.version);
     const original = view.url().replace(/\/document$/, '/original');
-    const updated = await publish(619, 1);
+    const correctionPath = pilot.url + imports + '/corrections';
+    const question = '北岸报销限额是多少元？';
+    const ask = async () => {
+      const response = await reader.request.post(pilot.url + '/api/quick-answers', {
+        data: { library_id: library, query: question },
+      });
+      expect(response.status(), await response.text()).toBe(200);
+      return response.json();
+    };
+    const report = async (turn: string) => {
+      const response = await reader.request.put(
+        pilot.url + '/api/quick-answers/' + turn + '/feedback',
+        {
+          data: { reason: 'incorrect_answer' },
+        },
+      );
+      expect(response.status()).toBe(204);
+    };
+    const oldAnswer = await ask();
+    await report(oldAnswer.turn_id);
+    const { users: initialUsers } = await (
+      await page.request.get(pilot.url + '/api/admin/access')
+    ).json();
+    const maintainer = initialUsers.find(
+      (user: { username: string }) => user.username === 'pilot-admin',
+    );
+    const membership = pilot.url + '/api/admin/libraries/' + library + '/members/' + maintainer.id;
+    expect((await page.request.get(correctionPath)).status()).toBe(403);
+    expect((await reader.request.get(correctionPath + '/' + oldAnswer.turn_id)).status()).toBe(403);
+    expect((await page.request.put(membership)).status()).toBe(204);
+    expect(
+      (
+        await page.request.get(
+          pilot.url + '/api/admin/imports/all-staff/corrections/' + oldAnswer.turn_id,
+        )
+      ).status(),
+    ).toBe(404);
+    await page.reload();
+    await chooseHandbook(page);
+    await page.getByRole('button', { name: '资料管理' }).click();
+    await page.getByRole('button', { name: '问答纠错' }).click();
+    await page.getByRole('button', { name: new RegExp(question) }).click();
+    const detail = page.getByRole('region', { name: '核对与处理' });
+    await expect(detail).toHaveCount(1);
+    await expect(detail.getByText('528', { exact: false }).first()).toBeVisible();
+    const versionedView = await detail
+      .getByRole('link', { name: '打开版本原件' })
+      .getAttribute('href');
+    expect(await (await page.request.get(pilot.url + versionedView)).text()).toContain(
+      first.version,
+    );
+    await detail.getByLabel('处理方式').selectOption('parse');
+    const editable = detail.getByRole('textbox');
+    await expect(editable).toHaveValue(/528/);
+    const fixedText = (await editable.inputValue()).replace('528', '629');
+    await editable.fill(fixedText);
+    await expect(editable).toHaveValue(fixedText);
+    await expect(detail.getByRole('button', { name: '准备发布预览' })).toBeEnabled();
+    await detail.getByRole('button', { name: '准备发布预览' }).click();
+    await expect(page.getByRole('region', { name: '纠错内容' })).toContainText('629');
+    expect((await ask()).sources[0].text).toContain('528');
+    await page.getByRole('button', { name: '确认发布' }).click();
+    await expect(page.getByRole('status').filter({ hasText: '已发布' })).toBeVisible();
+    const corrected = await ask();
+    expect(corrected.library_release).not.toBe(first.version);
+    expect(corrected.sources[0].text).toContain('629');
+    const correctedOriginal = pilot.url + corrected.sources[0].original_url;
+    expect(await (await reader.request.get(correctedOriginal)).text()).toContain('629');
+    expect(
+      await (
+        await reader.request.get(correctedOriginal.replace(/\/document$/, '/original'))
+      ).body(),
+    ).toEqual(first.raw);
+    await page.getByRole('button', { name: '已处理' }).click();
+    await page.getByRole('button', { name: new RegExp(question) }).click();
+    await expect(
+      detail.getByText(corrected.library_release, { exact: false }).last(),
+    ).toBeVisible();
+
+    await report(corrected.turn_id);
+    await page.getByRole('button', { name: '待处理' }).click();
+    await page.getByRole('button', { name: new RegExp(question) }).click();
+    await detail.getByLabel('处理方式').selectOption('faq');
+    await detail.getByLabel('FAQ 问题').fill('怎样核对北岸报销标准？');
+    await detail.getByLabel('FAQ 答案').fill('北岸的标准限额为 629 元。');
+    await detail.getByRole('button', { name: '准备发布预览' }).click();
+    await expect(page.getByRole('region', { name: '纠错内容' })).toContainText(
+      '怎样核对北岸报销标准',
+    );
+    await page.getByRole('button', { name: '确认发布' }).click();
+    await expect(page.getByRole('status').filter({ hasText: '已发布' })).toBeVisible();
+    expect(pilot.inputs.embeddingText.flat().join('\n')).toContain('北岸的标准限额为 629 元');
+    const sourceReport = await ask();
+    expect(sourceReport.library_release).not.toBe(corrected.library_release);
+    await report(sourceReport.turn_id);
+    const sourceDetail = correctionPath + '/' + sourceReport.turn_id;
+    const pendingSource = await (await page.request.get(sourceDetail)).json();
+    const premature = await page.request.post(sourceDetail + '/source', {
+      data: { feedback_at: pendingSource.feedback_at, base_generation: 3 },
+    });
+    expect(premature.status()).toBe(409);
+    expect(await premature.json()).toMatchObject({ code: 'correction_release_required' });
+    const updated = await publish(619, 3);
+    expect(updated.files).toContainEqual(
+      expect.objectContaining({ action: 'removed', name: `faq-${corrected.turn_id}.md` }),
+    );
+    expect(
+      (
+        await page.request.post(sourceDetail + '/source', {
+          data: { feedback_at: pendingSource.feedback_at, base_generation: 4 },
+        })
+      ).status(),
+    ).toBe(204);
+    expect(await (await page.request.get(sourceDetail)).json()).toMatchObject({
+      correction_action: 'source',
+      correction_version: updated.version,
+    });
     const fresh = await startInvestigation(reader, '北岸报销限额是多少元？');
     expect(fresh.library_release).toBe(updated.version);
     await expect(reader.locator('.answer-body')).toContainText('619');

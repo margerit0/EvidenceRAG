@@ -13,6 +13,7 @@ import {
   GitPullRequest,
   Layers2,
   ListChecks,
+  MessageSquareWarning,
   LogOut,
   Minus,
   Moon,
@@ -27,8 +28,9 @@ import {
 } from 'lucide-react';
 import { z } from 'zod';
 import { ApiError } from '../lib/api';
-import { draftSchema, messages, type Draft } from '../lib/libraryImport';
+import { draftSchema, importRequest, messages, type Draft } from '../lib/libraryImport';
 import { DirectoryIngestion } from './DirectoryIngestion';
+import { KnowledgeCorrections } from './KnowledgeCorrections';
 import {
   DocumentIcon,
   LibraryFacts,
@@ -59,32 +61,6 @@ const statusSchema = z.object({
 });
 
 const actionLabels = { added: '新增', updated: '更新', unchanged: '未变化', removed: '移除' };
-
-async function importRequest<T>(
-  schema: z.ZodType<T>,
-  suffix = '',
-  options: { method?: 'POST'; body?: unknown; signal?: AbortSignal } = {},
-): Promise<T> {
-  const response = await fetch('/api/admin/imports' + suffix, {
-    method: options.method,
-    signal: options.signal,
-    cache: 'no-store',
-    ...(options.body
-      ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(options.body) }
-      : {}),
-  });
-  const data = await response.json().catch(() => null);
-  if (!response.ok) {
-    const code = data?.code ?? 'import_unavailable';
-    const file = typeof data?.filename === 'string' ? data.filename + ' · ' : '';
-    throw new ApiError(
-      code,
-      file + (messages[code] ?? '操作未确认，请刷新状态或重试。'),
-      response.status,
-    );
-  }
-  return schema.parse(data);
-}
 
 export function LibraryImportButton({ onClick }: { onClick: () => void }) {
   return (
@@ -256,6 +232,7 @@ function LibraryImportForm({ preferredLibrary }: { preferredLibrary?: string }) 
   }
 
   function showDraft(result: Draft, back: LibraryView) {
+    setNotice(undefined);
     setDraft(result);
     setDraftReturn(back);
     setView('publish');
@@ -350,7 +327,7 @@ function LibraryImportForm({ preferredLibrary }: { preferredLibrary?: string }) 
         method: 'POST',
       });
       setNotice('已发布 ' + (receipt.version ?? draft.version) + '。');
-      setView('overview');
+      setView(draft.summary.correction ? 'corrections' : 'overview');
       refresh();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : '未确认发布结果，请重试或刷新版本。');
@@ -400,6 +377,7 @@ function LibraryImportForm({ preferredLibrary }: { preferredLibrary?: string }) 
     sources: '来源更新',
     difference: '来源差异',
     publish: '发布预览',
+    corrections: '问答纠错',
   };
 
   function navigate(next: LibraryView) {
@@ -433,6 +411,15 @@ function LibraryImportForm({ preferredLibrary }: { preferredLibrary?: string }) 
         onClick={() => navigate('sources')}
       >
         <GitPullRequest size={15} /> 来源更新
+      </Button>
+      <Button
+        size="sm"
+        variant="ghost"
+        aria-current={section === 'corrections' ? 'page' : undefined}
+        disabled={locked || isolated}
+        onClick={() => navigate('corrections')}
+      >
+        <MessageSquareWarning size={15} /> 问答纠错
       </Button>
     </nav>
   );
@@ -540,9 +527,11 @@ function LibraryImportForm({ preferredLibrary }: { preferredLibrary?: string }) 
                       ? '返回上传'
                       : section === 'difference'
                         ? '返回来源更新'
-                        : section === 'batch'
-                          ? '返回上传'
-                          : '返回资料库'}
+                        : section === 'publish' && draftReturn === 'corrections'
+                          ? '返回问答纠错'
+                          : section === 'batch'
+                            ? '返回上传'
+                            : '返回资料库'}
               </Button>
             )
           )}
@@ -574,6 +563,16 @@ function LibraryImportForm({ preferredLibrary }: { preferredLibrary?: string }) 
         <Button variant="outline" onClick={refresh}>
           重新读取版本
         </Button>
+      )}
+      {status && section === 'corrections' && (
+        <KnowledgeCorrections
+          key={'corrections-' + library}
+          path={path + '/corrections'}
+          onBusy={setDirectoryBusy}
+          onDraft={(result) => showDraft(result, 'corrections')}
+          onSourceUpdate={canUseDirectory ? () => navigate('sources') : undefined}
+          onUpload={showUpload}
+        />
       )}
       {status && current && section === 'overview' && (
         <div className="library-grid">
@@ -934,6 +933,21 @@ function LibraryImportForm({ preferredLibrary }: { preferredLibrary?: string }) 
                 <p className="muted">
                   本次跳过失败文件，保留原有版本：{draft.summary.skipped.join('、')}
                 </p>
+              )}
+              {draft.summary.correction && (
+                <section className="correction-detail" aria-label="纠错内容">
+                  <h3>{draft.summary.correction.action === 'faq' ? 'FAQ 草稿' : '解析纠错草稿'}</h3>
+                  <div>
+                    <strong>{draft.summary.correction.action === 'faq' ? '依据' : '修改前'}</strong>
+                    <p className="correction-text">{draft.summary.correction.before}</p>
+                  </div>
+                  <div>
+                    <strong>
+                      {draft.summary.correction.action === 'faq' ? '待发布正文' : '修改后'}
+                    </strong>
+                    <p className="correction-text">{draft.summary.correction.after}</p>
+                  </div>
+                </section>
               )}
               {removing && <p className="muted">发布后，新调查将无法检索本次移除的文档。</p>}
             </div>

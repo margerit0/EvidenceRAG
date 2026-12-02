@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from zhrag.identity import AuditEvent, Principal, require_ingestion_access
+from zhrag.identity import AuditEvent, Principal, require_ingestion_access, require_library
 from zhrag.index_publication import (
     DENSE_WIDTH,
     investigation_snapshot,
@@ -180,6 +181,8 @@ class ReleaseRegistry:
         *,
         version: str | None = None,
         initial: Release | None = None,
+        require_membership: bool = False,
+        on_switch: Callable[[DatabaseSession, str], None] | None = None,
     ) -> ReleaseState:
         if not _ID.fullmatch(request_id) or (version is not None and not _ID.fullmatch(version)):
             raise ValueError("invalid version or request ID")
@@ -196,6 +199,8 @@ class ReleaseRegistry:
         )
         with self.database.transaction() as db:
             require_ingestion_access(db, actor, library, lock=True)
+            if require_membership:
+                require_library(db, actor.id, library)
             current = self._state(db, library, lock=True)
             replay = db.execute(
                 "SELECT request, version, previous_version, generation "
@@ -227,6 +232,8 @@ class ReleaseRegistry:
                 (library, target),
             ).fetchone():
                 raise ValueError("unknown library version")
+            if on_switch is not None:
+                on_switch(db, target)
             next_generation = current.generation + 1
             db.execute(
                 "UPDATE libraries SET active_release=%s, previous_release=%s, "

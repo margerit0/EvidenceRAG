@@ -20,6 +20,7 @@ _MIGRATIONS = (
     "007_feishu_ingestion.sql",
     "008_quick_answers.sql",
     "009_quick_answer_requests.sql",
+    "010_knowledge_corrections.sql",
 )
 
 

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { ApiError } from './api';
 
 export const draftSchema = z.object({
   version: z.string(),
@@ -12,6 +13,14 @@ export const draftSchema = z.object({
       }),
     ),
     skipped: z.array(z.string()).optional(),
+    correction: z
+      .object({
+        action: z.enum(['parse', 'faq']),
+        citation_id: z.number(),
+        before: z.string(),
+        after: z.string(),
+      })
+      .optional(),
     documents: z.number(),
     chunks: z.number(),
   }),
@@ -104,4 +113,36 @@ export const messages: Record<string, string> = {
   document_not_found: '当前版本没有所选资料，请刷新版本。',
   embedding_failed: '嵌入服务未返回完整结果。请检查服务后重试。',
   import_failed: '索引准备失败。请检查嵌入服务和向量数据库后重试。',
+  feedback_not_found: '这条反馈在当前知识库中不可用。',
+  stale_feedback: '反馈已变更或已处理，请刷新纠错列表。',
+  invalid_correction: '请检查填写的纠错内容和证据。',
+  correction_block_unavailable: '当前版本没有此引用对应的可编辑解析片段。可更新源文件。',
+  correction_citation_changed: '该引用在当前版本已经变化，请核对源文件和当前版本。',
+  correction_release_required: '请先发布源文件修订，再记录处理结果。',
 };
+
+export async function importRequest<T>(
+  schema: z.ZodType<T>,
+  suffix = '',
+  options: { method?: 'POST'; body?: unknown; signal?: AbortSignal } = {},
+): Promise<T> {
+  const response = await fetch('/api/admin/imports' + suffix, {
+    method: options.method,
+    signal: options.signal,
+    cache: 'no-store',
+    ...(options.body
+      ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(options.body) }
+      : {}),
+  });
+  const data = await response.json().catch(() => null);
+  if (!response.ok) {
+    const code = data?.code ?? 'import_unavailable';
+    const file = typeof data?.filename === 'string' ? data.filename + ' · ' : '';
+    throw new ApiError(
+      code,
+      file + (messages[code] ?? '操作未确认，请刷新状态或重试。'),
+      response.status,
+    );
+  }
+  return schema.parse(data);
+}

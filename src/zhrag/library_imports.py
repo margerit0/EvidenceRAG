@@ -9,18 +9,23 @@ import uuid
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import ExitStack
 from dataclasses import asdict, dataclass
+from datetime import datetime
 from itertools import batched
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Any, Literal
+from uuid import UUID
 
 from psycopg import sql
+from psycopg.types.json import Jsonb
 
 from zhrag.access_control import access_control
 from zhrag.identity import (
+    AccessDenied,
     AuditEvent,
     Principal,
     library_isolated,
     require_ingestion_access,
+    require_library,
     require_session,
 )
 from zhrag.index_publication import (
@@ -191,6 +196,48 @@ class PublishedDocument:
     chunks: int
 
 
+@dataclass(frozen=True, slots=True)
+class ParseCorrection:
+    plan: DocumentPlan
+    base_sha256: str
+    parsed_result: dict[str, Any]
+
+
+@dataclass(frozen=True, slots=True)
+class FeedbackRevision:
+    turn_id: UUID
+    feedback_at: datetime
+
+    def require_pending(self, db: DatabaseSession, library: str) -> dict[str, Any]:
+        row = db.execute(
+            """SELECT feedback_at, corrected_at, result FROM quick_answer_turns
+            WHERE id=%s AND library_id=%s AND feedback IS NOT NULL FOR UPDATE""",
+            (self.turn_id, library),
+        ).fetchone()
+        if row is None:
+            raise ImportErrorResponse("feedback_not_found", 404)
+        if row["feedback_at"] != self.feedback_at or row["corrected_at"] is not None:
+            raise ImportErrorResponse("stale_feedback", 409)
+        return row
+
+    def finish(
+        self, db: DatabaseSession, library: str, actor: Principal, action: str, version: str
+    ) -> None:
+        db.execute(
+            """UPDATE quick_answer_turns SET correction_version=%s, correction_action=%s,
+            corrected_at=clock_timestamp() WHERE id=%s AND library_id=%s""",
+            (version, action, self.turn_id, library),
+        )
+        AuditEvent(
+            "quick_answer.corrected",
+            "quick_answer",
+            version,
+            str(self.turn_id),
+            actor.id,
+            library_id=library,
+        ).write(db)
+
+
 class LibraryImports:
     def __init__(
         self,
@@ -250,6 +297,11 @@ class LibraryImports:
                     (library, actor.id, current.generation),
                 )
             ]
+            if any("correction" in draft["summary"] for draft in drafts):
+                try:
+                    require_library(db, actor.id, library)
+                except AccessDenied:
+                    drafts = [draft for draft in drafts if "correction" not in draft["summary"]]
         documents = []
         if current.version is not None:
             release = self.registry.get(library, current.version)
@@ -329,6 +381,57 @@ class LibraryImports:
             feishu_batch=feishu_batch,
         )
 
+    def prepare_correction(
+        self,
+        actor: Principal,
+        library: str,
+        version: str,
+        base_generation: int,
+        feedback: FeedbackRevision,
+        *,
+        citation_id: int,
+        citation_ref: tuple[str, str],
+        before: str,
+        after: str,
+        change: ImportedFile | ParseCorrection,
+    ) -> ImportDraft:
+        parsed = change if isinstance(change, ParseCorrection) else None
+        plans = (
+            (change.plan,)
+            if isinstance(change, ParseCorrection)
+            else (
+                _plan_import_bytes(
+                    change.name,
+                    _text_bytes(change.name, change.text),
+                    namespace="faq",
+                    identity=change.name,
+                ),
+            )
+        )
+        if len(plans[0].chunks) > MAX_NEW_CHUNKS:
+            raise ImportErrorResponse("too_many_chunks", 413)
+        correction = {
+            "turn_id": str(feedback.turn_id),
+            "feedback_at": feedback.feedback_at.isoformat(),
+            "action": "parse" if parsed is not None else "faq",
+            "citation_id": citation_id,
+            "before": before,
+            "after": after,
+        }
+        return self._prepare_change(
+            actor,
+            library,
+            version,
+            base_generation,
+            request=fingerprint(
+                [base_generation, correction, citation_ref, plans[0].document_sha256]
+            ),
+            plans=plans,
+            correction=correction,
+            parsed=parsed,
+            faq_reference=citation_ref if parsed is None else None,
+        )
+
     def prepare_removal(
         self,
         actor: Principal,
@@ -358,6 +461,9 @@ class LibraryImports:
         skipped: tuple[str, ...] = (),
         github_batch: str | None = None,
         feishu_batch: str | None = None,
+        correction: dict[str, Any] | None = None,
+        parsed: ParseCorrection | None = None,
+        faq_reference: tuple[str, str] | None = None,
     ) -> ImportDraft:
         # Do not hold account locks while documents are sent to the embedder.
         with self.registry.database.transaction() as lock:
@@ -368,8 +474,11 @@ class LibraryImports:
             assert result is not None
             if not result["acquired"]:
                 raise ImportErrorResponse("import_busy", 409)
+            feedback = _draft_feedback(correction) if correction is not None else None
             with self.registry.database.transaction() as db:
                 require_ingestion_access(db, actor, library)
+                if feedback is not None:
+                    require_library(db, actor.id, library)
                 row = db.execute(
                     "SELECT * FROM library_imports WHERE library_id=%s AND version=%s",
                     (library, version),
@@ -381,13 +490,26 @@ class LibraryImports:
                 base = self.registry._state(db, library)
                 if base.generation != base_generation:
                     raise ImportErrorResponse("stale_library_release", 409)
+                if feedback is not None:
+                    feedback.require_pending(db, library)
             previous = self.registry.get(library, base.version) if base.version else None
 
             def guard() -> None:
                 with self.registry.database.transaction() as db:
                     require_ingestion_access(db, actor, library)
+                    if feedback is not None:
+                        require_library(db, actor.id, library)
 
-            release, summary = self._build(previous, plans, removing=removing, guard=guard)
+            release, summary = self._build(
+                previous,
+                plans,
+                removing=removing,
+                guard=guard,
+                parsed=parsed,
+                faq_reference=faq_reference,
+            )
+            if correction is not None:
+                summary["correction"] = correction
             if skipped:
                 summary["skipped"] = list(skipped)
             draft = ImportDraft(version, base.version, base.generation, summary)
@@ -395,6 +517,22 @@ class LibraryImports:
                 require_ingestion_access(db, actor, library, lock=True)
                 if self.registry._state(db, library, lock=True) != base:
                     raise ImportErrorResponse("stale_library_release", 409)
+                if feedback is not None:
+                    require_library(db, actor.id, library)
+                    feedback.require_pending(db, library)
+                if parsed is not None:
+                    plan = parsed.plan
+                    db.execute(
+                        """INSERT INTO library_parse_corrections VALUES (%s,%s,%s,%s,%s)
+                        ON CONFLICT DO NOTHING""",
+                        (
+                            library,
+                            plan.key,
+                            plan.document_sha256,
+                            plan.metadata_fingerprint,
+                            Jsonb(parsed.parsed_result),
+                        ),
+                    )
                 if self.registry._prepare(db, library, version, release):
                     AuditEvent(
                         "library.prepare",
@@ -465,6 +603,14 @@ class LibraryImports:
         if row is None:
             raise ImportErrorResponse("draft_not_found", 404)
         draft = ImportDraft.from_row(row)
+        correction = draft.summary.get("correction")
+
+        def finish_correction(db: DatabaseSession, target: str) -> None:
+            assert correction is not None
+            feedback = _draft_feedback(correction)
+            feedback.require_pending(db, library)
+            feedback.finish(db, library, actor, correction["action"], target)
+
         expected = ReleaseState(draft.base_version, None, draft.base_generation)
         initial = self.registry.get(library, version) if draft.base_version is None else None
         try:
@@ -476,6 +622,8 @@ class LibraryImports:
                 expected,
                 version=version,
                 initial=initial,
+                require_membership=correction is not None,
+                on_switch=finish_correction if correction is not None else None,
             )
         except ValueError as exc:
             if str(exc) in {"stale_library_release", "idempotency_conflict"}:
@@ -501,6 +649,8 @@ class LibraryImports:
         *,
         removing: frozenset[str],
         guard: Callable[[], None],
+        parsed: ParseCorrection | None = None,
+        faq_reference: tuple[str, str] | None = None,
     ) -> tuple[Release, dict[str, Any]]:
         with ExitStack() as stack:
             documents: dict[str, Mapping[str, object]] = {}
@@ -520,7 +670,9 @@ class LibraryImports:
                     MilvusStore(connection.config(previous.collection, DENSE_WIDTH))
                 )
                 verify_physical_count(source, state)
-            files, changed = _apply_changes(documents, source, plans, removing)
+            files, changed = _apply_changes(
+                documents, source, plans, removing, parsed=parsed, faq_reference=faq_reference
+            )
             old_passages = _read_retained(source, documents) if source is not None else []
             corpus = {passage.doc_id: passage.text for passage in old_passages}
             inputs = {
@@ -590,11 +742,23 @@ class LibraryImports:
             return release, {"files": files, "documents": len(documents), "chunks": len(corpus)}
 
 
+def _draft_feedback(correction: Mapping[str, Any]) -> FeedbackRevision:
+    return FeedbackRevision(
+        UUID(correction["turn_id"]), datetime.fromisoformat(correction["feedback_at"])
+    )
+
+
 def change_action(former: Mapping[str, object] | None, candidate: Mapping[str, object]) -> str:
     if former is None:
         return "added"
-    comparable = ("document_sha256", "metadata_fingerprint")
-    if all(former.get(key) == candidate[key] for key in comparable):
+    former_sha = former.get("document_sha256")
+    accepted = {former_sha}
+    if "parsed_base_sha256" in former and "parsed_base_sha256" not in candidate:
+        accepted.add(former["parsed_base_sha256"])
+    if (
+        candidate["document_sha256"] in accepted
+        and former.get("metadata_fingerprint") == candidate["metadata_fingerprint"]
+    ):
         return "unchanged"
     return "updated"
 
@@ -604,6 +768,9 @@ def _apply_changes(
     source: MilvusStore | None,
     plans: tuple[DocumentPlan, ...],
     removing: frozenset[str],
+    *,
+    parsed: ParseCorrection | None = None,
+    faq_reference: tuple[str, str] | None = None,
 ) -> tuple[list[dict[str, str | int]], list[tuple[DocumentPlan, Mapping[str, object]]]]:
     files: list[dict[str, str | int]] = []
     if removing:
@@ -616,33 +783,60 @@ def _apply_changes(
         )
     changed: list[tuple[DocumentPlan, Mapping[str, object]]] = []
     for plan in plans:
-        former = documents.get(plan.key)
-        row: dict[str, object] = {
-            "document_sha256": plan.document_sha256,
-            "metadata_fingerprint": plan.metadata_fingerprint,
-            "chunk_ids": list(plan.chunk_ids),
-        }
-        entry = {**row, "name": plan.path}
-        original = plan.metadata.get("original_sha256")
-        if original is None:
-            if former is None:
-                action = "added"
-            elif former in (row, entry):
-                action = "unchanged"
-            else:
-                action = "updated"
-        else:
-            entry["original_sha256"] = original
-            if revision := plan.metadata.get("revision_id"):
-                entry["revision_id"] = revision
-            action = change_action(former, entry)
+        action, entry = _document_change(documents.get(plan.key), plan, parsed, faq_reference)
         files.append({"name": plan.path, "action": action, "chunks": len(plan.chunks)})
         if action != "unchanged":
             documents.pop(plan.key, None)
             changed.append((plan, entry))
     if not changed and not removing:
         raise ImportErrorResponse("nothing_changed", 409)
+    if source is not None:
+        updated = {plan.key: entry for plan, entry in changed}
+        for document in _published_documents(_expired_faqs(documents, updated), source):
+            documents.pop(document.id)
+            files.append({"name": document.name, "action": "removed", "chunks": document.chunks})
     return files, changed
+
+
+def _document_change(
+    former: Mapping[str, object] | None,
+    plan: DocumentPlan,
+    parsed: ParseCorrection | None,
+    faq_reference: tuple[str, str] | None,
+) -> tuple[str, dict[str, object]]:
+    row: dict[str, object] = {
+        "document_sha256": plan.document_sha256,
+        "metadata_fingerprint": plan.metadata_fingerprint,
+        "chunk_ids": list(plan.chunk_ids),
+    }
+    entry = {**row, "name": plan.path}
+    if faq_reference is not None:
+        entry["faq_citation"] = list(faq_reference)
+    if original := plan.metadata.get("original_sha256"):
+        entry["original_sha256"] = original
+        if revision := plan.metadata.get("revision_id"):
+            entry["revision_id"] = revision
+        if parsed is not None:
+            entry["parsed_base_sha256"] = parsed.base_sha256
+        return change_action(former, entry), entry
+    if former is None:
+        return "added", entry
+    return ("unchanged" if former in (row, entry) else "updated"), entry
+
+
+def _expired_faqs(
+    documents: Mapping[str, Mapping[str, object]], updates: Mapping[str, Mapping[str, object]]
+) -> dict[str, Mapping[str, object]]:
+    expired = {}
+    for key, entry in documents.items():
+        ref = entry.get("faq_citation")
+        if not isinstance(ref, list):
+            continue
+        evidence = updates.get(ref[0]) or documents.get(ref[0], {})
+        ids = evidence.get("chunk_ids")
+        if not isinstance(ids, list) or ref[1] not in ids:
+            expired[key] = entry
+    return expired
 
 
 def _published_documents(

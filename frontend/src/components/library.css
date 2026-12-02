@@ -45,6 +45,47 @@
   gap: 17px;
 }
 
+.correction-grid {
+  grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.4fr);
+}
+
+.correction-detail {
+  display: grid;
+  gap: 16px;
+}
+
+.correction-detail h3 {
+  margin: 0;
+  font-size: 15px;
+}
+
+.correction-detail :is(input, select, textarea) {
+  display: block;
+  width: 100%;
+  margin-top: 6px;
+  padding: 8px 10px;
+  color: inherit;
+  background: var(--surface-subtle);
+  border: 1px solid var(--glass-rim);
+  border-radius: 8px;
+  font: inherit;
+}
+
+.correction-detail textarea {
+  min-height: 7em;
+  resize: vertical;
+}
+
+.correction-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.correction-reference {
+  margin-inline: 3px;
+  text-decoration: underline;
+}
+
 .library-pane {
   display: flex;
   min-width: 0;

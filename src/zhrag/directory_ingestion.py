@@ -35,6 +35,7 @@ from zhrag.io_utils import publish_binary, read_bytes
 from zhrag.library_imports import (
     MAX_FILE_BYTES,
     ImportErrorResponse,
+    ParseCorrection,
     change_action,
     plan_import_text,
 )
@@ -429,9 +430,11 @@ class DirectoryIngestion:
         namespace, _, path = source.partition(":")
         with self.registry.database.transaction() as db:
             require_library_available(db, library)
-            return db.execute(
-                """SELECT f.* FROM directory_files f JOIN directory_batches b
+            row = db.execute(
+                """SELECT f.*, b.source_id, s.name AS source_name
+                FROM directory_files f JOIN directory_batches b
                     ON (b.library_id,b.id)=(f.library_id,f.batch_id)
+                JOIN directory_sources s ON (s.library_id,s.id)=(b.library_id,b.source_id)
                 WHERE f.library_id=%s AND b.source_id=%s AND f.normalized_path=%s
                     AND f.original_sha256=%s AND f.status='ready'
                     AND f.revision_id IS NOT DISTINCT FROM %s
@@ -446,6 +449,35 @@ class DirectoryIngestion:
                     entry.get("metadata_fingerprint"),
                 ),
             ).fetchone()
+            if row is not None and "parsed_base_sha256" in entry:
+                corrected = db.execute(
+                    """SELECT parsed_result FROM library_parse_corrections WHERE library_id=%s
+                    AND source_key=%s AND document_sha256=%s AND metadata_fingerprint=%s""",
+                    (library, source, entry["document_sha256"], entry["metadata_fingerprint"]),
+                ).fetchone()
+                if corrected is None:
+                    raise ImportErrorResponse("original_unavailable", 503)
+                row["parsed_result"] = corrected["parsed_result"]
+            return row
+
+    @staticmethod
+    def correct_block(row: dict[str, Any], chunk: str, text: str) -> ParseCorrection:
+        snapshot = row["parsed_result"]
+        position = (snapshot or {}).get("positions", {}).get(chunk)
+        if position is None:
+            raise ImportErrorResponse("correction_block_unavailable", 409)
+        blocks = list(snapshot["blocks"])
+        if blocks[position]["text"] == text:
+            raise ImportErrorResponse("nothing_changed", 409)
+        blocks[position] = {**blocks[position], "text": text}
+        result = {**snapshot, "blocks": blocks}
+        plan = _plan({**row, "parsed_result": result}, "\n\n".join(b["text"] for b in blocks))
+        if not any(item.block == position for item in plan.chunks):
+            raise ImportErrorResponse("empty_document")
+        result["positions"] = {
+            chunk.chunk_id: chunk.block for chunk in plan.chunks if chunk.block is not None
+        }
+        return ParseCorrection(plan, row["document_sha256"], result)
 
     def read_original(self, row: Mapping[str, Any]) -> bytes:
         return self._read_original(row)
