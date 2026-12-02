@@ -44,8 +44,8 @@ import {
 } from './components/ui';
 import { Inspector } from './components/Inspector';
 import { DecisionDetails } from './components/DecisionDetails';
-import { SessionGate, type WorkbenchSession } from './components/SessionGate';
-import { LibraryImportButton } from './components/LibraryImport';
+import { LibraryAccess, SessionGate, type WorkbenchSession } from './components/SessionGate';
+import { LibraryImportButton, LibraryWorkspace } from './components/LibraryImport';
 import { InvestigationControls } from './components/InvestigationControls';
 import { InvestigationSourcePicker } from './components/InvestigationSourcePicker';
 import { ExecutionGraph } from './components/ExecutionGraph';
@@ -62,6 +62,7 @@ import {
   type InvestigationSource,
 } from './lib/api';
 import { playDemo, scenarios, resumableDemo, advanceDemo, type ScenarioId } from './lib/demo';
+import { useTheme } from './lib/theme';
 import {
   actionNames,
   batchProgress,
@@ -149,6 +150,8 @@ function setInvestigationLocation(show: boolean) {
 
 function SharedWorkbench({ scope }: { scope: WorkbenchSession }) {
   const [investigating, setInvestigating] = useState(() => location.hash === '#investigation');
+  const [management, setManagement] = useState<{ library: string; trigger: HTMLElement | null }>();
+  const managing = Boolean(management && scope.session.library_imports);
 
   function showInvestigation(show: boolean) {
     setInvestigationLocation(show);
@@ -162,20 +165,67 @@ function SharedWorkbench({ scope }: { scope: WorkbenchSession }) {
       scope.onSignOut();
     },
   };
+
+  function openManagement() {
+    setManagement({
+      library: scope.libraryId,
+      trigger: document.activeElement instanceof HTMLElement ? document.activeElement : null,
+    });
+  }
+
+  function closeManagement() {
+    setManagement(undefined);
+    requestAnimationFrame(() => management?.trigger?.focus());
+  }
+
   return (
     <>
-      <div hidden={investigating}>
-        <QuickAnswers
-          key={scope.libraryId}
-          scope={viewScope}
-          onInvestigate={() => showInvestigation(true)}
-        />
-      </div>
-      {investigating && (
-        <Workbench
-          key={scope.libraryId}
-          shared={viewScope}
-          onQuickAnswer={() => showInvestigation(false)}
+      {scope.libraryId ? (
+        <>
+          <div hidden={investigating || managing}>
+            <QuickAnswers
+              key={scope.libraryId}
+              scope={viewScope}
+              onInvestigate={() => showInvestigation(true)}
+              onManageLibrary={openManagement}
+            />
+          </div>
+          {investigating && (
+            <div hidden={managing}>
+              <Workbench
+                key={scope.libraryId}
+                shared={viewScope}
+                onQuickAnswer={() => showInvestigation(false)}
+                onManageLibrary={openManagement}
+              />
+            </div>
+          )}
+        </>
+      ) : (
+        !managing && <LibraryAccess scope={viewScope} onManageLibrary={openManagement} />
+      )}
+      {managing && (
+        <LibraryWorkspace
+          preferredLibrary={management?.library}
+          username={scope.session.user.username}
+          onBack={closeManagement}
+          onSignOut={viewScope.onSignOut}
+          onQuickAnswer={
+            scope.libraryId
+              ? () => {
+                  showInvestigation(false);
+                  closeManagement();
+                }
+              : undefined
+          }
+          onInvestigate={
+            scope.libraryId
+              ? () => {
+                  showInvestigation(true);
+                  closeManagement();
+                }
+              : undefined
+          }
         />
       )}
     </>
@@ -185,13 +235,13 @@ function SharedWorkbench({ scope }: { scope: WorkbenchSession }) {
 function Workbench({
   shared,
   onQuickAnswer,
+  onManageLibrary,
 }: {
   shared?: WorkbenchSession;
   onQuickAnswer?: () => void;
+  onManageLibrary?: () => void;
 }) {
-  const [theme, setTheme] = useState<'light' | 'dark'>(() =>
-    document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light',
-  );
+  const [theme, toggleTheme] = useTheme();
   const [mode, setMode] = useState(() => {
     if (shared) return 'live';
     try {
@@ -277,14 +327,6 @@ function Workbench({
       : current?.state === 'running'
         ? (Date.now() - current.started) / 1000
         : (current?.progress.at(-1)?.elapsed_seconds ?? 0));
-  useEffect(() => {
-    document.documentElement.dataset.theme = theme;
-    try {
-      localStorage.setItem('zhrag-theme', theme);
-    } catch {
-      /* Theme still works without persistence. */
-    }
-  }, [theme]);
   useEffect(
     () => () => {
       abortRef.current?.abort();
@@ -650,8 +692,8 @@ function Workbench({
                   <Button variant="ghost" size="sm" onClick={onQuickAnswer}>
                     快速问答
                   </Button>
-                  {shared.session.library_imports && (
-                    <LibraryImportButton preferredLibrary={shared.libraryId} />
+                  {shared.session.library_imports && onManageLibrary && (
+                    <LibraryImportButton onClick={onManageLibrary} />
                   )}
                   <Button variant="ghost" size="sm" onClick={shared.onSignOut}>
                     退出登录
@@ -729,7 +771,7 @@ function Workbench({
                   variant="ghost"
                   size="icon"
                   aria-label={theme === 'light' ? '切换深色' : '切换浅色'}
-                  onClick={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}
+                  onClick={toggleTheme}
                 >
                   {theme === 'light' ? <Moon size={18} /> : <Sun size={18} />}
                 </Button>

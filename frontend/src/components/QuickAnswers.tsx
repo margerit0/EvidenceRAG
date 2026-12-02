@@ -147,9 +147,11 @@ function Citation({
 export function QuickAnswers({
   scope,
   onInvestigate,
+  onManageLibrary,
 }: {
   scope: WorkbenchSession;
   onInvestigate: () => void;
+  onManageLibrary: () => void;
 }) {
   const [turns, setTurns] = useState<Turn[]>([]);
   const [question, setQuestion] = useState('');
@@ -235,9 +237,7 @@ export function QuickAnswers({
             <Button size="sm" variant="ghost" onClick={onInvestigate}>
               <Network size={15} /> 文档调查
             </Button>
-            {scope.session.library_imports && (
-              <LibraryImportButton preferredLibrary={scope.libraryId} />
-            )}
+            {scope.session.library_imports && <LibraryImportButton onClick={onManageLibrary} />}
             <span className="session-user">{scope.session.user.username}</span>
             <Button size="sm" variant="ghost" onClick={scope.onSignOut}>
               退出登录

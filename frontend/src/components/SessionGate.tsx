@@ -131,7 +131,7 @@ export function SessionGate({
   const libraryId = session?.libraries.some((item) => item.id === library)
     ? library
     : (session?.libraries[0]?.id ?? '');
-  if (session && libraryId) {
+  if (session) {
     return children({
       session,
       libraryId,
@@ -149,17 +149,9 @@ export function SessionGate({
           <span className="brand-mark">
             <Layers2 size={22} strokeWidth={1.7} />
           </span>
-          <h1 id="session-title">{session ? '知识库访问' : '登录 RAG 工作台'}</h1>
+          <h1 id="session-title">登录 RAG 工作台</h1>
           {error && <p role="alert">{error}</p>}
-          {session ? (
-            <>
-              <p>{session.user.username} 当前没有可访问的知识库。</p>
-              {session.library_imports && <LibraryImportButton />}
-              <Button variant="outline" onClick={() => void logout()}>
-                退出登录
-              </Button>
-            </>
-          ) : session === undefined || busy ? (
+          {session === undefined || busy ? (
             <p role="status">{session === undefined ? '正在验证会话…' : '正在处理…'}</p>
           ) : retryLogout ? (
             <Button type="button" onClick={() => void logout()}>
@@ -187,6 +179,33 @@ export function SessionGate({
               <Button type="submit">登录</Button>
             </form>
           )}
+        </section>
+      </main>
+    </>
+  );
+}
+
+export function LibraryAccess({
+  scope,
+  onManageLibrary,
+}: {
+  scope: WorkbenchSession;
+  onManageLibrary: () => void;
+}) {
+  return (
+    <>
+      <div className="glacier-wallpaper" aria-hidden="true" />
+      <main className="session-shell">
+        <section className="session-panel" aria-labelledby="access-title">
+          <span className="brand-mark">
+            <Layers2 size={22} strokeWidth={1.7} />
+          </span>
+          <h1 id="access-title">知识库访问</h1>
+          <p>{scope.session.user.username} 当前没有可访问的知识库。</p>
+          {scope.session.library_imports && <LibraryImportButton onClick={onManageLibrary} />}
+          <Button variant="outline" onClick={scope.onSignOut}>
+            退出登录
+          </Button>
         </section>
       </main>
     </>

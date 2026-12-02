@@ -1,10 +1,48 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { FolderCog } from 'lucide-react';
+import {
+  ArrowLeft,
+  ArrowUp,
+  Check,
+  ChevronRight,
+  Files,
+  FileText,
+  Folder,
+  FolderCog,
+  FolderUp,
+  GitCompareArrows,
+  GitPullRequest,
+  Layers2,
+  ListChecks,
+  LogOut,
+  Minus,
+  Moon,
+  Network,
+  Pencil,
+  Plus,
+  RotateCw,
+  ShieldCheck,
+  SlidersHorizontal,
+  Sun,
+  Undo2,
+} from 'lucide-react';
 import { z } from 'zod';
 import { ApiError } from '../lib/api';
 import { draftSchema, messages, type Draft } from '../lib/libraryImport';
 import { DirectoryIngestion } from './DirectoryIngestion';
-import { Button, Dialog } from './ui';
+import {
+  DocumentIcon,
+  LibraryFacts,
+  LibraryFooter,
+  LibraryPane,
+  LibraryStatus,
+  LibrarySteps,
+  UploadPicker,
+  VersionCard,
+  type LibraryView,
+} from './LibraryLayout';
+import { useTheme } from '../lib/theme';
+import { Button } from './ui';
+import './library.css';
 
 const librarySchema = z.object({ id: z.string(), name: z.string() });
 const releaseSchema = z.object({
@@ -48,23 +86,87 @@ async function importRequest<T>(
   return schema.parse(data);
 }
 
-export function LibraryImportButton({ preferredLibrary }: { preferredLibrary?: string }) {
-  const [open, setOpen] = useState(false);
+export function LibraryImportButton({ onClick }: { onClick: () => void }) {
   return (
-    <Dialog
-      open={open}
-      onOpenChange={setOpen}
-      title="资料管理"
-      description="查看已发布资料，准备导入或移除，也可以回滚到上一版。"
-      className="library-import-dialog"
-      trigger={
-        <Button variant="ghost" size="sm">
-          <FolderCog size={15} /> 资料管理
-        </Button>
-      }
-    >
-      {open && <LibraryImportForm preferredLibrary={preferredLibrary} />}
-    </Dialog>
+    <Button variant="ghost" size="sm" onClick={onClick}>
+      <FolderCog size={15} /> 资料管理
+    </Button>
+  );
+}
+
+export function LibraryWorkspace({
+  preferredLibrary,
+  username,
+  onBack,
+  onQuickAnswer,
+  onInvestigate,
+  onSignOut,
+}: {
+  preferredLibrary?: string;
+  username: string;
+  onBack: () => void;
+  onQuickAnswer?: () => void;
+  onInvestigate?: () => void;
+  onSignOut: () => void;
+}) {
+  const [theme, toggleTheme] = useTheme();
+  return (
+    <>
+      <div className="glacier-wallpaper" aria-hidden="true" />
+      <div className="app-shell library-shell">
+        <header className="topbar">
+          <div className="wordmark">
+            <Button className="brand-home" variant="ghost" onClick={onBack} aria-label="返回工作台">
+              <span className="brand-mark">
+                <Layers2 size={22} strokeWidth={1.7} />
+              </span>
+              RAG
+            </Button>
+            <span className="wordmark-divider" />
+            <span className="breadcrumb">
+              工作空间 <ChevronRight size={12} /> 资料管理
+            </span>
+          </div>
+          <div className="topbar-actions">
+            <span className="session-user">{username}</span>
+            {onQuickAnswer && (
+              <Button variant="ghost" size="sm" onClick={onQuickAnswer}>
+                快速问答
+              </Button>
+            )}
+            <span className="library-current">
+              <FolderCog size={15} /> 资料管理
+            </span>
+            <Button variant="ghost" size="sm" onClick={onSignOut}>
+              <LogOut size={15} /> 退出登录
+            </Button>
+          </div>
+        </header>
+        <aside className="rail" aria-label="工作台导航">
+          <div className="rail-top">
+            {onInvestigate && (
+              <Button variant="ghost" size="icon" aria-label="文档调查" onClick={onInvestigate}>
+                <Network size={20} />
+              </Button>
+            )}
+            <span className="button button-icon rail-active" title="资料管理">
+              <FolderCog size={19} aria-hidden="true" />
+            </span>
+          </div>
+          <div className="rail-bottom">
+            <Button
+              variant="ghost"
+              size="icon"
+              aria-label={theme === 'light' ? '切换深色' : '切换浅色'}
+              onClick={toggleTheme}
+            >
+              {theme === 'light' ? <Moon size={18} /> : <Sun size={18} />}
+            </Button>
+          </div>
+        </aside>
+        <LibraryImportForm preferredLibrary={preferredLibrary} />
+      </div>
+    </>
   );
 }
 
@@ -72,8 +174,15 @@ function LibraryImportForm({ preferredLibrary }: { preferredLibrary?: string }) 
   const [libraries, setLibraries] = useState<z.infer<typeof librarySchema>[]>();
   const [library, setLibrary] = useState('');
   const [status, setStatus] = useState<z.infer<typeof statusSchema>>();
+  const [statusPending, setStatusPending] = useState(false);
   const [draft, setDraft] = useState<Draft>();
   const [files, setFiles] = useState<File[]>([]);
+  const [view, setView] = useState<LibraryView>('overview');
+  const [uploadMode, setUploadMode] = useState<'folder' | 'text'>('folder');
+  const [draftReturn, setDraftReturn] = useState<LibraryView>('overview');
+  const [batchContext, setBatchContext] = useState('');
+  const [selectedDocument, setSelectedDocument] = useState<string>();
+  const [selecting, setSelecting] = useState(false);
   const [version, setVersion] = useState('');
   const [removal, setRemoval] = useState<{ ids: string[]; version: string }>({
     ids: [],
@@ -87,6 +196,11 @@ function LibraryImportForm({ preferredLibrary }: { preferredLibrary?: string }) 
   const [revision, setRevision] = useState(0);
   const fileInput = useRef<HTMLInputElement>(null);
   const active = useRef(false);
+  const heading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    heading.current?.focus({ preventScroll: true });
+    window.scrollTo(0, 0);
+  }, [view]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -94,7 +208,9 @@ function LibraryImportForm({ preferredLibrary }: { preferredLibrary?: string }) 
       signal: controller.signal,
     })
       .then(({ libraries: choices }) => {
+        if (controller.signal.aborted) return;
         setLibraries(choices);
+        setStatusPending(choices.length > 0);
         setLibrary(
           choices.find((item) => item.id === preferredLibrary)?.id ?? choices[0]?.id ?? '',
         );
@@ -112,32 +228,53 @@ function LibraryImportForm({ preferredLibrary }: { preferredLibrary?: string }) 
     const controller = new AbortController();
     void importRequest(statusSchema, path, { signal: controller.signal })
       .then((value) => {
+        if (controller.signal.aborted) return;
         setStatus(value);
         setDraft(value.drafts[0]);
       })
       .catch((err: unknown) => {
         if (!controller.signal.aborted)
           setError(err instanceof ApiError ? err.message : '知识库版本暂时不可用。');
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setStatusPending(false);
       });
     return () => controller.abort();
   }, [library, path, revision]);
 
   function refresh() {
+    setStatusPending(true);
+    setStatus((value) => value && { ...value, drafts: [] });
     setDraft(undefined);
     setError('');
     setVersion(newVersion());
     setRemoval({ ids: [], version: '' });
     setRollbackId(undefined);
+    setSelectedDocument(undefined);
+    setSelecting(false);
     setRevision((value) => value + 1);
   }
 
-  function showDraft(result: Draft, current: z.infer<typeof statusSchema>) {
+  function showDraft(result: Draft, back: LibraryView) {
     setDraft(result);
+    setDraftReturn(back);
+    setView('publish');
     setRollbackId(undefined);
-    setStatus({
-      ...current,
-      drafts: [result, ...current.drafts.filter((item) => item.version !== result.version)],
-    });
+    setStatus((current) =>
+      current && !current.isolated
+        ? {
+            ...current,
+            drafts: [result, ...current.drafts.filter((item) => item.version !== result.version)],
+          }
+        : current,
+    );
+  }
+
+  function markIsolated() {
+    setStatus((value) => value && { ...value, isolated: true, documents: [], drafts: [] });
+    setFiles([]);
+    setBatchContext('');
+    setView((value) => (value === 'sources' ? value : 'overview'));
   }
 
   async function prepare(event: FormEvent<HTMLFormElement>) {
@@ -171,7 +308,7 @@ function LibraryImportForm({ preferredLibrary }: { preferredLibrary?: string }) 
         method: 'POST',
         body: { base_generation: status.current.generation, files: inputs },
       });
-      showDraft(result, status);
+      showDraft(result, 'upload');
       setFiles([]);
       if (fileInput.current) fileInput.current.value = '';
     } catch (err) {
@@ -182,18 +319,18 @@ function LibraryImportForm({ preferredLibrary }: { preferredLibrary?: string }) 
     }
   }
 
-  async function prepareRemoval() {
-    if (!status || !removal.ids.length || active.current) return;
+  async function prepareRemoval(ids = removal.ids, requestVersion = removal.version) {
+    if (!status || status.isolated || !ids.length || active.current) return;
     active.current = true;
     setBusy('remove');
     setError('');
     setNotice(undefined);
     try {
-      const result = await importRequest(draftSchema, path + '/' + removal.version + '/remove', {
+      const result = await importRequest(draftSchema, path + '/' + requestVersion + '/remove', {
         method: 'POST',
-        body: { base_generation: status.current.generation, document_ids: removal.ids },
+        body: { base_generation: status.current.generation, document_ids: ids },
       });
-      showDraft(result, status);
+      showDraft(result, 'overview');
       setRemoval({ ids: [], version: '' });
     } catch (err) {
       setError(err instanceof ApiError ? err.message : '未确认移除草稿，请重试或刷新版本。');
@@ -213,6 +350,7 @@ function LibraryImportForm({ preferredLibrary }: { preferredLibrary?: string }) 
         method: 'POST',
       });
       setNotice('已发布 ' + (receipt.version ?? draft.version) + '。');
+      setView('overview');
       refresh();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : '未确认发布结果，请重试或刷新版本。');
@@ -243,234 +381,604 @@ function LibraryImportForm({ preferredLibrary }: { preferredLibrary?: string }) 
     }
   }
 
+  const locked = Boolean(busy || directoryBusy);
+  const unavailable = locked || statusPending;
+  const isolated = Boolean(status?.isolated);
+  const libraryName = libraries?.find((item) => item.id === library)?.name;
+  const document = status?.documents.find((item) => item.id === selectedDocument);
+  const section = isolated && view !== 'sources' ? 'overview' : view;
+  const current = status?.current;
+  const totalChunks = status?.documents.reduce((total, item) => total + item.chunks, 0) ?? 0;
   const removing = draft?.summary.files.some((file) => file.action === 'removed');
+  const removalOnly = draft?.summary.files.every((file) => file.action === 'removed');
+  const canUseDirectory = Boolean(status?.directory_ingestion);
+  const folder = uploadMode === 'folder' && canUseDirectory;
+  const titles = {
+    overview: libraryName ?? '知识库资料管理',
+    upload: '上传资料',
+    batch: '检查解析结果',
+    sources: '来源更新',
+    difference: '来源差异',
+    publish: '发布预览',
+  };
+
+  function navigate(next: LibraryView) {
+    setError('');
+    setNotice(undefined);
+    if (next !== 'publish') setRollbackId(undefined);
+    setView(next);
+  }
+
+  function showUpload() {
+    setUploadMode(canUseDirectory ? 'folder' : 'text');
+    navigate('upload');
+  }
+
+  const tabs = (
+    <nav className="library-segment" aria-label="知识库资料">
+      <Button
+        size="sm"
+        variant="ghost"
+        aria-current={section === 'overview' ? 'page' : undefined}
+        disabled={locked}
+        onClick={() => navigate('overview')}
+      >
+        <Files size={15} /> 已发布文档
+      </Button>
+      <Button
+        size="sm"
+        variant="ghost"
+        aria-current={section === 'sources' ? 'page' : undefined}
+        disabled={locked || !canUseDirectory}
+        onClick={() => navigate('sources')}
+      >
+        <GitPullRequest size={15} /> 来源更新
+      </Button>
+    </nav>
+  );
+  const uploadTabs = canUseDirectory && (
+    <nav className="library-segment" aria-label="上传方式">
+      <Button
+        size="sm"
+        variant="ghost"
+        aria-pressed={folder}
+        disabled={locked}
+        onClick={() => setUploadMode('folder')}
+      >
+        <Folder size={15} /> 文件夹
+      </Button>
+      <Button
+        size="sm"
+        variant="ghost"
+        aria-pressed={!folder}
+        disabled={locked}
+        onClick={() => setUploadMode('text')}
+      >
+        <FileText size={15} /> 文本文件
+      </Button>
+    </nav>
+  );
+
   return (
-    <div className="library-import">
-      {libraries?.length ? (
-        <label>
-          知识库
-          <select
-            value={library}
-            disabled={!!busy || directoryBusy}
-            onChange={(event) => {
-              setStatus(undefined);
-              setLibrary(event.target.value);
-              setFiles([]);
-              setNotice(undefined);
-              if (fileInput.current) fileInput.current.value = '';
-              refresh();
-            }}
+    <main className="library-main" aria-label="资料管理">
+      <div className="page-heading library-heading">
+        <div>
+          <div className="section-kicker">
+            {section === 'overview'
+              ? '知识库资料管理'
+              : libraryName +
+                ' / ' +
+                (section === 'sources' ||
+                section === 'difference' ||
+                (section === 'publish' && draftReturn === 'difference')
+                  ? '来源更新'
+                  : '资料管理')}
+          </div>
+          <h1 ref={heading} tabIndex={-1}>
+            {titles[section]}
+          </h1>
+          {section === 'overview' && <p>新调查使用当前生效版本，历史调查与引用保留当时的版本。</p>}
+          {section === 'upload' && <p>选择资料后，先检查解析结果，再决定是否发布。</p>}
+          {(section === 'batch' || section === 'difference') && batchContext && (
+            <p>{batchContext}</p>
+          )}
+          {section === 'sources' && <p>查看已连接的来源，核对采集快照与当前生效版本的差异。</p>}
+          {section === 'publish' &&
+            (draftReturn === 'difference' || draftReturn === 'batch') &&
+            batchContext && <p>{batchContext}</p>}
+        </div>
+        <div className="library-actions">
+          {section === 'overview' && libraries?.length ? (
+            <>
+              <select
+                aria-label="切换知识库"
+                value={library}
+                disabled={locked}
+                onChange={(event) => {
+                  setStatus(undefined);
+                  setLibrary(event.target.value);
+                  setFiles([]);
+                  setBatchContext('');
+                  setNotice(undefined);
+                  setDraftReturn('overview');
+                  refresh();
+                }}
+              >
+                {libraries.map((item) => (
+                  <option key={item.id} value={item.id}>
+                    {item.name}
+                  </option>
+                ))}
+              </select>
+              <Button disabled={!status || unavailable || isolated} onClick={showUpload}>
+                <FolderUp size={16} /> 上传资料
+              </Button>
+            </>
+          ) : (
+            section !== 'overview' && (
+              <Button
+                variant="ghost"
+                disabled={locked}
+                onClick={() =>
+                  navigate(
+                    section === 'publish'
+                      ? draftReturn
+                      : section === 'difference'
+                        ? 'sources'
+                        : section === 'batch'
+                          ? 'upload'
+                          : 'overview',
+                  )
+                }
+              >
+                <ArrowLeft size={16} />
+                {section === 'publish' && draftReturn === 'difference'
+                  ? '返回差异'
+                  : section === 'publish' && draftReturn === 'batch'
+                    ? '返回解析结果'
+                    : section === 'publish' && draftReturn === 'upload'
+                      ? '返回上传'
+                      : section === 'difference'
+                        ? '返回来源更新'
+                        : section === 'batch'
+                          ? '返回上传'
+                          : '返回资料库'}
+              </Button>
+            )
+          )}
+        </div>
+      </div>
+      {notice && (
+        <p className="library-message" role="status">
+          {notice}
+        </p>
+      )}
+      {error && (
+        <p className="library-message" role="alert">
+          {error}
+        </p>
+      )}
+      {isolated && (
+        <p className="library-message" role="alert">
+          知识库已隔离。资料、历史原件和保存的调查暂不可访问。
+        </p>
+      )}
+      {!libraries && !error && <p role="status">正在读取知识库…</p>}
+      {libraries?.length === 0 && <p>请先配置一个受控知识库。</p>}
+      {library && statusPending && !error && (
+        <p className="library-message" role="status">
+          正在读取版本…
+        </p>
+      )}
+      {library && !statusPending && !status && error && (
+        <Button variant="outline" onClick={refresh}>
+          重新读取版本
+        </Button>
+      )}
+      {status && current && section === 'overview' && (
+        <div className="library-grid">
+          <LibraryPane
+            icon={Files}
+            title="文档目录"
+            label="已发布资料"
+            meta={isolated ? undefined : status.documents.length + ' 份文档'}
           >
-            {libraries.map((item) => (
-              <option key={item.id} value={item.id}>
-                {item.name}
-              </option>
-            ))}
-          </select>
-        </label>
-      ) : libraries ? (
-        <p>请先配置一个受控知识库。</p>
-      ) : !error ? (
-        <p role="status">正在读取知识库…</p>
-      ) : null}
-      {notice && <p role="status">{notice}</p>}
-      {error && <p role="alert">{error}</p>}
-      {library && !status && !error && <p role="status">正在读取版本…</p>}
-      {status && (
-        <>
-          <section className="library-import-preview" aria-label="已发布资料">
-            <h3>已发布资料</h3>
-            <p className="muted">当前版本 {status.current.version ?? '尚未发布'}</p>
-            {status.documents.length ? (
-              <ul>
-                {status.documents.map((document) => (
-                  <li key={document.id}>
-                    <label className="library-document-choice">
+            <div className="library-toolbar">
+              {tabs}
+              <Button size="sm" variant="ghost" disabled={locked} onClick={refresh}>
+                <RotateCw size={14} /> 刷新
+              </Button>
+            </div>
+            {isolated ? (
+              <p className="library-body muted">恢复来源访问后可查看文档。</p>
+            ) : status.documents.length ? (
+              <ul className="library-list library-documents">
+                {status.documents.map((item) => (
+                  <li key={item.id}>
+                    {selecting && (
                       <input
                         type="checkbox"
-                        checked={removal.ids.includes(document.id)}
-                        disabled={!!busy || directoryBusy}
-                        onChange={(event) => {
+                        aria-label={item.name}
+                        checked={removal.ids.includes(item.id)}
+                        disabled={unavailable}
+                        onChange={(event) =>
                           setRemoval({
                             ids: event.target.checked
-                              ? [...removal.ids, document.id]
-                              : removal.ids.filter((id) => id !== document.id),
+                              ? [...removal.ids, item.id]
+                              : removal.ids.filter((id) => id !== item.id),
                             version: newVersion(),
-                          });
-                          setError('');
-                        }}
+                          })
+                        }
                       />
-                      {document.name}
-                    </label>
-                    <span>{document.chunks} 段</span>
+                    )}
+                    <button
+                      className="library-row"
+                      type="button"
+                      aria-pressed={selectedDocument === item.id && !rollbackId}
+                      onClick={() => {
+                        setRollbackId(undefined);
+                        setSelectedDocument(selectedDocument === item.id ? undefined : item.id);
+                      }}
+                    >
+                      <DocumentIcon name={item.name} />
+                      <strong>{item.name}</strong>
+                      <span className="library-row-end muted">{item.chunks} 段</span>
+                    </button>
                   </li>
                 ))}
               </ul>
             ) : (
-              <p>暂无已发布资料。</p>
+              <p className="library-body muted">暂无已发布资料。</p>
             )}
-            <div className="library-import-actions">
-              {status.documents.length > 0 && (
-                <Button
-                  type="button"
-                  onClick={() => void prepareRemoval()}
-                  disabled={!removal.ids.length || !!busy || directoryBusy}
-                >
-                  {busy === 'remove' ? '正在准备…' : '准备移除'}
-                </Button>
+            <LibraryFooter>
+              <span className="library-inline muted">
+                <Layers2 size={15} /> 当前版本 {current.version ?? '尚未发布'}
+              </span>
+              {!isolated && status.documents.length > 0 && (
+                <div className="library-actions">
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    disabled={unavailable}
+                    onClick={() => {
+                      setSelecting(!selecting);
+                      setRemoval({ ids: [], version: '' });
+                    }}
+                  >
+                    <ListChecks size={15} /> {selecting ? '取消选择' : '选择文档'}
+                  </Button>
+                  {selecting && (
+                    <Button
+                      variant="outline"
+                      disabled={!removal.ids.length || unavailable}
+                      onClick={() => void prepareRemoval()}
+                    >
+                      {busy === 'remove' ? '正在准备…' : '准备移除'}
+                    </Button>
+                  )}
+                </div>
               )}
-              {status.current.previous_version && (
-                <Button
-                  variant="ghost"
-                  type="button"
-                  disabled={!!busy || directoryBusy || !!rollbackId}
-                  onClick={() => {
-                    setRollbackId('rollback-' + crypto.randomUUID().replaceAll('-', ''));
-                    setError('');
-                  }}
-                >
-                  回滚版本
-                </Button>
-              )}
-              <Button
-                variant="ghost"
-                type="button"
-                onClick={refresh}
-                disabled={!!busy || directoryBusy}
-              >
-                刷新版本
-              </Button>
-            </div>
-          </section>
-          {rollbackId && (
-            <section className="library-import-preview" aria-label="回滚预览">
-              <h3>回滚预览</h3>
-              <p>
-                当前版本 {status.current.version}，将切回 {status.current.previous_version}。
-              </p>
-              <div className="library-import-actions">
-                <Button
-                  type="button"
-                  disabled={!!busy || directoryBusy}
-                  onClick={() => void rollback()}
-                >
-                  {busy === 'rollback' ? '正在回滚…' : '确认回滚'}
-                </Button>
-                <Button
-                  variant="ghost"
-                  type="button"
-                  disabled={!!busy || directoryBusy}
-                  onClick={() => {
-                    setRollbackId(undefined);
-                    setError('');
-                  }}
-                >
-                  取消回滚
-                </Button>
+            </LibraryFooter>
+          </LibraryPane>
+          <LibraryPane
+            icon={Layers2}
+            title={document && !rollbackId && !isolated ? '文档检查器' : '版本检查器'}
+            inspector
+          >
+            {isolated ? (
+              <div className="library-body">
+                <LibraryStatus tone="warning">访问已隔离</LibraryStatus>
               </div>
-            </section>
-          )}
-          <form className="library-import" onSubmit={(event) => void prepare(event)}>
-            <label htmlFor="library-import-files">选择文件</label>
+            ) : rollbackId ? (
+              <section className="library-rollback" aria-label="回滚预览">
+                <div className="library-body">
+                  <h3>回滚预览</h3>
+                  <p>
+                    当前版本 {current.version}，将切回 {current.previous_version}。
+                  </p>
+                  <p className="muted">确认后，新调查将使用切回的版本。</p>
+                </div>
+                <LibraryFooter>
+                  <Button
+                    variant="ghost"
+                    disabled={unavailable}
+                    onClick={() => setRollbackId(undefined)}
+                  >
+                    取消回滚
+                  </Button>
+                  <Button disabled={unavailable} onClick={() => void rollback()}>
+                    {busy === 'rollback' ? '正在回滚…' : '确认回滚'}
+                  </Button>
+                </LibraryFooter>
+              </section>
+            ) : document ? (
+              <>
+                <div className="library-body">
+                  <DocumentIcon name={document.name} />
+                  <h3>{document.name}</h3>
+                  <LibraryFacts
+                    items={[
+                      ['索引段落', document.chunks + ' 段'],
+                      ['生效版本', current.version ?? '尚未发布'],
+                    ]}
+                  />
+                </div>
+                <LibraryFooter>
+                  <Button variant="ghost" onClick={() => setSelectedDocument(undefined)}>
+                    查看版本
+                  </Button>
+                  {!selecting && (
+                    <Button
+                      variant="outline"
+                      disabled={unavailable}
+                      onClick={() => {
+                        const version =
+                          removal.ids[0] === document.id ? removal.version : newVersion();
+                        setRemoval({ ids: [document.id], version });
+                        void prepareRemoval([document.id], version);
+                      }}
+                    >
+                      {busy === 'remove' ? '正在准备…' : '准备移除'}
+                    </Button>
+                  )}
+                </LibraryFooter>
+              </>
+            ) : (
+              <>
+                <VersionCard version={current.version} />
+                <div className="library-body">
+                  <h3>{current.version ? '已发布版本' : '等待首次发布'}</h3>
+                  <p className="muted">{libraryName}</p>
+                  <LibraryFacts
+                    items={[
+                      ['知识库内容', status.documents.length + ' 份文档 · ' + totalChunks + ' 段'],
+                      ['上一生效版本', current.previous_version ?? '暂无'],
+                    ]}
+                  />
+                </div>
+                <LibraryFooter>
+                  {status.drafts.length > 0 && (
+                    <Button
+                      variant="ghost"
+                      disabled={unavailable}
+                      onClick={() => {
+                        setDraftReturn('overview');
+                        navigate('publish');
+                      }}
+                    >
+                      待发布草稿（{status.drafts.length}）
+                    </Button>
+                  )}
+                  {current.previous_version && (
+                    <Button
+                      variant="outline"
+                      disabled={unavailable}
+                      onClick={() => {
+                        setRollbackId('rollback-' + crypto.randomUUID().replaceAll('-', ''));
+                        setError('');
+                      }}
+                    >
+                      <Undo2 size={15} /> 预览回滚
+                    </Button>
+                  )}
+                </LibraryFooter>
+              </>
+            )}
+          </LibraryPane>
+        </div>
+      )}
+      {status && libraryName && canUseDirectory && (
+        <DirectoryIngestion
+          key={library}
+          library={library}
+          libraryName={libraryName}
+          documents={status.documents}
+          generation={status.current.generation}
+          disabled={!!busy || statusPending}
+          isolated={isolated}
+          onBusy={setDirectoryBusy}
+          view={section}
+          showFolder={folder}
+          tabs={tabs}
+          uploadTabs={uploadTabs}
+          onView={navigate}
+          onBatchContext={setBatchContext}
+          onIsolate={markIsolated}
+          onDraft={(result) => {
+            setNotice(undefined);
+            showDraft(result, section === 'difference' ? 'difference' : 'batch');
+          }}
+          onRefresh={refresh}
+        />
+      )}
+      {status && section === 'upload' && !folder && (
+        <form className="library-grid" onSubmit={(event) => void prepare(event)}>
+          <LibraryPane icon={FolderUp} title="本地上传">
+            {uploadTabs && <div className="library-toolbar">{uploadTabs}</div>}
             <input
               ref={fileInput}
+              className="library-file-input"
+              tabIndex={-1}
               type="file"
-              id="library-import-files"
+              aria-label="选择文件"
               multiple
               accept=".md,.txt"
-              disabled={!!busy || directoryBusy}
-              aria-describedby="library-import-file-help"
+              disabled={unavailable}
               onChange={(event) => {
                 setFiles(Array.from(event.target.files ?? []));
                 setVersion(newVersion());
                 setError('');
               }}
             />
-            <p id="library-import-file-help" className="muted">
-              UTF-8 的 .md 或 .txt。准备时会把新增和更新文件的正文发送给设置的嵌入服务。
-            </p>
-            <div className="library-import-actions">
-              <Button
-                type="submit"
-                disabled={!files.length || !!busy || directoryBusy || status.isolated}
-              >
-                {busy === 'prepare' ? '正在准备…' : '准备导入'}
-              </Button>
-            </div>
-          </form>
-          {status.directory_ingestion && (
-            <DirectoryIngestion
-              key={library}
-              library={library}
-              documents={status.documents}
-              generation={status.current.generation}
-              disabled={!!busy}
-              isolated={!!status.isolated}
-              onBusy={setDirectoryBusy}
-              onDraft={(result) => {
-                setNotice(undefined);
-                showDraft(result, status);
-              }}
-              onRefresh={refresh}
+            <UploadPicker
+              name={files.length === 1 ? files[0].name : files.length ? '已选文本文件' : undefined}
+              detail={files.length ? files.length + ' 个文件' : '支持 UTF-8 的 .md 和 .txt'}
+              disabled={unavailable}
+              onChoose={() => fileInput.current?.click()}
             />
-          )}
-          {status.drafts.length > 1 && (
-            <label>
-              待发布版本
-              <select
-                value={draft?.version ?? ''}
-                disabled={!!busy || directoryBusy}
-                onChange={(event) => {
-                  setDraft(status.drafts.find((item) => item.version === event.target.value));
-                  setError('');
-                }}
-              >
-                {status.drafts.map((item) => (
-                  <option key={item.version} value={item.version}>
-                    {item.summary.files[0]?.action === 'removed' ? '移除' : '导入'} ·{' '}
-                    {item.summary.files[0]?.name} · {item.version}
-                  </option>
-                ))}
-              </select>
-            </label>
-          )}
-          {draft && !status.isolated && !rollbackId && (
-            <section
-              className="library-import-preview"
-              aria-label={removing ? '移除预览' : '导入预览'}
-            >
-              <h3>{removing ? '移除预览' : '导入预览'}</h3>
-              <ul>
-                {draft.summary.files.map((file, index) => (
+            {files.length > 0 && (
+              <ul className="library-list library-compact-list" aria-label="本次选择">
+                {files.map((file, index) => (
                   <li key={index}>
+                    <DocumentIcon name={file.name} />
                     <span>{file.name}</span>
-                    <span>
-                      {actionLabels[file.action]} · {file.chunks} 段
-                    </span>
                   </li>
                 ))}
               </ul>
-              {!!draft.summary.skipped?.length && (
-                <p>本次跳过失败文件，保留原有版本：{draft.summary.skipped.join('、')}</p>
+            )}
+            <LibraryFooter>
+              <LibrarySteps current={0} />
+              <Button type="submit" disabled={!files.length || unavailable || isolated}>
+                <ArrowUp size={15} /> {busy === 'prepare' ? '正在准备…' : '准备导入'}
+              </Button>
+            </LibraryFooter>
+          </LibraryPane>
+          <LibraryPane icon={SlidersHorizontal} title="导入设置" inspector>
+            <div className="library-body">
+              <h3>文本文件</h3>
+              <LibraryFacts
+                items={[
+                  ['目标知识库', libraryName],
+                  ['单批上限', '10 个文件 · 512 KiB'],
+                  ['单个文件', '最多 128 KiB'],
+                ]}
+              />
+              <p className="muted">准备时会把新增和更新文件的正文发送给设置的嵌入服务。</p>
+            </div>
+            <LibraryFooter>
+              <span className="library-inline muted">
+                <ShieldCheck size={16} /> 草稿需确认发布后才会生效。
+              </span>
+            </LibraryFooter>
+          </LibraryPane>
+        </form>
+      )}
+      {status && section === 'publish' && draft && (
+        <div className="library-grid">
+          <LibraryPane
+            icon={GitCompareArrows}
+            title="文件差异"
+            label={removalOnly ? '移除预览' : '导入预览'}
+            meta={
+              draft.summary.files.filter((file) => file.action !== 'unchanged').length + ' 项变更'
+            }
+          >
+            <div className="library-toolbar">
+              <LibraryStatus tone="brand">草稿已准备</LibraryStatus>
+              {status.drafts.length > 1 && (
+                <select
+                  aria-label="待发布版本"
+                  value={draft.version}
+                  disabled={unavailable}
+                  onChange={(event) => {
+                    setDraft(status.drafts.find((item) => item.version === event.target.value));
+                    setDraftReturn('overview');
+                    setError('');
+                  }}
+                >
+                  {status.drafts.map((item) => (
+                    <option key={item.version} value={item.version}>
+                      {item.summary.files[0]?.name} · {item.version}
+                    </option>
+                  ))}
+                </select>
               )}
-              <p>
-                发布后的知识库共有 {draft.summary.documents} 份文档、{draft.summary.chunks} 个段落。
-              </p>
+            </div>
+            <div className="library-table">
+              <table>
+                <thead>
+                  <tr>
+                    <th>操作</th>
+                    <th>文件名称</th>
+                    <th>段落变化</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {draft.summary.files.map((file, index) => {
+                    const icons = {
+                      added: Plus,
+                      updated: Pencil,
+                      unchanged: Files,
+                      removed: Minus,
+                    };
+                    const Icon = icons[file.action];
+                    const matches = status.documents.filter((item) => item.name === file.name);
+                    const before =
+                      file.action === 'added' ? 0 : matches.length === 1 ? matches[0].chunks : null;
+                    const after = file.action === 'removed' ? 0 : file.chunks;
+                    return (
+                      <tr key={index}>
+                        <td>
+                          <span
+                            className={
+                              'library-inline tone-' +
+                              {
+                                added: 'success',
+                                updated: 'brand',
+                                unchanged: 'neutral',
+                                removed: 'danger',
+                              }[file.action]
+                            }
+                          >
+                            <Icon size={14} /> {actionLabels[file.action]}
+                          </span>
+                        </td>
+                        <td>{file.name}</td>
+                        <td>{before !== null ? before + ' → ' + after : '— → ' + after} 段</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+              {!!draft.summary.skipped?.length && (
+                <p className="muted">
+                  本次跳过失败文件，保留原有版本：{draft.summary.skipped.join('、')}
+                </p>
+              )}
+              {removing && <p className="muted">发布后，新调查将无法检索本次移除的文档。</p>}
+            </div>
+            <LibraryFooter>
+              {draftReturn === 'upload' || draftReturn === 'batch' ? (
+                <LibrarySteps current={2} />
+              ) : (
+                <span className="muted">基于 {draft.base_version ?? '空库'}</span>
+              )}
+              <LibraryStatus tone="warning">待确认</LibraryStatus>
+            </LibraryFooter>
+          </LibraryPane>
+          <LibraryPane icon={Layers2} title="发布检查器" inspector>
+            <VersionCard version={draft.version} pending />
+            <div className="library-body">
+              <h3>生效范围</h3>
+              <LibraryFacts
+                items={[
+                  ['知识库文档', status.documents.length + ' → ' + draft.summary.documents + ' 份'],
+                  ['索引段落', totalChunks + ' → ' + draft.summary.chunks + ' 段'],
+                ]}
+              />
+              <p className="muted">新调查使用此版，历史调查与引用保留当时的版本。</p>
+              {draft.base_version !== current?.version && (
+                <p role="status">草稿基于其他版本，请重新准备。</p>
+              )}
+            </div>
+            <LibraryFooter>
+              <span />
               <Button
-                type="button"
-                disabled={!!busy || directoryBusy}
+                disabled={unavailable || draft.base_version !== current?.version}
                 onClick={() => void publish()}
               >
-                {busy === 'publish' ? '正在发布…' : '确认发布'}
+                <Check size={15} /> {busy === 'publish' ? '正在发布…' : '确认发布'}
               </Button>
-            </section>
-          )}
-        </>
+            </LibraryFooter>
+          </LibraryPane>
+        </div>
       )}
-    </div>
+      {status && section === 'publish' && !draft && !statusPending && (
+        <p role="status">当前没有待发布草稿。</p>
+      )}
+    </main>
   );
 }
-
 function newVersion() {
   return 'import-' + crypto.randomUUID().replaceAll('-', '');
 }

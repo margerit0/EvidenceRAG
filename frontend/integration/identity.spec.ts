@@ -623,15 +623,16 @@ test('admin imports, lists, removes and rolls back published documents in the wo
     page.request.post(url + path, data ? { data } : undefined);
   const search = (user: Page, library: string, query = '玄鹭灯塔方案代号') =>
     user.request.post(url + '/api/search', { data: { library_id: library, query } });
-  const dialog = page.getByRole('dialog', { name: '资料管理' });
+  const dialog = page.getByRole('main', { name: '资料管理' });
   const inventory = dialog.getByRole('region', { name: '已发布资料' });
 
   async function chooseImportTarget() {
     await page.getByRole('button', { name: '资料管理' }).click();
-    await dialog.getByLabel('知识库').selectOption('team-handbook');
+    await dialog.getByLabel('切换知识库').selectOption('team-handbook');
   }
 
   async function prepare(files: ReturnType<typeof file>[]) {
+    await dialog.getByRole('button', { name: '上传资料' }).click();
     await dialog.getByLabel('选择文件').setInputFiles(files);
     const response = page.waitForResponse(
       (res) => res.url().includes(handbook + '/import-') && res.request().method() === 'POST',
@@ -653,6 +654,7 @@ test('admin imports, lists, removes and rolls back published documents in the wo
   }
 
   async function remove(...names: string[]) {
+    await inventory.getByRole('button', { name: '选择文档', exact: true }).click();
     for (const name of names) await inventory.getByRole('checkbox', { name, exact: true }).check();
     const response = page.waitForResponse(
       (res) => res.url().startsWith(url + handbook + '/import-') && res.url().endsWith('/remove'),
@@ -664,7 +666,7 @@ test('admin imports, lists, removes and rolls back published documents in the wo
   }
 
   async function rollback(from: string, target: string) {
-    await inventory.getByRole('button', { name: '回滚版本' }).click();
+    await dialog.getByRole('button', { name: '预览回滚' }).click();
     const preview = dialog.getByRole('region', { name: '回滚预览' });
     await expect(preview).toContainText(`当前版本 ${from}，将切回 ${target}。`);
     const response = page.waitForResponse(url + handbook + '/rollback');
@@ -715,7 +717,10 @@ test('admin imports, lists, removes and rolls back published documents in the wo
     await expect(dialog.getByText('当前版本 尚未发布')).toBeVisible();
     const v1 = await prepare([file(filename, first), file('通风排班.md', retained)]);
     await expect(dialog.getByRole('region', { name: '导入预览' })).toContainText(filename);
-    await expect(dialog.getByText('发布后的知识库共有 2 份文档、2 个段落。')).toBeVisible();
+    await expect(dialog.getByRole('region', { name: '发布检查器' })).toContainText('0 → 2 份');
+    await expect(dialog.getByRole('region', { name: '发布检查器' })).toContainText('0 → 2 段');
+    await dialog.getByRole('button', { name: '返回上传' }).click();
+    await dialog.getByRole('button', { name: '返回资料库' }).click();
     await expect(inventory.getByText('暂无已发布资料。')).toBeVisible();
     expect((await search(reader, 'team-handbook')).status()).toBe(409);
 
@@ -723,6 +728,7 @@ test('admin imports, lists, removes and rolls back published documents in the wo
     await pilot.start();
     await page.reload();
     await chooseImportTarget();
+    await dialog.getByRole('button', { name: /待发布草稿/ }).click();
     await expect(dialog.getByRole('region', { name: '导入预览' })).toContainText(filename);
     await publish(v1.version);
     for (const name of [filename, '通风排班.md']) {
@@ -790,11 +796,14 @@ test('admin imports, lists, removes and rolls back published documents in the wo
     expect(inputs.embedding).toBe(removalStart);
     const preview = dialog.getByRole('region', { name: '移除预览' });
     await expect(preview).toContainText(filename);
-    await expect(preview).toContainText('发布后的知识库共有 1 份文档、1 个段落。');
-    await expect(inventory.getByRole('checkbox', { name: filename })).toBeVisible();
+    await expect(dialog.getByRole('region', { name: '发布检查器' })).toContainText('2 → 1 份');
+    await expect(dialog.getByRole('region', { name: '发布检查器' })).toContainText('2 → 1 段');
+    await dialog.getByRole('button', { name: '返回资料库' }).click();
+    await expect(inventory.getByText(filename, { exact: true })).toBeVisible();
     expect(await (await search(reader, 'team-handbook')).text()).toContain(second);
     await page.reload();
     await chooseImportTarget();
+    await dialog.getByRole('button', { name: /待发布草稿/ }).click();
     await expect(preview).toContainText(filename);
     const removedReceipt = await publish(removed.version);
     expect(removedReceipt).toEqual({
@@ -805,7 +814,7 @@ test('admin imports, lists, removes and rolls back published documents in the wo
     expect(await (await adminPost(handbook + '/' + removed.version + '/publish')).json()).toEqual(
       removedReceipt,
     );
-    await expect(inventory.getByRole('checkbox', { name: filename })).toHaveCount(0);
+    await expect(inventory.getByText(filename, { exact: true })).toHaveCount(0);
     const historicalCitation = reader.waitForResponse(
       url + '/api/investigations/' + current.run_id + '/citations/1',
     );
@@ -840,7 +849,8 @@ test('admin imports, lists, removes and rolls back published documents in the wo
     const emptyStart = inputs.embedding;
     const empty = await remove(filename, '通风排班.md');
     expect(inputs.embedding).toBe(emptyStart);
-    await expect(preview).toContainText('发布后的知识库共有 0 份文档、0 个段落。');
+    await expect(dialog.getByRole('region', { name: '发布检查器' })).toContainText('2 → 0 份');
+    await expect(dialog.getByRole('region', { name: '发布检查器' })).toContainText('2 → 0 段');
     await publish(empty.version);
     await pilot.stop();
     await pilot.start();
@@ -920,8 +930,9 @@ test('admin resumes and publishes two directory sources with the same filename',
   const reader = await browser.newPage({ ignoreHTTPSErrors: true });
   const admin = '/api/admin/imports/team-handbook';
   const intake = '/api/admin/directory-ingestion/team-handbook';
-  const dialog = page.getByRole('dialog', { name: '资料管理' });
+  const dialog = page.getByRole('main', { name: '资料管理' });
   const section = dialog.getByRole('region', { name: '目录导入' });
+  const batchPanel = dialog.getByRole('region', { name: '目录批次' });
   const inventory = dialog.getByRole('region', { name: '已发布资料' });
   const first = info.outputPath('北岸');
   const second = info.outputPath('南岸');
@@ -933,15 +944,20 @@ test('admin resumes and publishes two directory sources with the same filename',
 
   async function openIntake() {
     await page.getByRole('button', { name: '资料管理' }).click();
-    await dialog.getByLabel('知识库').selectOption('team-handbook');
-    await expect(section.getByLabel('目录来源')).toBeVisible();
+    await dialog.getByLabel('切换知识库').selectOption('team-handbook');
+    await openUpload();
+  }
+
+  async function openUpload() {
+    await dialog.getByRole('button', { name: '上传资料' }).click();
+    await expect(dialog.getByLabel('目录来源')).toBeVisible();
   }
 
   async function prepare() {
     const received = page.waitForResponse(
       (response) => response.url().includes(intake) && response.url().endsWith('/prepare'),
     );
-    await section.getByRole('button', { name: '准备发布', exact: true }).click();
+    await batchPanel.getByRole('button', { name: '准备发布', exact: true }).click();
     const response = await received;
     expect(response.status(), await response.text()).toBe(201);
     return response.json();
@@ -970,43 +986,46 @@ test('admin resumes and publishes two directory sources with the same filename',
 
     await page.route('**/directory-ingestion/**/files/0', (route) => route.abort(), { times: 1 });
     await input.setInputFiles(first);
-    await section.getByRole('button', { name: '上传文件夹' }).click();
-    await expect(section.getByText('待上传', { exact: true })).toBeVisible();
+    await section.getByRole('button', { name: '上传并解析' }).click();
+    await expect(batchPanel.getByText('待上传', { exact: true })).toBeVisible();
 
     await pilot.stop();
     await pilot.start();
     await page.reload();
     await openIntake();
-    await section.getByRole('button', { name: '继续上传' }).click();
+    await dialog.getByRole('button', { name: '查看目录批次' }).click();
+    await batchPanel.getByRole('button', { name: '继续上传' }).click();
     await input.setInputFiles(first);
     await section.getByRole('button', { name: '补传待上传文件' }).click();
-    await expect(section.getByText('排队中', { exact: true })).toBeVisible();
+    await expect(batchPanel.getByText('排队中', { exact: true })).toBeVisible();
     await pilot.processDirectoryQueue();
-    await section.getByRole('button', { name: '查看解析文本' }).click();
-    await expect(section.getByRole('region', { name: '解析文本' })).toContainText('蓝桦-127');
-    const original = await section.getByRole('link', { name: '下载原件' }).getAttribute('href');
+    await dialog.getByRole('button', { name: '查看解析文本' }).click();
+    await expect(dialog.getByRole('region', { name: '解析文本' })).toContainText('蓝桦-127');
+    const original = await dialog.getByRole('link', { name: '下载原件' }).getAttribute('href');
     expect(await (await page.request.get(pilot.url + original)).text()).toBe(firstText);
     expect((await request.get(pilot.url + original)).status()).toBe(401);
     expect((await reader.request.get(pilot.url + original)).status()).toBe(403);
     const v1 = await prepare();
     await publish(v1.version);
 
-    await section.getByLabel('目录来源').selectOption('');
+    await openUpload();
+    await dialog.getByLabel('目录来源').selectOption('');
     await input.setInputFiles(second);
-    await section.getByRole('button', { name: '上传文件夹' }).click();
-    await expect(section.getByText('排队中', { exact: true })).toBeVisible();
+    await section.getByRole('button', { name: '上传并解析' }).click();
+    await expect(batchPanel.getByText('排队中', { exact: true })).toBeVisible();
     await pilot.processDirectoryQueue();
     const v2 = await prepare();
     expect(v2.summary.files).toEqual([{ name: '南岸/制度.md', action: 'added', chunks: 1 }]);
     await publish(v2.version);
-    await expect(inventory.getByRole('checkbox', { name: '北岸/制度.md' })).toBeVisible();
-    await expect(inventory.getByRole('checkbox', { name: '南岸/制度.md' })).toBeVisible();
+    await expect(inventory.getByText('北岸/制度.md', { exact: true })).toBeVisible();
+    await expect(inventory.getByText('南岸/制度.md', { exact: true })).toBeVisible();
 
     await writeFile(path.join(first, filename), nextText, 'utf8');
-    await section.getByLabel('目录来源').selectOption({ label: '北岸' });
+    await openUpload();
+    await dialog.getByLabel('目录来源').selectOption({ label: '北岸' });
     await input.setInputFiles(first);
-    await section.getByRole('button', { name: '上传文件夹' }).click();
-    await expect(section.getByText('排队中', { exact: true })).toBeVisible();
+    await section.getByRole('button', { name: '上传并解析' }).click();
+    await expect(batchPanel.getByText('排队中', { exact: true })).toBeVisible();
     await pilot.processDirectoryQueue();
     const v3 = await prepare();
     expect(v3.summary.files).toEqual([{ name: '北岸/制度.md', action: 'updated', chunks: 1 }]);
@@ -1023,11 +1042,11 @@ test('admin resumes and publishes two directory sources with the same filename',
     const stale = await page.request.post(pilot.url + admin + '/' + legacy + '/publish');
     expect(stale.status()).toBe(409);
     expect(await stale.json()).toMatchObject({ code: 'stale_library_release' });
-    await expect(inventory.getByRole('checkbox', { name: '南岸/制度.md' })).toBeVisible();
-    await inventory.getByRole('button', { name: '回滚版本' }).click();
+    await expect(inventory.getByText('南岸/制度.md', { exact: true })).toBeVisible();
+    await dialog.getByRole('button', { name: '预览回滚' }).click();
     await dialog.getByRole('button', { name: '确认回滚' }).click();
     await expect(inventory.getByText('当前版本 ' + v2.version)).toBeVisible();
-    await expect(inventory.getByRole('checkbox', { name: '北岸/制度.md' })).toBeVisible();
+    await expect(inventory.getByText('北岸/制度.md', { exact: true })).toBeVisible();
     const search = await reader.request.post(pilot.url + '/api/search', {
       data: { library_id: 'team-handbook', query: '北岸 南岸 合成校验代号' },
     });
@@ -1179,8 +1198,10 @@ test('GitHub workbench captures a pinned original, publishes and isolates access
       ).status(),
     ).toBe(204);
     await page.getByRole('button', { name: '资料管理' }).click();
-    const dialog = page.getByRole('dialog', { name: '资料管理' });
-    await dialog.getByLabel('知识库').selectOption('team-handbook');
+    const dialog = page.getByRole('main', { name: '资料管理' });
+    await dialog.getByLabel('切换知识库').selectOption('team-handbook');
+    await dialog.getByRole('button', { name: '来源更新' }).click();
+    await dialog.getByRole('button', { name: '连接来源' }).click();
     const github = dialog.getByRole('region', { name: 'GitHub 接入' });
     await github.getByText('连接 GitHub 仓库').click();
     await github.getByLabel('来源名称').fill('合成 GitHub');
@@ -1197,10 +1218,11 @@ test('GitHub workbench captures a pinned original, publishes and isolates access
     expect(connection.status()).toBe(204);
     await pilot.processGitHubQueue();
     await github.getByRole('button', { name: '查看最新差异' }).click();
-    await expect(dialog.getByText('policy.md', { exact: true })).toBeVisible();
-    const file = dialog
-      .getByRole('listitem')
-      .filter({ has: page.getByText('policy.md', { exact: true }) });
+    await dialog
+      .getByRole('region', { name: '来源差异' })
+      .getByRole('button', { name: /policy\.md/ })
+      .click();
+    const file = dialog.getByRole('region', { name: '文件检查器' });
     const review = await file
       .getByRole('link', { name: '核对原件与解析结果' })
       .getAttribute('href');
@@ -1226,10 +1248,11 @@ test('GitHub workbench captures a pinned original, publishes and isolates access
     expect(found.status()).toBe(200);
     expect(await found.text()).toContain('B-41');
     const sync = page.waitForResponse(connection.url() + '/sync');
+    await dialog.getByRole('button', { name: '来源更新' }).click();
     await github.getByRole('button', { name: '立即核对' }).click();
     expect((await sync).status()).toBe(204);
     await pilot.processGitHubQueue(true);
-    await expect(github.getByRole('alert')).toContainText('知识库已隔离');
+    await expect(dialog.getByRole('alert').filter({ hasText: '知识库已隔离' })).toBeVisible();
     expect((await search()).status()).toBe(403);
     expect((await page.request.get(pilot.url + original)).status()).toBe(403);
   } finally {
@@ -1264,13 +1287,14 @@ test('Feishu workbench publishes Wiki and Drive after admin review and restores 
       ).status(),
     ).toBe(204);
     await page.getByRole('button', { name: '资料管理' }).click();
-    const dialog = page.getByRole('dialog', { name: '资料管理' });
-    await dialog.getByLabel('知识库').selectOption('team-handbook');
+    const dialog = page.getByRole('main', { name: '资料管理' });
+    await dialog.getByLabel('切换知识库').selectOption('team-handbook');
+    const sourceList = dialog.getByRole('region', { name: '知识来源' });
     const feishu = dialog.getByRole('region', { name: '飞书接入' });
     async function connect(name: string, kind: 'wiki' | 'drive', root: string) {
-      if (!(await feishu.getByLabel('来源名称').isVisible())) {
-        await feishu.getByText('连接飞书资料').click();
-      }
+      await dialog.getByRole('button', { name: '来源更新' }).click();
+      await dialog.getByRole('button', { name: '连接来源' }).click();
+      await feishu.getByText('连接飞书资料').click();
       await feishu.getByLabel('来源名称').fill(name);
       await feishu.getByLabel('入口类型').selectOption(kind);
       await feishu.getByLabel('应用 ID').fill('cli_fixture');
@@ -1282,9 +1306,9 @@ test('Feishu workbench publishes Wiki and Drive after admin review and restores 
       const response = await pending;
       expect(response.status()).toBe(204);
       await pilot.processFeishuQueue();
-      const row = feishu.getByRole('heading', { name }).locator('..');
-      await row.getByRole('button', { name: '查看最新差异' }).click();
-      return { row, url: response.url() };
+      await sourceList.getByRole('button', { name: new RegExp(name) }).click();
+      await feishu.getByRole('button', { name: '查看最新差异' }).click();
+      return response.url();
     }
 
     async function publish() {
@@ -1302,11 +1326,20 @@ test('Feishu workbench publishes Wiki and Drive after admin review and restores 
     }
 
     const wiki = await connect('合成 Wiki', 'wiki', 'wikiroot');
-    await expect(dialog.getByRole('list', { name: '飞书挂载位置' }).first()).toBeVisible();
+    const catalog = await (await page.request.get(intake)).json();
+    const wikiBatch = await (
+      await page.request.get(intake + '/batches/' + catalog.feishu[0].batch)
+    ).json();
+    const mounted = wikiBatch.files.find(
+      (item: { mounts?: unknown[] }) => (item.mounts?.length ?? 0) > 1,
+    );
+    const diff = dialog.getByRole('region', { name: '来源差异' });
+    await diff.getByRole('button').filter({ hasText: mounted.path }).click();
+    await expect(dialog.getByRole('list', { name: '飞书挂载位置' })).toBeVisible();
     await expect(dialog.getByRole('list', { name: '跳过的来源资料' })).toContainText('bitable');
     await publish();
     await connect('合成云盘', 'drive', 'driveroot');
-    await expect(dialog.getByText('子目录/上传.txt', { exact: true })).toBeVisible();
+    await diff.getByRole('button').filter({ hasText: '子目录/上传.txt' }).click();
     const original = await dialog.getByRole('link', { name: '下载原件' }).getAttribute('href');
     expect(await (await page.request.get(pilot.url + original)).text()).toContain('F-47');
     await publish();
@@ -1316,21 +1349,24 @@ test('Feishu workbench publishes Wiki and Drive after admin review and restores 
         data: { library_id: 'team-handbook', query: 'Feishu Drive marker F-47' },
       });
     expect(await (await search()).text()).toContain('F-47');
-    const sync = page.waitForResponse(wiki.url + '/sync');
-    await wiki.row.getByRole('button', { name: '立即核对' }).click();
+    await dialog.getByRole('button', { name: '来源更新' }).click();
+    await sourceList.getByRole('button', { name: /合成 Wiki/ }).click();
+    const sync = page.waitForResponse(wiki + '/sync');
+    await feishu.getByRole('button', { name: '立即核对' }).click();
     expect((await sync).status()).toBe(204);
     await pilot.processFeishuQueue(true);
     await expect(dialog.getByRole('alert').filter({ hasText: '知识库已隔离' })).toBeVisible();
     expect((await search()).status()).toBe(403);
     expect((await page.request.get(pilot.url + original)).status()).toBe(403);
-    const recheck = page.waitForResponse(wiki.url + '/sync');
-    await wiki.row.getByRole('button', { name: '重新核对权限' }).click();
+    const recheck = page.waitForResponse(wiki + '/sync');
+    await feishu.getByRole('button', { name: '重新核对权限' }).click();
     expect((await recheck).status()).toBe(204);
     await pilot.processFeishuQueue();
     expect((await search()).status()).toBe(403);
-    const restored = page.waitForResponse(wiki.url + '/restore');
+    const restored = page.waitForResponse(wiki + '/restore');
     page.once('dialog', (confirmation) => void confirmation.accept());
-    await wiki.row.getByRole('button', { name: '确认恢复访问' }).click();
+    await feishu.getByText('来源详情', { exact: true }).click();
+    await feishu.getByRole('button', { name: '确认恢复访问' }).click();
     expect((await restored).status()).toBe(204);
     expect((await search()).status()).toBe(200);
   } finally {

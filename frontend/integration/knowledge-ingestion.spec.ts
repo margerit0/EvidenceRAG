@@ -221,8 +221,9 @@ test('M5 joint intake pilot recovers old originals and keeps isolation across re
     expect(await (await admin.get(document)).text()).toContain(marker);
     if (source === 'github' && round === 2) {
       await page.getByRole('button', { name: '资料管理' }).click();
-      const dialog = page.getByRole('dialog', { name: '资料管理' });
-      await dialog.getByLabel('知识库').selectOption(library);
+      const dialog = page.getByRole('main', { name: '资料管理' });
+      await dialog.getByLabel('切换知识库').selectOption(library);
+      await dialog.getByRole('button', { name: '来源更新' }).click();
       await dialog
         .getByRole('region', { name: 'GitHub 接入' })
         .getByRole('button', { name: '查看最新差异' })
