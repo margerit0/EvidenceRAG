@@ -56,11 +56,26 @@ test('real backend: refresh, reconnect, supplement, pause, process restart and c
     await expect(page.locator('.answer-status')).toContainText('已暂停');
     const paused = await (await page.request.get(`${url}/api/investigations/${runId}`)).json();
     expect(paused.response.sources[0].citation_id).toBe(1);
-    await page.setViewportSize({ width: 390, height: 844 });
+    const header = page
+      .locator('.topbar')
+      .filter({ has: page.getByRole('button', { name: '新调查', exact: true }) });
+    for (const width of [360, 390]) {
+      await page.setViewportSize({ width, height: 844 });
+      await expect
+        .poll(() =>
+          header.evaluate((element) => {
+            const right = element.getBoundingClientRect().right;
+            return [...element.querySelectorAll('button')]
+              .filter((button) => button.getBoundingClientRect().right > right)
+              .map((button) => button.textContent?.trim());
+          }),
+        )
+        .toEqual([]);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
+        width,
+      );
+    }
     await page.screenshot({ path: info.outputPath('paused-mobile.png'), fullPage: true });
-    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(
-      true,
-    );
     await stop();
     await start();
     await page.reload();

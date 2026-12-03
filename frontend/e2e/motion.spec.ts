@@ -25,7 +25,7 @@ for (const reducedMotion of ['no-preference', 'reduce'] as const) {
         const toggle = document.querySelector<HTMLButtonElement>('.inspector-toggle')!;
         const node = document.querySelector('.flow-node');
         const samples: {
-          t: number;
+          animationTime: number;
           width: number;
           inner: number;
           fits: boolean;
@@ -43,13 +43,14 @@ for (const reducedMotion of ['no-preference', 'reduce'] as const) {
           const frame = () => {
             const now = performance.now();
             start ??= now;
-            const t = now - start;
             const canvas = document.querySelector('.graph-canvas')!.getBoundingClientRect();
             const shapes = [
               ...document.querySelectorAll('.flow-node, .graph-edge .react-flow__edge-path'),
             ];
             samples.push({
-              t,
+              // A delayed timer can run just before the next render. Compare
+              // widths using the document timeline that drives the CSS transition.
+              animationTime: document.timeline.currentTime!,
               turn,
               width: track.getBoundingClientRect().width,
               inner: pane.getBoundingClientRect().width,
@@ -81,7 +82,8 @@ for (const reducedMotion of ['no-preference', 'reduce'] as const) {
               turn++;
             }
             if (turn === 4 && !sample.open && sample.width === 0) resolve();
-            else if (t > 5000) reject(new Error('Inspector did not complete all four reversals'));
+            else if (now - start > 5000)
+              reject(new Error('Inspector did not complete all four reversals'));
             else nextFrame();
           };
           nextFrame();
@@ -104,10 +106,10 @@ for (const reducedMotion of ['no-preference', 'reduce'] as const) {
         for (let i = 1; i < samples.length; i++) {
           const a = samples[i - 1],
             b = samples[i];
-          // Time-normalized upper bound detects a one-frame reset without making
-          // any frame-rate claim or failing merely because a CI frame was slow.
+          const elapsed = b.animationTime - a.animationTime;
+          // Allow movement over skipped frames while detecting a one-frame reset.
           expect(Math.abs(b.width - a.width)).toBeLessThanOrEqual(
-            a.inner * Math.min(1, ((b.t - a.t) / 420) * 10) + 2,
+            a.inner * Math.min(1, (elapsed / 420) * 10) + 2,
           );
         }
       } else {
