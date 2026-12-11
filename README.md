@@ -47,13 +47,11 @@
 
 ## 调查工作台
 
-在「文档调查」中可以查看每次搜索和读取的记录。下面的短片展示了一次中途需要补充信息的调查，也可以[启动模拟演示](#体验调查工作台)亲自操作。
+产品演示涵盖资料上传与同步、带引用的快速问答，以及可暂停、恢复的文档调查。
 
-https://github.com/user-attachments/assets/e1843ec2-c3ca-41f5-a6b0-4ac07b9a07d5
+https://github.com/user-attachments/assets/cc01a7ae-ad32-4741-8b00-461ed2b19075
 
-[下载演示视频（51.5 秒，含配乐）](docs/resumable-promo/versions/v02/final/evidencerag-resumable-v02.mp4) · [视频源码与复现说明](docs/resumable-promo/README.md)
-
-*短片使用原创合成资料，展示追问、补充信息、暂停后继续，以及打开引用原文。*
+[下载演示视频（82 秒，1080p）](docs/product-promo/evidencerag-product-promo-1080p60-compressed.mp4)
 
 <details>
 <summary>查看服务连接与模型选择</summary>
