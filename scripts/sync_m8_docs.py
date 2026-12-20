@@ -34,7 +34,7 @@ ARTIFACTS = ROOT / "indexes" / "tidb" / "eval"
 README = ROOT / "README.md"
 EVALUATION_DOC = ROOT / "docs" / "evaluation.md"
 ARCHITECTURE = ROOT / "docs" / "architecture-decision.md"
-CLAUDE_CONTEXT = ROOT / "CLAUDE.md"
+LOCAL_ARTIFACTS_DOC = ROOT / "docs/development/local-artifacts.md"
 SAMPLES_NAME = "m8_http_samples.json"
 REPORT_NAME = "m8_http_report.json"
 ARTIFACT_LOCK = ".m8.lock"
@@ -78,7 +78,9 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--readme", type=Path, default=README)
     parser.add_argument("--evaluation", type=Path, default=EVALUATION_DOC)
     parser.add_argument("--architecture", type=Path, default=ARCHITECTURE)
-    parser.add_argument("--claude-context", type=Path, default=CLAUDE_CONTEXT)
+    parser.add_argument(
+        "--local-artifacts", "--claude-context", type=Path, default=LOCAL_ARTIFACTS_DOC
+    )
     parser.add_argument("--check", action="store_true", help="fail if tracked docs are stale")
     return parser.parse_args(argv)
 
@@ -333,7 +335,7 @@ def _resume_performance(report: Mapping[str, Any]) -> str:
     )
 
 
-def _claude_artifact(report: Mapping[str, Any]) -> str:
+def _local_artifact(report: Mapping[str, Any]) -> str:
     measurement = _mapping(report, "measurement")
     profile = _mapping(report, "profile")
     return (
@@ -404,7 +406,7 @@ def _targets(args: argparse.Namespace) -> tuple[_Target, ...]:
                 "M8-RESUME-PERFORMANCE": _resume_performance,
             },
         ),
-        _Target(args.claude_context, {"M8-LOCAL-ARTIFACTS": _claude_artifact}),
+        _Target(args.local_artifacts, {"M8-LOCAL-ARTIFACTS": _local_artifact}),
     )
 
 

@@ -202,7 +202,7 @@ class TestSynchronizer:
     def test_renderers_never_include_raw_identities(self) -> None:
         runner = _runner()
         report = _report()
-        for renderer in (runner._readme, runner._architecture, runner._claude):
+        for renderer in (runner._readme, runner._architecture, runner._local_artifact):
             rendered = renderer(report)
             assert "query_id" not in rendered
             assert "source_key" not in rendered
@@ -232,8 +232,8 @@ class TestSynchronizer:
         monkeypatch.setattr(runner, "_load_report", lambda _paths, resamples, seed: report)
         evaluation = tmp_path / "docs" / "evaluation.md"
         architecture = tmp_path / "architecture.md"
-        claude = tmp_path / "CLAUDE.md"
-        for path in (evaluation, architecture, claude):
+        local_artifacts = tmp_path / "docs/development/local-artifacts.md"
+        for path in (evaluation, architecture, local_artifacts):
             write_text(path, "<!-- BEGIN M7-CHUNK-SWEEP -->\nold\n<!-- END M7-CHUNK-SWEEP -->\n")
         args = runner._parse_args(
             [
@@ -243,8 +243,8 @@ class TestSynchronizer:
                 str(evaluation),
                 "--architecture",
                 str(architecture),
-                "--claude-context",
-                str(claude),
+                "--local-artifacts",
+                str(local_artifacts),
                 "--repo-root",
                 str(tmp_path),
                 "--check",
@@ -252,10 +252,12 @@ class TestSynchronizer:
                 "2",
             ]
         )
-        before = {path: read_text(path) for path in (evaluation, architecture, claude)}
+        before = {path: read_text(path) for path in (evaluation, architecture, local_artifacts)}
         with pytest.raises(SystemExit, match="stale"):
             runner.synchronize(args)
-        assert {path: read_text(path) for path in (evaluation, architecture, claude)} == before
+        assert {
+            path: read_text(path) for path in (evaluation, architecture, local_artifacts)
+        } == before
 
     def test_sync_replaces_all_targets_and_is_idempotent(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -265,11 +267,11 @@ class TestSynchronizer:
         monkeypatch.setattr(runner, "_load_report", lambda _paths, resamples, seed: report)
         evaluation = tmp_path / "docs" / "evaluation.md"
         architecture = tmp_path / "architecture.md"
-        claude = tmp_path / "CLAUDE.md"
+        local_artifacts = tmp_path / "docs/development/local-artifacts.md"
         marker = "<!-- BEGIN M7-CHUNK-SWEEP -->\nold\n<!-- END M7-CHUNK-SWEEP -->\n"
         write_text(evaluation, marker)
         write_text(architecture, marker)
-        write_text(claude, marker)
+        write_text(local_artifacts, marker)
         args = runner._parse_args(
             [
                 "--artifacts",
@@ -278,8 +280,8 @@ class TestSynchronizer:
                 str(evaluation),
                 "--architecture",
                 str(architecture),
-                "--claude-context",
-                str(claude),
+                "--local-artifacts",
+                str(local_artifacts),
                 "--repo-root",
                 str(tmp_path),
                 "--resamples",
@@ -288,7 +290,7 @@ class TestSynchronizer:
         )
         changed = runner.synchronize(args)
         assert len(changed) == 3
-        contents = [read_text(path) for path in (evaluation, architecture, claude)]
+        contents = [read_text(path) for path in (evaluation, architecture, local_artifacts)]
         assert all("old" not in content for content in contents)
         assert all("M7-CHUNK-SWEEP" in content for content in contents)
         assert runner.synchronize(args) == ()

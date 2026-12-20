@@ -1,6 +1,8 @@
 # EvidenceRAG 知识接入与更新实施计划
 
-交接日期为 2026-11-25，仓库基线为 `D:\rag` 的 `main@efab109`。本文交付设计、实施顺序和验收标准，供新会话开始开发。当前已经运行过的功能和验证记录见[网页资料管理](web-library-import.md)。开始时先读 [CLAUDE.md](../CLAUDE.md)，核对实际分支、提交和工作区。
+> 历史档案。分支、任务和验收结论以记录当时为限。当前入口见[文档导航](../index.md)。
+
+交接日期为 2026-11-25，仓库基线为 `D:\rag` 的 `main@efab109`。本文交付设计、实施顺序和验收标准，供新会话开始开发。当前已经运行过的功能和验证记录见[网页资料管理](../web-library-import.md)。开始时先读 [CLAUDE.md](../../CLAUDE.md)，核对实际分支、提交和工作区。
 
 ## 1. 要交付的用户体验
 
@@ -18,11 +20,11 @@
 
 | 入口 | 已有行为与本次改动 |
 | --- | --- |
-| [工作台](../frontend/src/components/LibraryImport.tsx)、[HTTP 路由](../src/zhrag/service/library_imports.py) | 已有管理员导入、预览、移除、发布及回滚。现有 JSON 接口继续供小文本使用，另加流式二进制上传、批次状态和来源配置。 |
-| [资料导入](../src/zhrag/library_imports.py)、[文档计划](../src/zhrag/ingest.py) | 现有 `ImportedFile(name, text)` 按文件名生成身份，旧入口限每批 10 个、每个 128 KiB、合计 512 KiB、最多 300 段。复用生成 `DocumentPlan`、构建变更和准备草稿的逻辑，把来源身份、二进制解析、原文定位加在前面。 |
-| [发布校验](../src/zhrag/index_publication.py)、[受控发布](../src/zhrag/library_releases.py) | 沿用物理集合校验、库版本与代次比较、幂等收据、发布和审计事务。现实现对保留资料复用稠密向量、按完整候选语料重建稀疏索引，按批准备可控制全库重建次数。 |
-| [身份与访问](../src/zhrag/service/access.py)、[调查 API](../src/zhrag/service/investigations.py) | 草稿、原件、解析预览、来源配置、下载、历史引用和恢复都从服务端检查授权。前端透传业务 ID；凭据和磁盘路径留在服务端。 |
-| [PostgreSQL 迁移](../src/zhrag/migrations/003_library_imports.sql)、[备份和恢复](../src/zhrag/deployment_backup.py)、[启动入口](../scripts/serve.py) | 在现有迁移后增量建表。扩展部署配置、备份清单、摘要校验及恢复演练，使新旧版本均可读取引用。 |
+| [工作台](../../frontend/src/components/LibraryImport.tsx)、[HTTP 路由](../../src/zhrag/service/library_imports.py) | 已有管理员导入、预览、移除、发布及回滚。现有 JSON 接口继续供小文本使用，另加流式二进制上传、批次状态和来源配置。 |
+| [资料导入](../../src/zhrag/library_imports.py)、[文档计划](../../src/zhrag/ingest.py) | 现有 `ImportedFile(name, text)` 按文件名生成身份，旧入口限每批 10 个、每个 128 KiB、合计 512 KiB、最多 300 段。复用生成 `DocumentPlan`、构建变更和准备草稿的逻辑，把来源身份、二进制解析、原文定位加在前面。 |
+| [发布校验](../../src/zhrag/index_publication.py)、[受控发布](../../src/zhrag/library_releases.py) | 沿用物理集合校验、库版本与代次比较、幂等收据、发布和审计事务。现实现对保留资料复用稠密向量、按完整候选语料重建稀疏索引，按批准备可控制全库重建次数。 |
+| [身份与访问](../../src/zhrag/service/access.py)、[调查 API](../../src/zhrag/service/investigations.py) | 草稿、原件、解析预览、来源配置、下载、历史引用和恢复都从服务端检查授权。前端透传业务 ID；凭据和磁盘路径留在服务端。 |
+| [PostgreSQL 迁移](../../src/zhrag/migrations/003_library_imports.sql)、[备份和恢复](../../src/zhrag/deployment_backup.py)、[启动入口](../../scripts/serve.py) | 在现有迁移后增量建表。扩展部署配置、备份清单、摘要校验及恢复演练，使新旧版本均可读取引用。 |
 
 ## 3. 从原件到发布
 
@@ -97,7 +99,7 @@ M1 先交付能用的目录导入。M2 与连接器共用同一份修订、定�
 
 ### 验证命令与外部准备
 
-后端按仓库既有门禁运行，先执行改动相关用例，交付前再跑完整门禁。具体共享试点环境参数见[内网部署指南](managed-pilot-deployment.md)和[已有导入验收](web-library-import.md)。
+后端按仓库既有门禁运行，先执行改动相关用例，交付前再跑完整门禁。具体共享试点环境参数见[内网部署指南](../managed-pilot-deployment.md)和[已有导入验收](../web-library-import.md)。
 
 ```powershell
 uv run pytest
@@ -128,7 +130,7 @@ npm.cmd --prefix frontend run test:pilot
 开发分支为 `codex/knowledge-ingestion`，从本地 `main@54c49c7` 创建独立 worktree。
 M1 新增 PostgreSQL 迁移 004、按来源隔离的路径身份、逐文件流式上传、原件摘要校验和
 独立解析 worker。工作台可以补传、查看原件和解析文本、重试失败项，并通过现有草稿完成发布及回滚。
-启动方式和单批限制见[网页资料管理](web-library-import.md#目录导入)。
+启动方式和单批限制见[网页资料管理](../web-library-import.md#目录导入)。
 
 ```powershell
 uv run --extra dev --extra service pytest tests/test_directory_ingestion.py tests/test_library_release_migration.py
@@ -137,7 +139,7 @@ npm.cmd --prefix frontend run test:pilot -- --grep "admin resumes and publishes 
 ```
 
 复验用独立 PostgreSQL、Milvus Lite 和回环 HTTPS Chromium，嵌入服务由离线替身提供。
-按[共享试点测试环境](identity-access-audit-p0.md#共享试点联合验收)准备测试数据库、Chromium 和 OpenSSL。
+按[共享试点测试环境](../identity-access-audit-p0.md#共享试点联合验收)准备测试数据库、Chromium 和 OpenSSL。
 本机全量 pytest 通过 1,845 项，Ruff、mypy、前端格式、37 项前端单测、生产构建和 4 项共享试点浏览器用例均通过。
 M1 浏览器用例验证了服务重启后补传、同名资料共存、部分更新、旧入口、过期草稿、回滚和授权读取。
 版本化原件引用和多格式解析进入 M2。飞桨 AI Studio、GitHub App 和飞书真实凭据对应后续阶段。
@@ -177,7 +179,7 @@ M1 浏览器用例验证了服务重启后补传、同名资料共存、部分�
 复核时需要对照原件。DOCX 采用结构化位置。图片提供原图及供应商返回的解析结果。
 
 复验命令从知识接入 worktree 执行。独立数据库连接和 Chromium / OpenSSL 的准备参见
-[共享试点验收](identity-access-audit-p0.md#共享试点联合验收)，模型预取参见[目录导入](web-library-import.md#目录导入)。
+[共享试点验收](../identity-access-audit-p0.md#共享试点联合验收)，模型预取参见[目录导入](../web-library-import.md#目录导入)。
 
 ```powershell
 uv sync --locked --extra dev --extra service --extra milvus --extra ingestion --python 3.13
@@ -386,8 +388,8 @@ git diff --check 455fc23
 
 分支 `codex/knowledge-ingestion`，从 M4 交接 `00d4033` 继续，实现提交 `a51ac11`。
 `D:\rag` 的 `main@54c49c7` 供旧版运行。部署、暂停写入和恢复步骤见
-[内网试点与整套备份恢复](managed-pilot-deployment.md)，验收及日常操作入口见
-[试点资料负责人操作说明](knowledge-ingestion-pilot-operations.md)。
+[内网试点与整套备份恢复](../managed-pilot-deployment.md)，验收及日常操作入口见
+[试点资料负责人操作说明](../knowledge-ingestion-pilot-operations.md)。
 
 **离线联合试点**
 
@@ -507,7 +509,7 @@ Chromium 经回环 HTTPS 运行既有 M5 联合用例。资料为合成样本，
 `D:/rag/.research_tmp/m5-standalone/joint-20261125-211545/` 中的 `recovery-metrics.json`
 及用例的 `m5-metrics` 输出。试点业务数据、外部供应商同步及正式环境切换待实测。
 
-从知识接入 worktree 复验。按[部署指南](managed-pilot-deployment.md#联合验收)准备
+从知识接入 worktree 复验。按[部署指南](../managed-pilot-deployment.md#联合验收)准备
 两个可丢弃的 PostgreSQL 实例、两个独立 Milvus Standalone 及四份 Milvus 配置。
 配置的读写身份经 `scripts/configure_milvus_roles.py` 建立，令牌从服务端环境读取。
 本机源、目标的 PostgreSQL 端口为 `55447`、`55448`，Milvus 端口为 `19589`、`19590`。
@@ -542,8 +544,8 @@ git diff --check 73d75fd
 | AI Studio | `PADDLEOCR_ACCESS_TOKEN`、已单独批准外发的中文截图、拍摄通知和表格图片、目标库和正数日预算 | 为该库设置 `--paddle-library`、`--paddle-daily-budget`。通过目录入口在同一路径首次上传并更新图片，复验已提交任务重启后续查、布局、金额、单位、日期、否定词、原图及成员撤权。 |
 
 凭据由运维注入服务端。试点 Web 与 worker 使用相同 PostgreSQL 和原件目录。
-[/readyz 对应的启动和部署参数](managed-pilot-deployment.md#知识接入部署)及
-[资料负责人的发布、引用和撤权步骤](knowledge-ingestion-pilot-operations.md)沿用 M5。
+[/readyz 对应的启动和部署参数](../managed-pilot-deployment.md#知识接入部署)及
+[资料负责人的发布、引用和撤权步骤](../knowledge-ingestion-pilot-operations.md)沿用 M5。
 账号与库就绪后，在该部署环境使用以下命令启动独立 worker，图片预算以实际批准值为准。
 
 ```powershell
@@ -583,7 +585,7 @@ $python = '.venv/Scripts/python.exe'
 
 业务 PDF、DOCX、XLSX 和图片的准确性、解析耗时与内存峰值也待资料负责人提供获准样本后抽查。
 
-在已获准的试点部署中，从本 worktree 按[接入部署步骤](managed-pilot-deployment.md#知识接入部署)
+在已获准的试点部署中，从本 worktree 按[接入部署步骤](../managed-pilot-deployment.md#知识接入部署)
 完成迁移 001–007 和服务配置。Web 与浏览器同机时，可将服务绑定到
 `127.0.0.1`，并用 `http://127.0.0.1:8000` 同时作为 `--origin` 和 `$pilotOrigin`。
 供其他机器访问的正式试点按部署指南配置 HTTPS，并将 `$pilotOrigin` 设为该入口。
@@ -598,7 +600,7 @@ $python = '.venv/Scripts/python.exe'
 .\.venv\Scripts\python.exe scripts/directory_ingestion_worker.py --originals $originals --paddle-library $imageLibrary --paddle-daily-budget $imageBudget
 ```
 
-按[资料负责人操作说明](knowledge-ingestion-pilot-operations.md)在工作台登记来源并完成首发和更新。
+按[资料负责人操作说明](../knowledge-ingestion-pilot-operations.md)在工作台登记来源并完成首发和更新。
 每轮在受控报告中记下源端修订（GitHub commit SHA、飞书快照修订或图片修订和 OCR 任务状态）、
 源端变更 UTC 时间、首次显示待审差异的 UTC 时间、两者差值和触发方式、处理数量及解析错误分类、
 管理员发布版本和收据、员工更新后引用和旧原件的访问结果。照片或图片用源文件变更时间，另记上传时间。
@@ -726,7 +728,7 @@ Ruff 检查及格式、mypy、前端 37 项单测、格式与生产构建均通�
   两版有效调查、引用、原文页和原件下载均返回 `403`。恢复成员资格后在 17:45:33.996 前
   同一组接口均恢复为 `200`，两份下载仍和各自版本字节一致。
 
-**复验**。保留已经登记的云盘来源，按[试点资料负责人操作说明](knowledge-ingestion-pilot-operations.md)
+**复验**。保留已经登记的云盘来源，按[试点资料负责人操作说明](../knowledge-ingestion-pilot-operations.md)
 在工作台核对差异、准备和发布。复验撤权时只移除该合成文件夹对试点应用的授权，
 点「立即核对」，对照接入状态和员工会话，再重新授权、核对并确认恢复。
 从本 worktree 执行下列只读检查。时间统一按 UTC 查询，凭据沿用本机配置。
@@ -800,7 +802,7 @@ Wiki 子树、GitHub App 与 Webhook、AI Studio 的待补条件和责任人仍�
 
 **复验**
 
-从知识接入 worktree 执行下列只读检查。新样本按[试点资料负责人操作说明](knowledge-ingestion-pilot-operations.md)
+从知识接入 worktree 执行下列只读检查。新样本按[试点资料负责人操作说明](../knowledge-ingestion-pilot-operations.md)
 在工作台核对。每轮记远端修订、源端变更 UTC、首次看到已解析待审的 UTC、解析数和错误、发布版本与收据，
 以及员工引用和原件状态。源端没有准确时间时记操作起止和首次观测时间。批次入库时间和工作台首次观测时间分别记录。
 
@@ -978,7 +980,7 @@ Ruff 检查和格式、mypy、37 项前端单测、前端格式和生产构建�
 
 从指定 worktree 运行以下检查。飞书 worker 停机时，在本机运行
 `./indexes/m5-local-pilot/Connect-Feishu.ps1` 并用隐藏输入恢复。新来源就绪后按
-[试点资料负责人操作说明](knowledge-ingestion-pilot-operations.md)发布，逐轮记录远端修订、源端变更和
+[试点资料负责人操作说明](../knowledge-ingestion-pilot-operations.md)发布，逐轮记录远端修订、源端变更和
 首次看到已解析待审的 UTC、触发方式、解析结果、发布版本及员工引用和原件。获准撤权单独记录发现、拒绝及恢复 UTC。
 
 ```powershell

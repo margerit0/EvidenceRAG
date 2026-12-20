@@ -28,7 +28,7 @@ ARTIFACTS = ROOT / "indexes" / "tidb"
 README = ROOT / "README.md"
 EVALUATION_DOC = ROOT / "docs" / "evaluation.md"
 ARCHITECTURE = ROOT / "docs" / "architecture-decision.md"
-CLAUDE_CONTEXT = ROOT / "CLAUDE.md"
+LOCAL_ARTIFACTS_DOC = ROOT / "docs/development/local-artifacts.md"
 DOCS_LOCK = ".docs.lock"
 
 
@@ -56,7 +56,9 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="detailed evaluation document (legacy alias: --readme)",
     )
     parser.add_argument("--architecture", type=Path, default=ARCHITECTURE)
-    parser.add_argument("--claude-context", type=Path, default=CLAUDE_CONTEXT)
+    parser.add_argument(
+        "--local-artifacts", "--claude-context", type=Path, default=LOCAL_ARTIFACTS_DOC
+    )
     parser.add_argument("--resamples", type=int, default=10_000)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument(
@@ -235,7 +237,7 @@ def _architecture(report: Mapping[str, Any]) -> str:
     )
 
 
-def _claude(_report: Mapping[str, Any]) -> str:
+def _local_artifact(_report: Mapping[str, Any]) -> str:
     return (
         "- `indexes/tidb/eval/chunk_sweep/v1/` — `build_tidb_chunk_sweep.py` 规划并认证 "
         "256/400/800 profile；`evaluate_tidb_chunk_sweep.py` 完全离线重建 BM25/dense/RRF、"
@@ -269,7 +271,7 @@ def _targets(args: argparse.Namespace) -> tuple[_Target, ...]:
     return (
         _Target(args.evaluation, {"M7-CHUNK-SWEEP": _readme}),
         _Target(args.architecture, {"M7-CHUNK-SWEEP": _architecture}),
-        _Target(args.claude_context, {"M7-CHUNK-SWEEP": _claude}),
+        _Target(args.local_artifacts, {"M7-CHUNK-SWEEP": _local_artifact}),
     )
 
 

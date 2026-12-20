@@ -1,11 +1,8 @@
 # React 调查工作台
 
-实现位于 `frontend/`，前端设计阶段由 `feat/frontend-design` 收尾合入 `main`。
-后续开发先核对实际分支与[当前交接](frontend-next-session.md)，已有续接分支无需重复创建。
-工作台用于作品演示与本地调试，
-以问题、执行图、逐次调用和证据详情为主。默认运行原创合成演示，未连接任何模型。
+共享工作台入口见[问答与跨库搜索](answering.md)。本文介绍调查视图、本地演示及调试，代码位于 `frontend/`。默认演示使用原创合成数据。
+开发入口见[文档导航](index.md)。
 
-新会话先读 [精简开发交接](frontend-next-session.md)，再按需要查阅本文或完整动效交接。
 当前页面品牌为 **RAG**，保留冰川流线与输入框模型入口；界面概览及调查详情见
 [README 调查工作台](../README.md#调查工作台)。内部包名和偏好存储键仍为 `zhrag` 前缀。
 
@@ -295,7 +292,7 @@ diff 空白检查，全部通过。保持 `feat/frontend-design`，修改未提�
 复验四种指定视口的浅深主题共 8 组合，文字对比度（含高光渐变）最低约 4.898:1，
 主按钮与引用键盘焦点、窄屏阅读层焦点恢复、页面和流程图边界检查通过。全部为原创合成
 演示，无页面异常和验收脚本 API 请求。最终截图及报告为
-`.research_tmp/frontend-glacier/ice-glass-*`，详细交接见 `docs/frontend-motion-handoff.md`。
+`.research_tmp/frontend-glacier/ice-glass-*`，详细交接见 `docs/archive/frontend-motion-handoff.md`。
 保持 `feat/frontend-design` 与全部既有未提交修改，未新增依赖，未重复 Python 门禁。
 
 2026-10-06 真实连接续接：按用户要求将工作台切到“连接服务”，使用已通过短请求探测的
@@ -305,11 +302,11 @@ SSE 事件及引用来源离线核验通过，两份证据与校验后的原文�
 页面引用阅读已验证。配置、响应、截图和核验报告均在
 `.research_tmp/frontend-live-20261006/`；保留原 `.env` 与全部前端修改。
 本次是单次真实链路验证，未修改产品源码或扩展全量评测；模型探测、启动参数和恢复命令
-见 [交接记录](frontend-motion-handoff.md#连接服务真实调用续接2026-10-06)。
+见 [交接记录](archive/frontend-motion-handoff.md#连接服务真实调用续接2026-10-06)。
 
 2026-10-06 DeepSeek 续测：模型名校验已统一忽略 ASCII 大小写，仍拒绝不同模型或版本。
 流式短请求另遇缺少正常结束标记，改用非流式后完整运行成功；工作台仍实时接收 SSE。
 保留 4096 token 上限，112.1 秒返回 `answered`，4 轮模型决策、1 次搜索、2 次读取，
 2 份引用均通过原文重建校验。当前后端使用独立 DeepSeek 配置，页面保留成功结果；
 原 GLM 配置及结果仍保留。产物位于 `.research_tmp/frontend-deepseek-20261006/`，
-代码、验证和恢复说明见 [交接记录](frontend-motion-handoff.md#deepseek-大小写兼容与完整调用2026-10-06)。
+代码、验证和恢复说明见 [交接记录](archive/frontend-motion-handoff.md#deepseek-大小写兼容与完整调用2026-10-06)。

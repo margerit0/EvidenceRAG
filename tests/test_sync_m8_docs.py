@@ -111,7 +111,7 @@ def _docs(
     readme = root / "README.md"
     evaluation = root / "docs" / "evaluation.md"
     architecture = root / "docs" / "architecture-decision.md"
-    claude = root / "CLAUDE.md"
+    local_artifacts = root / "docs/development/local-artifacts.md"
     readme_region = "- 服务：<!-- BEGIN M8-README-HEADLINE -->stale<!-- END M8-README-HEADLINE -->"
     if duplicate_readme_marker:
         readme_region = f"{readme_region}\n{readme_region}"
@@ -147,10 +147,10 @@ def _docs(
         ),
     )
     write_text(
-        claude,
+        local_artifacts,
         "<!-- BEGIN M8-LOCAL-ARTIFACTS -->\nstale\n<!-- END M8-LOCAL-ARTIFACTS -->",
     )
-    return readme, evaluation, architecture, claude
+    return readme, evaluation, architecture, local_artifacts
 
 
 def _args(runner: ModuleType, root: Path, *, check: bool = False) -> argparse.Namespace:
@@ -165,8 +165,8 @@ def _args(runner: ModuleType, root: Path, *, check: bool = False) -> argparse.Na
         str(root / "docs" / "evaluation.md"),
         "--architecture",
         str(root / "docs" / "architecture-decision.md"),
-        "--claude-context",
-        str(root / "CLAUDE.md"),
+        "--local-artifacts",
+        str(root / "docs/development/local-artifacts.md"),
     ]
     if check:
         argv.append("--check")
@@ -237,15 +237,17 @@ class TestSynchronization:
     def test_renders_only_aggregates_and_is_idempotent(self, tmp_path: Path) -> None:
         runner = _runner()
         _artifacts(tmp_path)
-        readme, evaluation, architecture, claude = _docs(tmp_path)
+        readme, evaluation, architecture, local_artifacts = _docs(tmp_path)
 
         assert runner.synchronize(_args(runner, tmp_path)) == (
             readme,
             evaluation,
             architecture,
-            claude,
+            local_artifacts,
         )
-        first = tuple(read_text(path) for path in (readme, evaluation, architecture, claude))
+        first = tuple(
+            read_text(path) for path in (readme, evaluation, architecture, local_artifacts)
+        )
         headline = (
             first[0]
             .split("<!-- BEGIN M8-README-HEADLINE -->", 1)[1]
@@ -294,7 +296,8 @@ class TestSynchronization:
 
         assert runner.synchronize(_args(runner, tmp_path)) == ()
         assert (
-            tuple(read_text(path) for path in (readme, evaluation, architecture, claude)) == first
+            tuple(read_text(path) for path in (readme, evaluation, architecture, local_artifacts))
+            == first
         )
         assert runner.synchronize(_args(runner, tmp_path, check=True)) == ()
 

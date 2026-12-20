@@ -12,6 +12,21 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  openspec:
+    name: OpenSpec strict validation
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    env:
+      OPENSPEC_TELEMETRY: "0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22.22.0"
+      - name: Validate specifications and active changes
+        run: npx --yes --package=@fission-ai/openspec@2.4.1 openspec validate --all --strict
+
   frontend:
     name: React workbench
     # The locked Playwright 1.56.1 browser installer supports Ubuntu 24.04.

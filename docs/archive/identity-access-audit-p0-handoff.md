@@ -1,6 +1,8 @@
 # 身份、权限与审计 P0 开发交接
 
-准备日期为 2026-11-23，核对基线为 D:\rag 的 main@98de98a。本文件供新窗口直接开始实现。先读仓库根的 [CLAUDE.md](../CLAUDE.md)，再核对 git status、git log 和下列入口。此处记录的是开发目标与建议，功能尚待实现。
+> 历史档案。分支、任务和验收结论以记录当时为限。当前入口见[文档导航](../index.md)。
+
+准备日期为 2026-11-23，核对基线为 D:\rag 的 main@98de98a。本文件供新窗口直接开始实现。先读仓库根的 [CLAUDE.md](../../CLAUDE.md)，再核对 git status、git log 和下列入口。此处记录的是开发目标与建议，功能尚待实现。
 
 ## 本轮要交付什么
 
@@ -12,11 +14,11 @@
 
 | 入口 | 开始实现前要看什么 |
 | --- | --- |
-| [服务装配](../scripts/serve.py)、[HTTP 接口](../src/zhrag/service/app.py) | 默认监听回环，host 可配置。检索、问答、旧版调查 JSON 及 SSE 均能返回资料。企业模式需要统一身份入口；显式本地演示应继续可运行。 |
-| [在线检索](../src/zhrag/retrieval/online.py)、[Milvus 适配](../src/zhrag/store/milvus.py) | 当前 retrieve 只收 query。dense、sparse 两路召回后还有按 ID 取正文和重排。知识库范围要从服务端授权传入各步，也要覆盖 Agent 的搜索和读取。 |
-| [持久调查路由](../src/zhrag/service/investigations.py)、[SQLite 存储](../src/zhrag/investigation_store.py)、[后台执行器](../src/zhrag/investigation_executor.py) | 现有列表按单用户设计。runs.owner 是执行器租约持有人，create_key 当前全表唯一。新业务字段须区分创建用户和知识库范围，创建幂等键按用户隔离。 |
-| [工作台请求](../frontend/src/lib/api.ts)、[工作台状态](../frontend/src/App.tsx)、[静态问答页](../src/zhrag/service/static/index.html) | 工作台保存最近一次 run_id，支持流订阅、断线重连和旧接口回退。退出或切换用户时清除前一用户在界面中的历史、正文和活动订阅。 |
-| [现有 trace](../src/zhrag/service/observability.py)、[调查恢复合同](resumable-investigations.md) | trace 记录脱敏检索耗时和计数。SQLite 持久保存问题、证据、事件和检查点；部分历史内容即使不再检索也能返回。 |
+| [服务装配](../../scripts/serve.py)、[HTTP 接口](../../src/zhrag/service/app.py) | 默认监听回环，host 可配置。检索、问答、旧版调查 JSON 及 SSE 均能返回资料。企业模式需要统一身份入口；显式本地演示应继续可运行。 |
+| [在线检索](../../src/zhrag/retrieval/online.py)、[Milvus 适配](../../src/zhrag/store/milvus.py) | 当前 retrieve 只收 query。dense、sparse 两路召回后还有按 ID 取正文和重排。知识库范围要从服务端授权传入各步，也要覆盖 Agent 的搜索和读取。 |
+| [持久调查路由](../../src/zhrag/service/investigations.py)、[SQLite 存储](../../src/zhrag/investigation_store.py)、[后台执行器](../../src/zhrag/investigation_executor.py) | 现有列表按单用户设计。runs.owner 是执行器租约持有人，create_key 当前全表唯一。新业务字段须区分创建用户和知识库范围，创建幂等键按用户隔离。 |
+| [工作台请求](../../frontend/src/lib/api.ts)、[工作台状态](../../frontend/src/App.tsx)、[静态问答页](../../src/zhrag/service/static/index.html) | 工作台保存最近一次 run_id，支持流订阅、断线重连和旧接口回退。退出或切换用户时清除前一用户在界面中的历史、正文和活动订阅。 |
+| [现有 trace](../../src/zhrag/service/observability.py)、[调查恢复合同](../resumable-investigations.md) | trace 记录脱敏检索耗时和计数。SQLite 持久保存问题、证据、事件和检查点；部分历史内容即使不再检索也能返回。 |
 
 ## 推荐的首版实现顺序
 
@@ -45,6 +47,6 @@
 
 ## 验证与交付记录
 
-先从 [服务测试](../tests/test_service.py)、[检索测试](../tests/test_online.py)、[调查 API 测试](../tests/test_investigations.py) 和 [恢复测试](../tests/test_investigation_lifecycle.py) 找可复用 fixture。针对此次权限风险补跨用户、撤权和审计回归。在可用的独立测试 PG 上验证迁移、成员唯一约束、授权与审计事务，再从工作台完成一次双账号操作。交付时分别列出真实 PG、真实登录、浏览器和合成测试的验证结果；标明仍需提供的外部配置。
+先从 [服务测试](../../tests/test_service.py)、[检索测试](../../tests/test_online.py)、[调查 API 测试](../../tests/test_investigations.py) 和 [恢复测试](../../tests/test_investigation_lifecycle.py) 找可复用 fixture。针对此次权限风险补跨用户、撤权和审计回归。在可用的独立测试 PG 上验证迁移、成员唯一约束、授权与审计事务，再从工作台完成一次双账号操作。交付时分别列出真实 PG、真实登录、浏览器和合成测试的验证结果；标明仍需提供的外部配置。
 
 按 CLAUDE.md 运行 pytest、ruff check、ruff format --check 和严格 mypy；前端改动运行相应单测、构建和浏览器用例。Windows 文件读写遵循 zhrag.io_utils；语料及派生物保留在忽略目录。用离线模型替身完成权限验收即可。

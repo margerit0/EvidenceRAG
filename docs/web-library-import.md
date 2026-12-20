@@ -90,9 +90,11 @@ DOCX 和 XLSX 显示对应的标题、段落、表格或单元格范围，并提
 ## GitHub 与飞书接入
 
 在「资料管理」中选择知识库，进入「来源更新」，点击「连接来源」登记 GitHub 仓库的指定分支和目录，或飞书 Wiki 子树、云盘文件夹。
-两个连接器使用只读应用权限。GitHub 原件关联核对时的提交，飞书原件关联核对时取得的快照。
+两个连接器使用只读应用权限，仅可由已加入目标受限库的管理员登记。GitHub 原件关联核对时的提交，飞书原件关联核对时取得的快照。
+远端批次有解析失败项时无法跳过。先解决失败项，再核对完整的移除清单。
 可点击「立即核对」，通过「查看最新差异」检查新增、更新、移除和跳过的资料，再准备并确认发布。
 
+核对中断和恢复条件见 [GitHub 规格](../openspec/specs/github-ingestion/spec.md)与[飞书规格](../openspec/specs/feishu-ingestion/spec.md)。
 应用和 worker 配置见[知识接入部署](managed-pilot-deployment.md#知识接入部署)，发布前抽查原件及
 来源撤权后的操作见[试点资料负责人操作说明](knowledge-ingestion-pilot-operations.md)。
 

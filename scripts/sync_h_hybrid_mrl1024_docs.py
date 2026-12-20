@@ -37,7 +37,7 @@ EXPANDED = ROOT / "crud-rag-subset" / "eval-expanded"
 README = ROOT / "README.md"
 EVALUATION_DOC = ROOT / "docs" / "evaluation.md"
 ARCHITECTURE = ROOT / "docs" / "architecture-decision.md"
-CLAUDE_CONTEXT = ROOT / "CLAUDE.md"
+LOCAL_ARTIFACTS_DOC = ROOT / "docs/development/local-artifacts.md"
 REPORT_NAME = "h_hybrid_rrf_mrl1024_report.json"
 ARTIFACT_LOCK = ".h_hybrid_mrl1024.lock"
 DOCS_LOCK = ".docs.lock"
@@ -83,7 +83,9 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="detailed evaluation document (legacy alias: --readme)",
     )
     parser.add_argument("--architecture", type=Path, default=ARCHITECTURE)
-    parser.add_argument("--claude-context", type=Path, default=CLAUDE_CONTEXT)
+    parser.add_argument(
+        "--local-artifacts", "--claude-context", type=Path, default=LOCAL_ARTIFACTS_DOC
+    )
     parser.add_argument(
         "--repo-root",
         type=Path,
@@ -396,7 +398,7 @@ def _architecture_checklist(report: Mapping[str, Any]) -> str:
     )
 
 
-def _claude_artifact(report: Mapping[str, Any]) -> str:
+def _local_artifact(report: Mapping[str, Any]) -> str:
     inputs = report["inputs"]
     return (
         "- `crud-rag-subset/eval-expanded/h_hybrid_rrf_mrl1024_report.json` — "
@@ -441,8 +443,8 @@ def _targets(args: argparse.Namespace) -> tuple[_Target, ...]:
             },
         ),
         _Target(
-            args.claude_context,
-            {"H-HYBRID-MRL1024-ARTIFACT": _claude_artifact},
+            args.local_artifacts,
+            {"H-HYBRID-MRL1024-ARTIFACT": _local_artifact},
         ),
     )
 
@@ -451,7 +453,7 @@ def synchronize(args: argparse.Namespace) -> tuple[Path, ...]:
     docs_lock = args.repo_root / DOCS_LOCK
     # All synchronizers take the repository-wide docs lock first, then their own
     # artifact lock. The fixed order prevents two report readers from deadlocking
-    # while both want to replace README/ADR/CLAUDE.md.
+    # while both want to replace shared documentation files.
     with exclusive_lock(docs_lock), exclusive_lock(args.expanded / ARTIFACT_LOCK):
         report = load_status(args.expanded)
         rendered = [(target.path, *_render_target(target, report)) for target in _targets(args)]
