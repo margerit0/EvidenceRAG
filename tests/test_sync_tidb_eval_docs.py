@@ -113,7 +113,7 @@ def _docs(
     readme = root / "README.md"
     evaluation = root / "docs" / "evaluation.md"
     architecture = root / "docs" / "architecture-decision.md"
-    claude = root / "CLAUDE.md"
+    local_artifacts = root / "docs/development/local-artifacts.md"
     summary_region = "<!-- BEGIN TIDB-EVAL-SUMMARY -->\nstale\n<!-- END TIDB-EVAL-SUMMARY -->"
     if duplicate_readme_marker:
         summary_region = f"{summary_region}\n{summary_region}"
@@ -160,10 +160,10 @@ def _docs(
         ),
     )
     write_text(
-        claude,
+        local_artifacts,
         "<!-- BEGIN TIDB-LOCAL-ARTIFACTS -->\nstale\n<!-- END TIDB-LOCAL-ARTIFACTS -->",
     )
-    return readme, evaluation, architecture, claude
+    return readme, evaluation, architecture, local_artifacts
 
 
 def _args(runner: ModuleType, root: Path, *, check: bool = False) -> object:
@@ -178,8 +178,8 @@ def _args(runner: ModuleType, root: Path, *, check: bool = False) -> object:
         str(root / "docs" / "evaluation.md"),
         "--architecture",
         str(root / "docs" / "architecture-decision.md"),
-        "--claude-context",
-        str(root / "CLAUDE.md"),
+        "--local-artifacts",
+        str(root / "docs/development/local-artifacts.md"),
     ]
     if check:
         argv.append("--check")
@@ -400,15 +400,17 @@ class TestSynchronization:
     def test_renders_allowlisted_aggregates_and_is_idempotent(self, tmp_path: Path) -> None:
         runner = _runner()
         _reports(tmp_path)
-        readme, evaluation, architecture, claude = _docs(tmp_path)
+        readme, evaluation, architecture, local_artifacts = _docs(tmp_path)
 
         assert runner.synchronize(_args(runner, tmp_path)) == (
             readme,
             evaluation,
             architecture,
-            claude,
+            local_artifacts,
         )
-        first = tuple(read_text(path) for path in (readme, evaluation, architecture, claude))
+        first = tuple(
+            read_text(path) for path in (readme, evaluation, architecture, local_artifacts)
+        )
         summary = (
             first[0]
             .split("<!-- BEGIN TIDB-EVAL-SUMMARY -->", 1)[1]
@@ -462,7 +464,8 @@ class TestSynchronization:
             assert forbidden not in serialized
         assert runner.synchronize(_args(runner, tmp_path)) == ()
         assert (
-            tuple(read_text(path) for path in (readme, evaluation, architecture, claude)) == first
+            tuple(read_text(path) for path in (readme, evaluation, architecture, local_artifacts))
+            == first
         )
         assert runner.synchronize(_args(runner, tmp_path, check=True)) == ()
 

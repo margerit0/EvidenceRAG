@@ -42,7 +42,7 @@ def _docs(
 ) -> tuple[Path, Path, Path]:
     evaluation = root / "docs" / "evaluation.md"
     architecture = root / "docs" / "architecture-decision.md"
-    claude = root / "CLAUDE.md"
+    local_artifacts = root / "docs/development/local-artifacts.md"
     evaluation_region = (
         "<!-- BEGIN H-HYBRID-MRL1024-EVIDENCE -->\nstale\n<!-- END H-HYBRID-MRL1024-EVIDENCE -->"
     )
@@ -66,10 +66,10 @@ def _docs(
         ),
     )
     write_text(
-        claude,
+        local_artifacts,
         "<!-- BEGIN H-HYBRID-MRL1024-ARTIFACT -->\nstale\n<!-- END H-HYBRID-MRL1024-ARTIFACT -->",
     )
-    return evaluation, architecture, claude
+    return evaluation, architecture, local_artifacts
 
 
 def _args(runner: ModuleType, root: Path, *, check: bool = False) -> argparse.Namespace:
@@ -80,8 +80,8 @@ def _args(runner: ModuleType, root: Path, *, check: bool = False) -> argparse.Na
         str(root / "docs" / "evaluation.md"),
         "--architecture",
         str(root / "docs" / "architecture-decision.md"),
-        "--claude-context",
-        str(root / "CLAUDE.md"),
+        "--local-artifacts",
+        str(root / "docs/development/local-artifacts.md"),
         "--repo-root",
         str(root),
     ]
@@ -152,11 +152,15 @@ class TestSynchronization:
         runner = _runner()
         expanded = tmp_path / "expanded"
         _report(expanded)
-        readme, architecture, claude = _docs(tmp_path)
+        readme, architecture, local_artifacts = _docs(tmp_path)
         monkeypatch.setattr(runner, "load_hybrid_mrl1024_inputs", lambda *_a, **_k: _inputs())
 
-        assert runner.synchronize(_args(runner, tmp_path)) == (readme, architecture, claude)
-        first = tuple(read_text(path) for path in (readme, architecture, claude))
+        assert runner.synchronize(_args(runner, tmp_path)) == (
+            readme,
+            architecture,
+            local_artifacts,
+        )
+        first = tuple(read_text(path) for path in (readme, architecture, local_artifacts))
         assert "H：dense-1024 + BM25 的独立 hybrid 基线" in first[0]
         assert "arity" in first[0]
         assert "retention / continuous" in first[0]
@@ -175,20 +179,20 @@ class TestSynchronization:
         assert m4.count("\n") == 0
         assert m4.count("|") == 6
         assert "h_hybrid_rrf_mrl1024_report.json" in first[2]
-        claude_artifact = (
+        artifact_entry = (
             first[2]
             .split("<!-- BEGIN H-HYBRID-MRL1024-ARTIFACT -->", 1)[1]
             .split("<!-- END H-HYBRID-MRL1024-ARTIFACT -->", 1)[0]
             .strip()
         )
-        assert claude_artifact.startswith("- `crud-rag-subset/")
-        assert not claude_artifact.startswith("|")
+        assert artifact_entry.startswith("- `crud-rag-subset/")
+        assert not artifact_entry.startswith("|")
         serialized = "\n".join(first)
         for forbidden in ("主题000是什么", "答案-0", "doc-000", "questanswer_1doc:q0"):
             assert forbidden not in serialized
 
         assert runner.synchronize(_args(runner, tmp_path)) == ()
-        assert tuple(read_text(path) for path in (readme, architecture, claude)) == first
+        assert tuple(read_text(path) for path in (readme, architecture, local_artifacts)) == first
         assert runner.synchronize(_args(runner, tmp_path, check=True)) == ()
 
     def test_check_reports_stale_docs_without_writing(

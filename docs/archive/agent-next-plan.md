@@ -1,7 +1,9 @@
 # Agent 后续任务计划
 
+> 历史档案。分支、任务和验收结论以记录当时为限。当前入口见[文档导航](../index.md)。
+
 2026-10-28 范围更新：用户优先授权实现“围绕同一调查的暂停、补充与恢复”。本地实现和验证已转到
-`codex/resumable-investigations`，当前合同见[可恢复调查](resumable-investigations.md)，
+`codex/resumable-investigations`，当前合同见[可恢复调查](../resumable-investigations.md)，
 交接见[当前开发交接](frontend-next-session.md)。本文下方保留此前计划，不自动启动旧审核或付费评测。
 
 更新：2026-10-20。本文是后续执行计划，不代表相关能力已经交付。

@@ -1,5 +1,7 @@
 # 下一会话开发交接
 
+> 历史档案。分支、任务和验收结论以记录当时为限。当前入口见[文档导航](../index.md)。
+
 ## 2026-10-28：独立审查六项修复与验收
 
 本会话保持 `codex/resumable-investigations`，先保存已知问题基线 commit
@@ -57,7 +59,7 @@ Linux CI、多进程全局额度、长时压力或断电损坏。未经协调的
 - 前端保留原布局、主题、模型入口和检查器；新增持久历史、原地补充、暂停/继续/取消、自动重连和恢复提示。
 - 新增原创合成后端 `scripts/serve_investigation_demo.py` 与独立真实后端浏览器回归
   `npm --prefix frontend run test:persistence`。完整使用、清理、状态机和保证范围见
-  [可恢复调查](resumable-investigations.md)。旧请求级接口与模拟演示继续兼容。
+  [可恢复调查](../resumable-investigations.md)。旧请求级接口与模拟演示继续兼容。
 - 未提交数据仍在忽略目录：生产/演示数据库 `indexes/investigations/`，测试图像/数据库/trace
   `frontend/test-results/`，Python 临时库 `.pytest_tmp/`。不要将这些加入 Git。
 
@@ -85,7 +87,7 @@ Linux CI、多进程全局额度、长时压力或断电损坏。未经协调的
 
 新会话先读取 `CLAUDE.md` 和本文，再核对 `git status --short --branch`、
 `git log -3 --oneline`。以实际代码和最新验证记录为准，保留新出现的未提交修改。
-本轮分支审查已完成（`83e55b9`），演示步骤与生产预览说明见 [演示指南](workbench-demo.md)。
+本轮分支审查已完成（`83e55b9`），演示步骤与生产预览说明见 [演示指南](../workbench-demo.md)。
 用户已明确短录屏由其自行完成，不启动录制任务，不安装录制组件。
 本次收尾包含图连线修复、恢复记录与后续计划；用户已要求提交后合并 `main` 并推送
 `origin`。具体提交与同步状态以 Git 为准；未扩展正式模型评测。
@@ -196,7 +198,7 @@ React Flow 的 `measured`，导致连线锚点被清空。组件现在通过 `on
 三个旧文件的有效能力均已覆盖或被后续合同替代，没有迁移产品代码；旧工作树及未提交
 修改保留。下次只需检查是否新增差异，再按以下顺序继续开发。
 
-1. **可复现演示说明已补齐，录制交由用户。** [演示指南](workbench-demo.md)复用现有
+1. **可复现演示说明已补齐，录制交由用户。** [演示指南](../workbench-demo.md)复用现有
    `answered`、`clarification_needed`、`insufficient_evidence`，包含生产构建预览、
    三条路径的步骤和预期终态，README 可直接找到入口。演示仅依赖前端公开源码与 npm
    依赖，不依赖 `.research_tmp`、密钥或本地索引。沿用已确认的界面与模型入口。
@@ -256,7 +258,7 @@ DeepSeek 流式曾出现缺少正常 `stop` 的响应，
 2026-10-07 分支核对后续：生产构建（TypeScript / Vite）通过，独立生产预览上的
 三条既有浏览器回归通过（完整调查及引用/同类调用导航、需要补充信息、证据不足）。
 测试拦截 API，使用仓库内原创合成脚本；没有录制视频或新增产品代码。
-新增 [演示指南](workbench-demo.md) 与 README 入口，相对链接、Git 差异及空白检查通过。
+新增 [演示指南](../workbench-demo.md) 与 README 入口，相对链接、Git 差异及空白检查通过。
 旧工作树 HEAD、未提交清单及所有已记录修改文件的 SHA-256 与开始时一致。
 本轮为文档变更，按同步交接约定复用下列完整代码门禁，不重复运行 Python 全套。
 

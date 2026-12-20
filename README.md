@@ -69,7 +69,7 @@ https://github.com/user-attachments/assets/cc01a7ae-ad32-4741-8b00-461ed2b19075
 **实验性文档调查**：在现有检索之上增加受限工具动作、补充搜索、追问、执行预算和调查记录。
 工作台通过 `/api/investigations` 创建持久调查，支持补充信息、暂停与恢复；原请求级接口 `/api/investigate` 与 `/api/investigate/stream` 继续保留。已有真实链路与引用核验记录，系统质量和稳定性仍待评测；模拟演示不代表模型效果。
 运行方式和单轮 RAG / 固定流程 / Agent 对照入口见[文档调查说明](docs/agent.md)，
-阶段进度见[迭代计划](docs/agent-iteration.md)。
+当前行为和后续工作分别见[功能规格](docs/index.md)和[路线图](docs/roadmap.md)。
 
 ### 文档调查：搜索、读取，再决定下一步
 
@@ -432,7 +432,8 @@ CRUD-RAG 新闻基准用于可重复的方案对照，TiDB 评测则检查最终
 | 团队账号、授权与审计 | [共享服务配置](docs/identity-access-audit-p0.md) |
 | 受控版本、内网部署与整套恢复 | [知识库发布指南](docs/controlled-library-releases.md) · [内网试点指南](docs/managed-pilot-deployment.md) |
 | 完整实验表格、统计方法与复现命令 | [评估文档](docs/evaluation.md) |
-| 技术选型、路线图与待验证清单 | [架构决策](docs/architecture-decision.md) |
+| 功能规格与需求变更 | [文档导航](docs/index.md) · [OpenSpec 流程](docs/development/openspec.md) |
+| 技术选型、路线图与待验证清单 | [架构概览](docs/architecture/overview.md) · [路线图](docs/roadmap.md) · [历史验证](docs/architecture/verification.md) |
 | 数据来源、下载方式与许可边界 | [数据说明](DATA_LICENSE.md) |
 
 代码按 Apache-2.0 授权声明。语料、分块、向量、模型打分与生成文本不提交到仓库，也不适用代码许可证。TiDB 文档采用 CC BY-SA 3.0；CRUD-RAG 的许可审计结果和使用边界见[数据说明](DATA_LICENSE.md)。

@@ -43,7 +43,7 @@ ARTIFACTS = ROOT / "indexes" / "tidb"
 README = ROOT / "README.md"
 EVALUATION_DOC = ROOT / "docs" / "evaluation.md"
 ARCHITECTURE = ROOT / "docs" / "architecture-decision.md"
-CLAUDE_CONTEXT = ROOT / "CLAUDE.md"
+LOCAL_ARTIFACTS_DOC = ROOT / "docs/development/local-artifacts.md"
 
 STATE_SCHEMA = "zhrag-ingest-state-v1"
 QGEN_SCHEMA = "zhrag-tidb-qgen-v1"
@@ -104,7 +104,9 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--readme", type=Path, default=README)
     parser.add_argument("--evaluation", type=Path, default=EVALUATION_DOC)
     parser.add_argument("--architecture", type=Path, default=ARCHITECTURE)
-    parser.add_argument("--claude-context", type=Path, default=CLAUDE_CONTEXT)
+    parser.add_argument(
+        "--local-artifacts", "--claude-context", type=Path, default=LOCAL_ARTIFACTS_DOC
+    )
     parser.add_argument("--check", action="store_true", help="fail if tracked docs are stale")
     return parser.parse_args(argv)
 
@@ -864,7 +866,7 @@ def _architecture_m3(status: EvalStatus) -> str:
     )
 
 
-def _claude_artifacts(status: EvalStatus) -> str:
+def _local_artifacts(status: EvalStatus) -> str:
     rows = [
         ("路径", "大小", "怎么来的"),
         ("---", "---", "---"),
@@ -990,8 +992,8 @@ def _targets(args: argparse.Namespace) -> tuple[_Target, ...]:
             },
         ),
         _Target(
-            args.claude_context,
-            {"TIDB-LOCAL-ARTIFACTS": _claude_artifacts},
+            args.local_artifacts,
+            {"TIDB-LOCAL-ARTIFACTS": _local_artifacts},
         ),
     )
 

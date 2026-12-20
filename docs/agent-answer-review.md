@@ -6,7 +6,7 @@
 ## GLM 六试次进展（2026-09-28）
 
 后续另行实施默认关闭的调查规划选项，先验证必要信息与覆盖流程，答案复核继续关闭。
-本轮仍只使用原三条 dev；[规划设计](agent-investigation-plan.md)说明执行规则和语义限制。
+本轮仍只使用原三条 dev；[规划设计](archive/agent-investigation-plan.md)说明执行规则和语义限制。
 
 <!-- BEGIN AGENT-GLM53-PLANNING -->
 调查规划回归 `v2-glm53-plan-20260928-off`：原三条 dev、review off；GLM 5.3 / high / 无显式输出 token 上限，最多十次总尝试。
@@ -46,7 +46,7 @@
 `z-ai/glm-5.3` / `high` / `--generation-no-token-limit`，保持原三条 dev 和调查预算。
 新计划、源码快照、报告和 JUnit 位于 `indexes/agent_eval/v2/answer-review-glm53-pair/`。
 六试次及逐条独立模型审核已完成，错误和失败全部保留，不与旧 Grok 配对结果混算。以下摘要由本地
-`review/report_glm53_review_pair.py` 重算，完整状态看[最新交接](agent-iteration.md)。
+`review/report_glm53_review_pair.py` 重算，当次状态见[历史交接](archive/agent-iteration.md)。
 
 <!-- BEGIN AGENT-GLM53-PAIR -->
 GLM 配对实验 `v2-glm53-review-pair-20260928`：`z-ai/glm-5.3` / `high`，无显式输出 token 上限，最多十次总尝试（首次 + 9 次重试）。
@@ -131,7 +131,7 @@ dev 清单。三题各两种配置，共六试次，运行前固定计划与代�
 保留全部失败，独立审核引用和验收并记录增量调用/耗时。六试次只作开发诊断；后续
 扩量以已知缺陷消除、简单题与追问不退化为前提。新增付费调用先明确规模和预算。
 
-本轮已完成实现、离线门禁和这组配对运行，结果见 [迭代交接](agent-iteration.md)。
+本轮已完成实现、离线门禁和这组配对运行，结果见 [迭代交接](archive/agent-iteration.md)。
 首次运行没有收到成功的复核响应；该复核请求尝试六次，分别为四次 504、一次连接重置和
 一次 `URLError`。之后四个试次的首次请求即报 `URLError`，旧策略没有重试。
 旧日志缺少底层 reason，无法确定这些 `URLError` 的根因或证明后台成功与客户端响应的关系。

@@ -72,7 +72,7 @@ npm.cmd --prefix frontend run build
   `ZHRAG_FEISHU_APP_SECRET`。只授权需接入的仓库、Wiki 或云盘范围。
   两个连接器默认每五分钟核对，也可在工作台手动触发。
 - 上线前复核当前服务配置的嵌入、重排和回答端点。原件、备份、私钥与连接凭据各自保管。
-  真实供应商验证按[知识接入计划的交接](knowledge-ingestion-plan.md#8-新会话启动指令)执行。
+  真实接入前先按[试点操作说明](knowledge-ingestion-pilot-operations.md)确认授权和外发范围，按来源记录核对结果。
 
 ## 整套备份与恢复
 

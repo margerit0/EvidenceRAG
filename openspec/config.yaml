@@ -1,0 +1,13 @@
+schema: spec-driven
+context: |
+  Language: zh-CN
+  使用简体中文，保留英文结构标题、SHALL、WHEN 和 THEN。
+  EvidenceRAG 提供知识库检索、问答与可恢复调查。先读 CLAUDE.md 和 docs/index.md。
+  语料与派生产物不得入库。测试使用原创合成数据，评估数字通过同步器生成。
+rules:
+  proposal:
+    - 写清目标、范围、受影响能力与兼容性。
+  specs:
+    - 每项需求包含可观察的验收场景，覆盖适用的权限和失败路径。
+  tasks:
+    - 列出实现、验证和相关文档更新，区分离线结果与外部验收。

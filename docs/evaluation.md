@@ -971,7 +971,7 @@ uv run python scripts/sync_ablation_docs.py --check
 
 本机本轮长时独立重算已用 Python 3.13.5 和原项目依赖验证。旧 `.venv` 的 Python 3.13.3
 曾在复验中发生解释器级 `Executing a cache` 崩溃；遇到该错误时应更换 Python 补丁版本后
-复验，不能跳过认证或改写缓存来消除报错。详细过程见[修正记录](documentation-consistency.md)。
+复验，不能跳过认证或改写缓存来消除报错。详细过程见[修正记录](archive/documentation-consistency.md)。
 
 <!-- BEGIN ABLATION-SUMMARY -->
 由 `scripts/sync_ablation_docs.py` 从完整本地缓存离线重算；差值均为前者减后者。
