@@ -242,6 +242,7 @@
 
 .library-content-error [role='alert'] {
   color: var(--danger);
+  overflow-wrap: anywhere;
 }
 
 .library-rollback-workspace > .library-message h2 {

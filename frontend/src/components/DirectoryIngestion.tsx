@@ -21,7 +21,7 @@ import {
 } from 'lucide-react';
 import { z } from 'zod';
 import { ApiError } from '../lib/api';
-import { draftSchema, messages, type Draft } from '../lib/libraryImport';
+import { draftSchema, importFailure, messages, type Draft } from '../lib/libraryImport';
 import {
   DocumentIcon,
   LibraryFacts,
@@ -130,9 +130,7 @@ async function request(path: string, init?: RequestInit) {
   const response = await fetch(path, { cache: 'no-store', ...init });
   if (!response.ok) {
     const data = await response.json().catch(() => null);
-    const code = data?.code ?? 'import_unavailable';
-    const file = typeof data?.filename === 'string' ? data.filename + ' · ' : '';
-    throw new ApiError(code, file + (messages[code] ?? '操作未确认，请重试。'), response.status);
+    throw importFailure(response, data);
   }
   return response;
 }
@@ -147,13 +145,23 @@ function post(body?: unknown): RequestInit {
     : { method: 'POST' };
 }
 
-function selectionFrom(files: File[], source: string): Selection | undefined {
+function selectionFrom(files: File[], source: string, folder = true): Selection | undefined {
   if (!files.length) return undefined;
-  const name = files[0].webkitRelativePath.split('/')[0];
+  const name = folder ? files[0].webkitRelativePath.split('/')[0] : '本地文件';
+  if (!folder) {
+    const unsupported = files.find(
+      (file) => !/\.(md|txt|pdf|docx|xlsx|png|jpe?g)$/i.test(file.name),
+    );
+    if (unsupported)
+      throw new ApiError(
+        'unsupported_file',
+        unsupported.name + ' · 支持 MD、TXT、PDF、DOCX、XLSX、PNG 和 JPEG。',
+      );
+  }
   const supported = files
     .filter((file) => /\.(md|txt|pdf|docx|xlsx|png|jpe?g)$/i.test(file.name))
     .map((file) => ({
-      path: file.webkitRelativePath.slice(name.length + 1).normalize('NFC'),
+      path: (folder ? file.webkitRelativePath.slice(name.length + 1) : file.name).normalize('NFC'),
       file,
     }));
   return {
@@ -206,6 +214,10 @@ export function DirectoryIngestion({
   const [selectedSource, setSelectedSource] = useState('');
   const [connecting, setConnecting] = useState(false);
   const [selection, setSelection] = useState<Selection>();
+  useEffect(() => {
+    setSelection(undefined);
+    if (input.current) input.current.value = '';
+  }, [showFolder]);
   const [batchId, setBatchId] = useState('');
   const [batch, setBatch] = useState<Batch>();
   const [busy, setBusy] = useState(false);
@@ -877,7 +889,7 @@ export function DirectoryIngestion({
     );
   }
 
-  if (blocked || !(view === 'batch' || comparing || (view === 'upload' && showFolder))) return null;
+  if (blocked || !(view === 'batch' || comparing || view === 'upload')) return null;
 
   if (view === 'upload') {
     const activeLocal = localBatches.some((item) => item.id === batchId)
@@ -891,25 +903,39 @@ export function DirectoryIngestion({
           </p>
         )}
         <div className="library-grid">
-          <LibraryPane icon={FolderUp} title="本地上传" label="目录导入">
+          <LibraryPane
+            icon={FolderUp}
+            title="本地上传"
+            label={showFolder ? '目录导入' : '文件导入'}
+          >
             <div className="library-toolbar">{uploadTabs}</div>
             <input
               ref={(element) => {
                 input.current = element;
-                element?.setAttribute('webkitdirectory', '');
+                if (showFolder) element?.setAttribute('webkitdirectory', '');
+                else element?.removeAttribute('webkitdirectory');
               }}
               className="library-file-input"
               tabIndex={-1}
               type="file"
-              aria-label={resume ? '重新选择原文件夹' : '选择文件夹'}
+              aria-label={showFolder ? (resume ? '重新选择原文件夹' : '选择文件夹') : '选择文件'}
+              multiple
+              accept=".md,.txt,.pdf,.docx,.xlsx,.png,.jpg,.jpeg"
               disabled={!catalog || unavailable}
               onChange={(event) => {
                 setError('');
-                setSelection(selectionFrom(Array.from(event.target.files ?? []), source));
+                try {
+                  setSelection(
+                    selectionFrom(Array.from(event.target.files ?? []), source, showFolder),
+                  );
+                } catch (err) {
+                  setSelection(undefined);
+                  setError(err instanceof ApiError ? err.message : '无法读取所选文件。');
+                }
               }}
             />
             <UploadPicker
-              directory
+              directory={showFolder}
               name={selection?.name}
               detail={
                 selection
@@ -922,7 +948,9 @@ export function DirectoryIngestion({
                       : '')
                   : resume
                     ? '请选择原来的文件夹，以补传缺少的原件。'
-                    : '支持文档、表格和图片，保留目录中的相对路径。'
+                    : showFolder
+                      ? '支持文档、表格和图片，保留目录中的相对路径。'
+                      : '支持 MD、TXT、PDF、DOCX、XLSX、PNG 和 JPEG。'
               }
               disabled={!catalog || unavailable}
               onChoose={() => input.current?.click()}

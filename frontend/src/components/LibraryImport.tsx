@@ -444,7 +444,7 @@ function LibraryImportForm({ preferredLibrary }: { preferredLibrary?: string }) 
         disabled={locked}
         onClick={() => setUploadMode('text')}
       >
-        <FileText size={15} /> 文本文件
+        <FileText size={15} /> 单个文件
       </Button>
     </nav>
   );
@@ -790,7 +790,7 @@ function LibraryImportForm({ preferredLibrary }: { preferredLibrary?: string }) 
           onRefresh={refresh}
         />
       )}
-      {status && section === 'upload' && !folder && (
+      {status && section === 'upload' && !canUseDirectory && (
         <form className="library-grid" onSubmit={(event) => void prepare(event)}>
           <LibraryPane icon={FolderUp} title="本地上传">
             {uploadTabs && <div className="library-toolbar">{uploadTabs}</div>}

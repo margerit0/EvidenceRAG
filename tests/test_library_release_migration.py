@@ -51,7 +51,17 @@ def test_release_migration_preserves_legacy_run(monkeypatch: pytest.MonkeyPatch)
             }
             assert db.execute(
                 "SELECT version FROM schema_migrations ORDER BY version"
-            ).fetchall() == [{"version": version} for version in range(1, 12)]
+            ).fetchall() == [{"version": version} for version in range(1, 13)]
+            assert db.execute(
+                "SELECT library_id, snapshot, library_release FROM investigation_libraries "
+                "WHERE run_id='old'"
+            ).fetchall() == [
+                {
+                    "library_id": "legacy",
+                    "snapshot": "original-snapshot",
+                    "library_release": None,
+                }
+            ]
     finally:
         with connect(dsn) as conn:
             conn.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(schema)))

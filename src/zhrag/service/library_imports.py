@@ -94,8 +94,16 @@ def install_library_imports(
             raise ImportErrorResponse("library_not_found", 404)
 
     @app.exception_handler(ImportErrorResponse)
-    async def import_error(_request: Request, exc: ImportErrorResponse) -> JSONResponse:
-        return JSONResponse({"code": str(exc), "filename": exc.filename}, status_code=exc.status)
+    async def import_error(request: Request, exc: ImportErrorResponse) -> JSONResponse:
+        return JSONResponse(
+            {
+                "code": exc.code,
+                "filename": exc.filename,
+                "details": exc.details,
+                "request_id": getattr(request.state, "correlation", None),
+            },
+            status_code=exc.status,
+        )
 
     @app.get(prefix)
     def list_libraries(request: Request) -> dict[str, Any]:

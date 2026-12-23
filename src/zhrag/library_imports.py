@@ -69,11 +69,19 @@ _CONTROL = re.compile(rb"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 
 
 class ImportErrorResponse(Exception):
-    def __init__(self, code: str, status: int = 422, filename: str | None = None):
+    def __init__(
+        self,
+        code: str,
+        status: int = 422,
+        filename: str | None = None,
+        *,
+        details: dict[str, Any] | None = None,
+    ):
         super().__init__(code)
         self.code = code
         self.status = status
         self.filename = filename
+        self.details = details
 
 
 @dataclass(frozen=True, slots=True)

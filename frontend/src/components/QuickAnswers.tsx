@@ -193,6 +193,7 @@ export function QuickAnswers({
     const controller = new AbortController();
     request.current = controller;
     setPending(query);
+    setQuestion('');
     setError('');
     try {
       const answer = await askQuickly(
@@ -205,11 +206,13 @@ export function QuickAnswers({
       if (controller.signal.aborted) return;
       submission.current = null;
       setTurns((previous) => [...previous, { question: query, answer }]);
-      setQuestion('');
     } catch (err) {
       if (controller.signal.aborted) return;
       if (lostAccess(err)) scope.onAccessLost();
-      else setError(err instanceof ApiError ? err.message : '暂时无法回答，请重试。');
+      else {
+        setQuestion(query);
+        setError(err instanceof ApiError ? err.message : '暂时无法回答，请重试。');
+      }
     } finally {
       request.current = null;
       if (!controller.signal.aborted) setPending('');

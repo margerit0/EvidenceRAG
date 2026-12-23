@@ -116,8 +116,8 @@ test('quick answers retry a lost response and check access on every citation ope
     await start();
     await page.goto(`${url}/`);
     await signIn(page, 'pilot-b');
-    await chooseHandbook(page);
     await page.getByRole('button', { name: '快速问答', exact: true }).click();
+    await chooseHandbook(page);
     const api = `${url}/api/quick-answers`;
     let savedTurn: string;
     let submission: unknown;
@@ -136,7 +136,10 @@ test('quick answers retry a lost response and check access on every citation ope
     const send = page.getByRole('button', { name: '发送问题' });
     await send.click();
     await expect(page.getByRole('alert')).toHaveText('暂时无法回答，请重试。');
-    expect(submission).toMatchObject({ request_id: expect.any(String) });
+    expect(submission).toMatchObject({
+      library_id: 'team-handbook',
+      request_id: expect.any(String),
+    });
     const sent = page.waitForResponse(api);
     await send.click();
     const replay = await sent;
@@ -217,7 +220,7 @@ test('shared workbench: login, scoped evidence, account switch, live revocation 
       expect(pilot.inputs.embedding).toBe(0);
       await assertSearch(page.request, url, 'all-staff');
     }
-    await expect(page.getByRole('combobox', { name: '知识库' })).toContainText('全员资料库');
+    await expect(page.getByRole('combobox', { name: '知识库' })).toContainText('所有知识库');
     await page.getByRole('combobox', { name: '知识库' }).click();
     await expect(page.getByRole('option', { name: '团队手册库' })).toHaveCount(0);
     await page.keyboard.press('Escape');
@@ -283,7 +286,10 @@ test('shared workbench: login, scoped evidence, account switch, live revocation 
     const stopped = await streamText;
     expect(stopped).toContain('event: access_revoked');
     expect(stopped).not.toContain(clause);
-    await expect(page.getByRole('combobox', { name: '知识库' })).toContainText('全员资料库');
+    await expect(page.getByRole('combobox', { name: '知识库' })).toContainText('所有知识库');
+    await page.getByRole('combobox', { name: '知识库' }).click();
+    await expect(page.getByRole('option', { name: '团队手册库' })).toHaveCount(0);
+    await page.keyboard.press('Escape');
     await expect(page.getByText(clause, { exact: false })).toHaveCount(0);
 
     async function assertRevoked() {
