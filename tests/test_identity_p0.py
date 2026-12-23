@@ -247,46 +247,6 @@ def test_quick_answers_retrieve_again_and_scope_history_and_feedback(pg_database
         assert len(capture.model) == 2
 
 
-def test_quick_answer_topic_switch_keeps_only_the_new_thread(pg_database: Postgres) -> None:
-    seed_pilot(pg_database)
-    capture = CapturedInputs()
-    app = create_pilot_app(pg_database, ORIGIN, captured=capture)
-    route = "/api/quick-answers"
-    with TestClient(app, base_url=ORIGIN) as reader:
-        assert login(reader, PILOT_B).status_code == 200
-        previous = reader.post(route, json=payload(TEAM_LIBRARY)).json()["turn_id"]
-        query = "员工如何申请年假？"
-        request = {
-            **payload(TEAM_LIBRARY, query=query),
-            "previous_turn_id": previous,
-            "request_id": str(uuid.uuid4()),
-        }
-        denied = reader.post(route, json={**request, "library_id": PUBLIC_LIBRARY})
-        assert denied.status_code == 404
-        new = reader.post(route, json=request)
-        assert new.status_code == 200
-        assert capture.rerank[-1][0] == query
-        assert "conversation" not in json.loads(capture.model[-1])
-        assert reader.post(route, json=request).json() == new.json()
-        assert reader.post(route, json={**request, "previous_turn_id": None}).status_code == 409
-        previous = new.json()["turn_id"]
-        for follow_up in ("那需要什么材料？", "它要多久才能批下来？"):
-            result = reader.post(
-                route,
-                json={**payload(TEAM_LIBRARY, query=follow_up), "previous_turn_id": previous},
-            )
-            assert result.status_code == 200
-            previous = result.json()["turn_id"]
-            search = capture.rerank[-1][0]
-            assert query in search and follow_up in search and PILOT_QUESTION not in search
-            prompt = json.loads(capture.model[-1])
-            assert prompt["conversation"][0]["question"] == query
-            assert prompt["question"] == follow_up
-        assert len(prompt["conversation"]) == 2
-        assert len(capture.rerank) == len(capture.model) == 4
-        assert [op for _, op, _ in capture.vector_operations] == ["dense", "sparse", "fetch"] * 4
-
-
 def test_quick_answer_preview_requires_current_access(pg_database: Postgres) -> None:
     ids = seed_pilot(pg_database)
     app = create_pilot_app(pg_database, ORIGIN)

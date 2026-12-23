@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 from typing import Any, Literal
 from uuid import UUID
 
@@ -17,39 +16,6 @@ from zhrag.service.document_view import document_view, original_response
 
 type Feedback = Literal["incorrect_answer", "unsupported_citation"]
 type TurnHistory = tuple[tuple[str, str], ...]
-
-# Discourse cues only. A short query or a shared topic word alone is not a
-# reason to import previous answers into a new search.
-_REFERENCE = re.compile(
-    r"(?<!其)它|上述|上面提到|刚才|前者|后者|两者|这两|其中的"
-    r"|[这那](?:个|些|种|样|一步|一项|部分|件事)|(?:上|前)一[条轮个步]"
-    r"|^第[一二三四五六七八九\d]+(?:个(?!月)|种|项|条|步)"
-    r"|\b(?:it|its|they|them|those|these)\b"
-)
-_QUESTION_START = r"(?:怎么|如何|为什么|有何|有什么|有哪些|需要|能否|可以|多久|多少|何时|谁来)"
-_CONTINUATION = re.compile(
-    rf"^(?:那么?|然后|接下来|再|还)[，, ]*{_QUESTION_START}"
-    r"|^(?:请)?(?:再说|再解释|继续|详细说|展开说|举个例|说得|简单点|然后呢|还有呢)"
-    r"|^换个.{0,6}(?:解释|说法|例子)"
-    r"|也(?:可以|能|一样|适用|支持)[吗么]?$"
-    r"|^(?:两个|几种).{0,6}(?:有什么区别|有何区别|哪个更好)$"
-    r"|^(?i:what about|how about|and then|explain further)\b"
-)
-_ELLIPSIS = re.compile(rf"{_QUESTION_START}[\u4e00-\u9fff]{{0,3}}[呢吗]?|[\w.+-]{{1,5}}呢|(?i:why)")
-
-
-def _needs_history(question: str) -> bool:
-    text = question.strip().rstrip("。！？?!.")
-    return bool(_REFERENCE.search(text) or _CONTINUATION.search(text) or _ELLIPSIS.fullmatch(text))
-
-
-def relevant_history(query: str, history: TurnHistory) -> TurnHistory:
-    """Keep the latest chain of follow-ups, including its initial question."""
-    start = len(history)
-    while start and _needs_history(query):
-        start -= 1
-        query = history[start][0]
-    return history[start:]
 
 
 class FeedbackRequest(BaseModel):
