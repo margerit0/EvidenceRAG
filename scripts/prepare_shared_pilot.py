@@ -35,6 +35,7 @@ TABLES = (
     "library_releases",
     "library_release_commands",
     "runs",
+    "investigation_libraries",
     "checkpoints",
     "events",
     "attempts",

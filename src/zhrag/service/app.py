@@ -555,14 +555,12 @@ def create_app(  # noqa: PLR0912, PLR0915
             install_library_imports(
                 app, shared.library_imports, set(shared.libraries), shared.directory_ingestion
             )
-        historical_runtime = shared.historical_runtime
+        from zhrag.service.investigation_scope import historical_profile  # noqa: PLC0415
 
-        def historical_profile(
+        def resolve_profile(
             library_id: str, version: str | None, snapshot: str
         ) -> InvestigationProfile:
-            assert historical_runtime is not None
-            runtime = historical_runtime(library_id, version, snapshot)
-            return InvestigationProfile(runtime.snapshot, runtime.models, runtime.version)
+            return historical_profile(shared, library_id, version, snapshot)
 
         profiles = {
             library_id: InvestigationProfile(library.snapshot, library.models, library.version)
@@ -574,7 +572,7 @@ def create_app(  # noqa: PLR0912, PLR0915
                 store,
                 profiles,
                 app.state.admission,
-                historical_profile=historical_profile if historical_runtime else None,
+                historical_profile=resolve_profile,
             )
             app.state.investigations = executor
             install_investigations(app, executor, shared)
@@ -973,11 +971,30 @@ def create_app(  # noqa: PLR0912, PLR0915
         payload: InvestigateRequest,
         request: Request,
     ) -> tuple[DocumentAgent | None, str | None, Callable[[], None] | None, JSONResponse | None]:
-        library, guard = await scope(request, payload.library_id)
-        choices = library.models if library else models
-        default = library.default_model if library else default_model
+        guard: Callable[[], None] | None
+        if shared is not None and payload.library_id is None:
+            from zhrag.service.investigation_scope import (  # noqa: PLC0415
+                all_library_profile,
+                select_all,
+            )
+
+            actor = principal(request)
+            libraries = await run_in_threadpool(select_all, shared, actor)
+            choices = all_library_profile(libraries).models
+            default = next(iter(choices), None)
+
+            def authorize_all() -> None:
+                for key in sorted(libraries):
+                    shared.identity.authorize(actor, key)
+
+            guard = authorize_all
+            default_agent = choices.get(default or "")
+        else:
+            library, guard = await scope(request, payload.library_id)
+            choices = library.models if library else models
+            default = library.default_model if library else default_model
+            default_agent = agent if library is None else choices.get(default or "")
         model = payload.model or default
-        default_agent = agent if library is None else choices.get(default or "")
         if default_agent is None:
             return (
                 None,

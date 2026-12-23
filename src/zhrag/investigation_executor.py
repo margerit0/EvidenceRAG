@@ -11,7 +11,7 @@ import time
 import uuid
 from collections.abc import Callable, Mapping
 from contextlib import suppress
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from typing import Any, Protocol
 from urllib.parse import urlsplit
 
@@ -34,6 +34,7 @@ class Admission(Protocol):
 def outcome_response(outcome: AgentOutcome, model: str) -> dict[str, Any]:
     sources = []
     for evidence in outcome.evidence:
+        library_id = evidence.ranked.passage.metadata.get("investigation_library_id")
         url = evidence.ranked.passage.metadata.get("source_url")
         try:
             parsed = urlsplit(str(url))
@@ -53,9 +54,13 @@ def outcome_response(outcome: AgentOutcome, model: str) -> dict[str, Any]:
             {
                 "citation_id": evidence.citation_id,
                 "rank": evidence.ranked.rank,
-                "title": evidence.title,
+                "title": f"{library_id} · {evidence.title}" if library_id else evidence.title,
                 "text": evidence.ranked.passage.text,
                 "source_url": url if safe else None,
+                "library_id": library_id,
+                "library_release": evidence.ranked.passage.metadata.get(
+                    "investigation_library_release"
+                ),
             }
         )
     return {
@@ -313,6 +318,7 @@ class InvestigationProfile:
     snapshot: str
     models: Mapping[str, DocumentAgent]
     version: str | None = None
+    libraries: Mapping[str, tuple[str, str | None]] = field(default_factory=dict)
 
 
 class InvestigationExecutor:
@@ -498,4 +504,5 @@ class InvestigationExecutor:
             source_key=source_key,
             library_release=profile.version,
             check_release=self.historical_profile is not None,
+            libraries=profile.libraries,
         )

@@ -152,6 +152,9 @@ export const messages: Record<string, string> = {
   document_not_found: '当前版本没有所选资料，请刷新版本。',
   library_version_not_found: '所选知识库版本不可用，请刷新版本。',
   document_content_unavailable: '文件正文不完整或暂时不可用，请重试或联系管理员检查索引。',
+  document_index_unavailable: '无法读取此版本的索引，请联系管理员检查向量数据库和版本文件。',
+  database_unavailable: '后台数据库暂时不可用，请重试或联系管理员检查数据库连接。',
+  library_not_found: '此知识库未配置在服务中，请刷新知识库列表。',
   original_not_found: '此版本没有可读取的原件。',
   rollback_unavailable: '当前没有可回滚的上一版本，请刷新版本。',
   embedding_failed: '嵌入服务未返回完整结果。请检查服务后重试。',
@@ -163,6 +166,64 @@ export const messages: Record<string, string> = {
   correction_citation_changed: '该引用在当前版本已经变化，请核对源文件和当前版本。',
   correction_release_required: '请先发布源文件修订，再记录处理结果。',
 };
+
+const failureSchema = z.object({
+  code: z.string().optional(),
+  filename: z.string().nullish(),
+  request_id: z.string().nullish(),
+  detail: z.unknown().optional(),
+  details: z
+    .object({
+      library: z.string().optional(),
+      version: z.string().optional(),
+      document_id: z.string().optional(),
+      reason: z.string().optional(),
+      chunk_ids: z.array(z.string()).optional(),
+      exception_type: z.string().optional(),
+    })
+    .nullish(),
+});
+
+const readReasons: Record<string, string> = {
+  invalid_chunk_manifest: '版本的段落清单为空或含重复标识',
+  missing_chunks: '索引缺少清单中的段落',
+  unexpected_chunks: '索引返回重复或不属于清单的段落',
+  source_mismatch: '段落所属文件与清单不一致',
+  digest_mismatch: '段落内容摘要与版本清单不一致',
+  ordinal_mismatch: '段落序号不连续或重复',
+  index_read_failed: '连接索引或读取版本文件失败',
+};
+
+export function importFailure(response: Response, data: unknown): ApiError {
+  const parsed = failureSchema.safeParse(data);
+  const value = parsed.success ? parsed.data : undefined;
+  const detail = z.object({ code: z.string() }).safeParse(value?.detail);
+  const code =
+    value?.code ??
+    (detail.success ? detail.data.code : data ? 'invalid_request' : 'import_unavailable');
+  const context = value?.details;
+  const requestId = response.headers.get('X-Request-ID') ?? value?.request_id;
+  const diagnostics = [
+    `错误码：${code}`,
+    `HTTP ${response.status}`,
+    context?.library && `知识库：${context.library}`,
+    context?.version && `版本：${context.version}`,
+    context?.document_id && `文件：${context.document_id}`,
+    context?.reason && (readReasons[context.reason] ?? context.reason),
+    context?.chunk_ids?.length && `段落：${context.chunk_ids.join('、')}`,
+    context?.exception_type && `异常类型：${context.exception_type}`,
+    requestId && `请求编号：${requestId}`,
+  ].filter(Boolean);
+  return new ApiError(
+    code,
+    (value?.filename ? value.filename + ' · ' : '') +
+      (messages[code] ?? '请求失败，请重试或联系管理员。') +
+      '（' +
+      diagnostics.join(' · ') +
+      '）',
+    response.status,
+  );
+}
 
 export async function importRequest<T>(
   schema: z.ZodType<T>,
@@ -176,16 +237,26 @@ export async function importRequest<T>(
     ...(options.body
       ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(options.body) }
       : {}),
+  }).catch((error: unknown) => {
+    if (options.signal?.aborted) throw error;
+    throw new ApiError(
+      'network_error',
+      '无法连接资料服务，请检查网络或服务状态。' + `（请求：/api/admin/imports${suffix}）`,
+    );
   });
   const data = await response.json().catch(() => null);
-  if (!response.ok) {
-    const code = data?.code ?? 'import_unavailable';
-    const file = typeof data?.filename === 'string' ? data.filename + ' · ' : '';
+  if (!response.ok) throw importFailure(response, data);
+  const parsed = schema.safeParse(data);
+  if (!parsed.success)
     throw new ApiError(
-      code,
-      file + (messages[code] ?? '操作未确认，请刷新状态或重试。'),
+      'invalid_import_response',
+      '服务返回的资料格式不符合约定，请检查前后端版本。' +
+        `（HTTP ${response.status} · 字段：${parsed.error.issues.map((issue) => issue.path.join('.')).join('、')}` +
+        (response.headers.get('X-Request-ID')
+          ? ` · 请求编号：${response.headers.get('X-Request-ID')}`
+          : '') +
+        '）',
       response.status,
     );
-  }
-  return schema.parse(data);
+  return parsed.data;
 }

@@ -25,6 +25,7 @@ from zhrag.investigation_executor import (
 from zhrag.investigation_store import RunConflict
 from zhrag.service.access import SharedService, correlation, principal
 from zhrag.service.document_view import document_view, original_response
+from zhrag.service.investigation_scope import PREFIX, all_library_profile, select_all
 
 
 class CreateRun(BaseModel):
@@ -32,7 +33,7 @@ class CreateRun(BaseModel):
     request_id: Annotated[str, Field(min_length=8, max_length=128)]
     query: Annotated[str, Field(min_length=1, max_length=2000)]
     model: Annotated[str, Field(min_length=1, max_length=120)] | None = None
-    library_id: Annotated[str, Field(min_length=1, max_length=64)]
+    library_id: Annotated[str, Field(min_length=1, max_length=64)] | None = None
     source_key: Annotated[str, Field(min_length=1, max_length=2048)] | None = None
 
 
@@ -88,6 +89,7 @@ def _run_response(
         "schema_version": row["schema_version"],
         "run_id": run_id,
         "library_id": row["library_id"],
+        "all_libraries": row["snapshot"].startswith(PREFIX),
         "library_release": row["library_release"],
         "created_by": row["created_by"],
         "query": row["query"],
@@ -131,7 +133,7 @@ def _install_citations(
             raise RunConflict("citation_not_found", 404)
         release = row["library_release"]
         directories = shared.directory_ingestion
-        if not release or directories is None:
+        if directories is None:
             return dict(source), None, None, None
         state: _Run = unpack(saved["checkpoint"]["state"])
         evidence = next(
@@ -140,10 +142,13 @@ def _install_citations(
         if evidence is None or not evidence.ranked.passage.source_key.startswith("directory-"):
             return dict(source), None, None, None
         passage = evidence.ranked.passage
-        original = directories.cited_file(
-            row["library_id"], release, passage.source_key, passage.doc_id
-        )
-        return dict(source), release, original, passage.doc_id
+        library_id = str(passage.metadata.get("investigation_library_id") or row["library_id"])
+        release = passage.metadata.get("investigation_library_release") or release
+        chunk_id = str(passage.metadata.get("investigation_doc_id") or passage.doc_id)
+        if not isinstance(release, str):
+            return dict(source), None, None, None
+        original = directories.cited_file(library_id, release, passage.source_key, chunk_id)
+        return dict(source), release, original, chunk_id
 
     @router.get("/{run_id}/citations/{citation_id}")
     def citation(run_id: str, citation_id: int, request: Request) -> dict[str, Any]:
@@ -188,8 +193,18 @@ def install_investigations(
     def create(payload: CreateRun, request: Request) -> dict[str, Any]:
         actor = principal(request)
         for attempt in range(2):
-            library = shared.select(actor, payload.library_id)
-            model = payload.model or library.default_model
+            if payload.library_id is None:
+                if payload.source_key is not None:
+                    raise RunConflict("source_library_required", 422)
+                libraries = select_all(shared, actor)
+                selected = all_library_profile(libraries)
+                library_id = sorted(libraries)[0]
+                model = payload.model or next(iter(selected.models), None)
+            else:
+                library_id = payload.library_id
+                library = shared.select(actor, library_id)
+                selected = InvestigationProfile(library.snapshot, library.models, library.version)
+                model = payload.model or library.default_model
             if model is None:
                 raise RunConflict("investigation_unavailable", 503)
             try:
@@ -197,14 +212,12 @@ def install_investigations(
                     payload.request_id,
                     payload.query,
                     model,
-                    library_id=payload.library_id,
+                    library_id=library_id,
                     source_key=payload.source_key,
                     created_by=actor.id,
                     actor=actor,
                     audit_id=correlation(request),
-                    selected=InvestigationProfile(
-                        library.snapshot, library.models, library.version
-                    ),
+                    selected=selected,
                 )
             except RunConflict as exc:
                 if exc.code != "stale_library_release" or attempt:

@@ -90,7 +90,9 @@ async function runRequest(path: string, signal: AbortSignal, body?: unknown): Pr
       value.code ?? value.detail?.code ?? 'connection_lost',
       value.detail?.code === 'library_unpublished'
         ? '此知识库还没有发布资料。请先发布一个版本。'
-        : '调查操作未完成，请查看当前状态后重试。',
+        : value.code === 'no_published_libraries'
+          ? '没有可检索的已发布知识库，请先上传并发布资料。'
+          : '调查操作未完成，请查看当前状态后重试。',
       response.status,
     );
   return value;
@@ -108,7 +110,7 @@ export async function createRun(
       query,
       model,
       request_id: requestId,
-      library_id: libraryId,
+      library_id: libraryId === '__all__' ? undefined : libraryId,
       source_key: sourceKey,
     }),
   );
@@ -127,6 +129,7 @@ const runListSchema = z.object({
     z.object({
       id: z.string(),
       library_id: z.string().optional(),
+      all_libraries: z.boolean().default(false),
       query: z.string(),
       model: z.string(),
       status: z.string(),
@@ -351,7 +354,11 @@ export async function investigate(
       'Content-Type': 'application/json',
       Accept: streaming ? 'text/event-stream' : 'application/json',
     },
-    body: JSON.stringify({ query, model, library_id: libraryId }),
+    body: JSON.stringify({
+      query,
+      model,
+      library_id: libraryId === '__all__' ? undefined : libraryId,
+    }),
     signal,
     cache: 'no-store',
   });

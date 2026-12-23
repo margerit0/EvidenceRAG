@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import uuid
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
@@ -162,7 +163,14 @@ def install_access(app: FastAPI, shared: SharedService, store: InvestigationStor
         )
 
     @app.exception_handler(DatabaseError)
-    async def unavailable(_request: Request, _exc: DatabaseError) -> JSONResponse:
+    async def unavailable(request: Request, exc: DatabaseError) -> JSONResponse:
+        logging.getLogger(__name__).error(
+            "Database request failed: request_id=%s method=%s path=%s",
+            correlation(request),
+            request.method,
+            request.url.path,
+            exc_info=exc,
+        )
         return database_unavailable()
 
     @app.middleware("http")
@@ -188,8 +196,8 @@ def install_access(app: FastAPI, shared: SharedService, store: InvestigationStor
             response = await call_next(request)
         except AccessDenied as exc:
             response = await denied(request, exc)
-        except DatabaseError:
-            response = database_unavailable()
+        except DatabaseError as exc:
+            response = await unavailable(request, exc)
         response.headers.update(
             {
                 "Cache-Control": "no-store",

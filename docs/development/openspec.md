@@ -43,6 +43,17 @@ git status -sb
 
 `docs/archive/` 只保留引入 OpenSpec 之前的材料。新变更由 CLI 归档至 `openspec/changes/archive/`。未启动的想法留在[路线图](../roadmap.md)。
 
+## 功能修改与合并收尾
+
+以下约束适用于每次功能修改，包括无需新建 OpenSpec 变更的修复。按顺序完成，不以测试通过代替本机部署更新。
+
+1. 完成实现、规格与操作文档同步，跑完 CLAUDE.md 的提交前门禁；涉及工作台时还需通过前端单元测试、格式检查、生产构建和相关浏览器回归。
+2. **测试通过后必须更新 `Start-EvidenceRAG.cmd` 对应的本机部署。** 当前入口位于 `D:\zhrag-data\deployment\Start-EvidenceRAG.cmd`，通过同目录的 `Start-EvidenceRAG.ps1` 启动固定版本。将本次验证过的源码和 `frontend/dist` 放入新的部署快照，更新启动入口及配套脚本引用的版本、参数和所需迁移；启动器接口未变时也要刷新其部署版本，确保双击入口运行的是本次功能。切换前检查活动任务并备份启动文件与数据库，保留上一版以便恢复。切换后验证 `/readyz`、`/workbench/` 及其静态资源、Web 和接入 worker，核对知识库生效版本及原件未被意外改变。本机快照、凭据、语料和派生产物不得提交。
+3. 复查暂存区和差异，提交并创建以 `main` 为目标的 PR。等待本次提交的 CI 全部通过，再合并到 `main`。
+4. **PR 合并到 `main` 后必须自动删除该 PR 的远端源分支。** 仓库启用 GitHub 的 `Automatically delete head branches`；命令行合并同时使用 `gh pr merge <编号> --merge --delete-branch`。确认 PR 已合并且远端源分支已不存在，再执行 `git fetch origin --prune`、同步本地 `main`。只清理已合并 PR 的源分支，保留仍有未合并工作的分支。
+
+收尾记录应包含部署版本、测试结果、PR 地址和远端分支删除结果；部署使用 PR 提交号时，确认它与合并到 `main` 的文件树一致。
+
 ## 持续集成
 
 [CI](../../.github/workflows/ci.yml) 在拉取请求和推送到 main 时运行独立的 OpenSpec 任务。它从仓库根目录执行 `validate --all --strict`，任何正式规格或活动变更校验失败都会令该任务失败。CLI 与 Node 版本和上面的本地命令保持一致。结构校验通过后，仍需运行相关行为测试。

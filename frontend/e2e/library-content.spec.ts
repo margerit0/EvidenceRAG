@@ -216,6 +216,40 @@ test('failed preview and content can be retried before confirming', async ({ pag
   expect(state.posts).toHaveLength(0);
 });
 
+test('rollback diagnostics identify the failed file, version and request on narrow screens', async ({
+  page,
+}) => {
+  await workspace(page, 390);
+  await page.route('**/api/admin/imports/synthetic/documents/content?**', async (route) => {
+    const url = new URL(route.request().url());
+    if (url.searchParams.get('version') === 'v1')
+      return route.fulfill({
+        status: 503,
+        headers: { 'X-Request-ID': 'synthetic-request-id' },
+        json: {
+          code: 'document_content_unavailable',
+          filename: '制度.md',
+          details: {
+            library: 'synthetic',
+            version: 'v1',
+            document_id: 'upload:policy',
+            reason: 'missing_chunks',
+            chunk_ids: ['0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'],
+          },
+        },
+      });
+    return route.fallback();
+  });
+  await page.getByRole('button', { name: '预览回滚' }).click();
+  const preview = page.getByRole('region', { name: '回滚预览', exact: true });
+  await expect(preview.getByRole('alert')).toContainText('索引缺少清单中的段落');
+  await expect(preview.getByRole('alert')).toContainText('v1');
+  await expect(preview.getByRole('alert')).toContainText('synthetic-request-id');
+  await expect(preview.getByRole('alert')).toContainText('HTTP 503');
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await expect(preview.getByRole('button', { name: '确认回滚' })).toBeDisabled();
+});
+
 test('late document responses cannot replace a new file or library selection', async ({ page }) => {
   const { delay } = await workspace(page);
   const inventory = page.getByRole('region', { name: '已发布资料' });

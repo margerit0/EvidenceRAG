@@ -160,6 +160,49 @@ def test_incomplete_or_mismatched_passages_are_not_empty_content(case: Case, dam
     with pytest.raises(ImportErrorResponse, match="document_content_unavailable") as error:
         case.reader.content(ADMIN, LIBRARY, "v2", DOCUMENT)
     assert error.value.status == 503
+    assert error.value.details["version"] == "v2"
+    assert error.value.details["document_id"] == DOCUMENT
+    assert (
+        error.value.details["reason"]
+        == {
+            "missing": "missing_chunks",
+            "source": "source_mismatch",
+            "digest": "digest_mismatch",
+            "ordinal": "ordinal_mismatch",
+            "duplicate": "invalid_chunk_manifest",
+        }[damage]
+    )
+
+
+def test_document_content_accepts_complete_fetches_in_different_order(case: Case) -> None:
+    original = case.reader._store
+
+    def reversed_store(release):
+        source = original(release)
+        fetch = source.fetch
+        source.fetch = lambda ids: list(reversed(fetch(ids)))
+        return source
+
+    case.reader._store = reversed_store
+    result = case.reader.content(ADMIN, LIBRARY, "v2", DOCUMENT)
+    assert [chunk["ordinal"] for chunk in result["chunks"]] == [0, 1]
+
+
+def test_document_index_failure_has_context_and_is_logged(case: Case, caplog) -> None:
+    def broken_store(release):
+        raise RuntimeError("synthetic-index-connection-failed")
+
+    case.reader._store = broken_store
+    with pytest.raises(ImportErrorResponse, match="document_index_unavailable") as error:
+        case.reader.content(ADMIN, LIBRARY, "v1", DOCUMENT)
+    assert error.value.details == {
+        "library": LIBRARY,
+        "version": "v1",
+        "document_id": DOCUMENT,
+        "reason": "index_read_failed",
+        "exception_type": "RuntimeError",
+    }
+    assert "synthetic-index-connection-failed" in caplog.text
 
 
 def test_missing_version_and_document_are_explicit(case: Case) -> None:

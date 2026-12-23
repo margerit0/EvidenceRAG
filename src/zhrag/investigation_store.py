@@ -9,7 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import Any
 
 from zhrag.identity import (
@@ -78,10 +78,19 @@ class InvestigationStore:
             raise LeaseLost()
         try:
             require_user(db, scope["created_by"])
-            require_library(db, scope["created_by"], scope["library_id"])
+            for library_id in self._libraries(db, run_id, scope["library_id"]):
+                require_library(db, scope["created_by"], library_id)
         except AccessDenied:
             raise LeaseLost() from None
         return self._row(db, run_id)
+
+    @staticmethod
+    def _libraries(db: DatabaseSession, run_id: str, fallback: str) -> list[str]:
+        rows = db.execute(
+            "SELECT library_id FROM investigation_libraries WHERE run_id=%s ORDER BY library_id",
+            (run_id,),
+        ).fetchall()
+        return [row["library_id"] for row in rows] or [fallback]
 
     def _visible(
         self,
@@ -101,7 +110,8 @@ class InvestigationStore:
                 library_id=scope["library_id"] if scope else None,
             )
         try:
-            require_library(db, actor.id, scope["library_id"])
+            for library_id in self._libraries(db, run_id, scope["library_id"]):
+                require_library(db, actor.id, library_id)
         except AccessDenied:
             raise AccessDenied("investigation", run_id, library_id=scope["library_id"]) from None
         row = self._row(db, run_id, write=write)
@@ -122,6 +132,26 @@ class InvestigationStore:
         )
         self._event(db, run_id, "state", {"status": status, "reason": reason})
 
+    def _save_scopes(
+        self,
+        db: DatabaseSession,
+        run_id: str,
+        scopes: Mapping[str, tuple[str, str | None]],
+        check_release: bool,
+    ) -> None:
+        for scope_id, (identity, release) in sorted(scopes.items()):
+            if check_release:
+                current = db.execute(
+                    "SELECT active_release FROM libraries WHERE id=%s FOR SHARE",
+                    (scope_id,),
+                ).fetchone()
+                if current is None or current["active_release"] != release:
+                    raise RunConflict("stale_library_release")
+            db.execute(
+                "INSERT INTO investigation_libraries VALUES (%s,%s,%s,%s)",
+                (run_id, scope_id, identity, release),
+            )
+
     def create(
         self,
         key: str,
@@ -139,8 +169,12 @@ class InvestigationStore:
         actor: Principal | None = None,
         audit_id: str | None = None,
         source_key: str | None = None,
+        libraries: Mapping[str, tuple[str, str | None]] | None = None,
     ) -> str:
+        scopes = dict(libraries or {library_id: (snapshot, library_release)})
         requested = {"query": query, "model": model, "library_id": library_id}
+        if libraries:
+            requested["scope"] = "all_libraries"
         if source_key is not None:
             requested["source_key"] = source_key
         request = json_text(requested)
@@ -152,7 +186,8 @@ class InvestigationStore:
                     raise AccessDenied("investigation")
             else:
                 require_user(db, created_by)
-            require_library(db, created_by, library_id)
+            for scope_id in sorted(scopes):
+                require_library(db, created_by, scope_id)
             now = self._now(db)
             inserted = db.execute(
                 """INSERT INTO runs
@@ -186,12 +221,7 @@ class InvestigationStore:
                     raise RunConflict("idempotency_conflict")
                 run_id = str(previous["id"])
             else:
-                if check_release:
-                    current = db.execute(
-                        "SELECT active_release FROM libraries WHERE id=%s FOR SHARE", (library_id,)
-                    ).fetchone()
-                    if current is None or current["active_release"] != library_release:
-                        raise RunConflict("stale_library_release")
+                self._save_scopes(db, run_id, scopes, check_release)
                 db.execute(
                     "INSERT INTO checkpoints VALUES (%s,%s,%s,%s,1)",
                     (run_id, SCHEMA_VERSION, checkpoint["phase"], json_text(checkpoint)),
@@ -246,10 +276,12 @@ class InvestigationStore:
         # cannot reserve or commit a boundary until this transaction finishes.
         rows = db.execute(
             """SELECT * FROM runs WHERE created_by=%s
-            AND (%s::text IS NULL OR library_id=%s)
+            AND (%s::text IS NULL OR library_id=%s OR id IN (
+                SELECT run_id FROM investigation_libraries WHERE library_id=%s
+            ))
             AND status IN ('queued','resuming','running','pausing','cancelling')
             ORDER BY id FOR UPDATE""",
-            (user_id, library_id, library_id),
+            (user_id, library_id, library_id, library_id),
         ).fetchall()
         for row in rows:
             self._fence(db, row, "paused", "access_revoked")
@@ -257,10 +289,12 @@ class InvestigationStore:
     def fence_library(self, db: DatabaseSession, library_id: str) -> None:
         # The caller holds the library lock used by require_library.
         rows = db.execute(
-            """SELECT * FROM runs WHERE library_id=%s
+            """SELECT * FROM runs WHERE (library_id=%s OR id IN (
+                SELECT run_id FROM investigation_libraries WHERE library_id=%s
+            ))
             AND status IN ('queued','resuming','running','pausing','cancelling')
             ORDER BY id FOR UPDATE""",
-            (library_id,),
+            (library_id, library_id),
         ).fetchall()
         for row in rows:
             self._fence(db, row, "paused", "access_revoked")
@@ -511,11 +545,24 @@ class InvestigationStore:
             require_session(db, actor)
             return db.execute(
                 """SELECT r.id, r.query, r.model, r.status, r.reason, r.created_at, r.version,
-                    r.library_id FROM runs r JOIN libraries l ON l.id=r.library_id
+                    r.library_id, r.snapshot LIKE 'all-libraries:%%' AS all_libraries
+                    FROM runs r JOIN libraries l ON l.id=r.library_id
                 WHERE r.created_by=%s AND (l.all_users OR EXISTS (
                     SELECT 1 FROM library_members WHERE user_id=r.created_by AND library_id=l.id
                 )) AND NOT EXISTS (
                     SELECT 1 FROM remote_ingestion_sources g WHERE g.library_id=l.id AND g.isolated
+                ) AND NOT EXISTS (
+                    SELECT 1 FROM investigation_libraries s
+                    JOIN libraries scoped ON scoped.id=s.library_id
+                    WHERE s.run_id=r.id AND (
+                        NOT scoped.all_users AND NOT EXISTS (
+                            SELECT 1 FROM library_members m
+                            WHERE m.user_id=r.created_by AND m.library_id=scoped.id
+                        ) OR EXISTS (
+                            SELECT 1 FROM remote_ingestion_sources g
+                            WHERE g.library_id=scoped.id AND g.isolated
+                        )
+                    )
                 )
                 ORDER BY r.created_at DESC, r.id LIMIT %s""",
                 (actor.id, limit),

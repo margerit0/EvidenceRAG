@@ -2,11 +2,19 @@
 
 from __future__ import annotations
 
+import logging
 from dataclasses import asdict
 from itertools import batched
 from typing import Any
 
-from zhrag.identity import Principal, require_ingestion_access, require_library_available
+from psycopg import Error as DatabaseError
+
+from zhrag.identity import (
+    AccessDenied,
+    Principal,
+    require_ingestion_access,
+    require_library_available,
+)
 from zhrag.index_publication import DENSE_WIDTH
 from zhrag.library_imports import ImportErrorResponse, _published_documents
 from zhrag.library_releases import Release, ReleaseRegistry, ReleaseState
@@ -40,28 +48,74 @@ class LibraryDocuments:
         self, actor: Principal, library: str, version: str, document_id: str
     ) -> dict[str, Any]:
         self._authorize(actor, library)
+        try:
+            return self._content(actor, library, version, document_id)
+        except (ImportErrorResponse, AccessDenied, DatabaseError):
+            raise
+        except Exception as exc:
+            logging.getLogger(__name__).exception(
+                "Document read failed: library=%s version=%s document=%s",
+                library,
+                version,
+                document_id,
+            )
+            raise ImportErrorResponse(
+                "document_index_unavailable",
+                503,
+                document_id,
+                details={
+                    "library": library,
+                    "version": version,
+                    "document_id": document_id,
+                    "reason": "index_read_failed",
+                    "exception_type": type(exc).__name__,
+                },
+            ) from None
+
+    def _content(
+        self, actor: Principal, library: str, version: str, document_id: str
+    ) -> dict[str, Any]:
         release = self._release(library, version)
         entry = release.artifacts()[0].documents.get(document_id)
         if entry is None:
             raise ImportErrorResponse("document_not_found", 404)
         ids = entry.get("chunk_ids")
+
+        def invalid(reason: str, chunk_ids: list[str] | None = None) -> ImportErrorResponse:
+            return ImportErrorResponse(
+                "document_content_unavailable",
+                503,
+                str(entry.get("name") or document_id),
+                details={
+                    "library": library,
+                    "version": version,
+                    "document_id": document_id,
+                    "reason": reason,
+                    "chunk_ids": (chunk_ids or [])[:20],
+                },
+            )
+
         if not isinstance(ids, list) or not ids or len(set(ids)) != len(ids):
-            raise ImportErrorResponse("document_content_unavailable", 503)
+            raise invalid("invalid_chunk_manifest")
         passages: list[Passage] = []
         with self._store(release) as source:
             for batch in batched(ids, 128, strict=False):
                 fetched = source.fetch(batch)
-                if tuple(passage.doc_id for passage in fetched) != batch:
-                    raise ImportErrorResponse("document_content_unavailable", 503)
-                passages.extend(fetched)
+                by_id = {passage.doc_id: passage for passage in fetched}
+                missing = [key for key in batch if key not in by_id]
+                if missing:
+                    raise invalid("missing_chunks", missing)
+                if len(by_id) != len(fetched) or set(by_id) != set(batch):
+                    raise invalid("unexpected_chunks", list(by_id))
+                passages.extend(by_id[key] for key in batch)
         passages.sort(key=lambda passage: passage.ordinal)
-        if any(
-            passage.source_key != document_id
-            or passage.document_sha256 != entry.get("document_sha256")
-            or passage.ordinal != ordinal
-            for ordinal, passage in enumerate(passages)
-        ):
-            raise ImportErrorResponse("document_content_unavailable", 503)
+        for ordinal, passage in enumerate(passages):
+            if passage.source_key != document_id:
+                raise invalid("source_mismatch", [passage.doc_id])
+            if passage.document_sha256 != entry.get("document_sha256"):
+                raise invalid("digest_mismatch", [passage.doc_id])
+            if passage.ordinal != ordinal:
+                raise invalid("ordinal_mismatch", [passage.doc_id])
         name = entry.get("name") or passages[0].metadata.get("title")
         self._authorize(actor, library)
         return {

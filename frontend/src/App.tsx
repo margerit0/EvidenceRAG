@@ -157,7 +157,16 @@ function SharedWorkbench({ scope }: { scope: WorkbenchSession }) {
     return location.hash === '#cross-library' ? 'cross-library' : '';
   });
   const [management, setManagement] = useState<{ library: string; trigger: HTMLElement | null }>();
+  const [investigationLibrary, setInvestigationLibrary] = useState('__all__');
   const managing = Boolean(management && scope.session.library_imports);
+
+  useEffect(() => {
+    setInvestigationLibrary((previous) =>
+      previous !== '__all__' && !scope.session.libraries.some((library) => library.id === previous)
+        ? '__all__'
+        : previous,
+    );
+  }, [scope.session.libraries]);
 
   function show(next: SharedLocation) {
     setSharedLocation(next);
@@ -210,8 +219,12 @@ function SharedWorkbench({ scope }: { scope: WorkbenchSession }) {
           {view === 'investigation' && (
             <div hidden={managing}>
               <Workbench
-                key={scope.libraryId}
-                shared={viewScope}
+                key={investigationLibrary}
+                shared={{
+                  ...viewScope,
+                  libraryId: investigationLibrary,
+                  setLibraryId: setInvestigationLibrary,
+                }}
                 onQuickAnswer={() => show('')}
                 onManageLibrary={openManagement}
               />
@@ -376,7 +389,11 @@ function Workbench({
       .then((listedItems) => {
         if (controller.signal.aborted) return;
         const items = libraryId
-          ? listedItems.filter((item) => item.library_id === libraryId)
+          ? listedItems.filter((item) =>
+              libraryId === '__all__'
+                ? item.all_libraries
+                : !item.all_libraries && item.library_id === libraryId,
+            )
           : listedItems;
         setRuns((previous) => {
           const known = new Map(previous.map((item) => [item.id, item]));
@@ -840,10 +857,14 @@ function Workbench({
                       label="知识库"
                       value={shared.libraryId}
                       onChange={shared.setLibraryId}
-                      options={shared.session.libraries.map((item) => ({
-                        value: item.id,
-                        label: item.name,
-                      }))}
+                      disabled={busy}
+                      options={[
+                        { value: '__all__', label: '所有知识库' },
+                        ...shared.session.libraries.map((item) => ({
+                          value: item.id,
+                          label: item.name,
+                        })),
+                      ]}
                     />
                   ) : (
                     <Select
@@ -1116,7 +1137,7 @@ function Workbench({
                         />
                       </div>
                     )}
-                    {shared && caps?.agent_persistence && (
+                    {shared && shared.libraryId !== '__all__' && caps?.agent_persistence && (
                       <InvestigationSourcePicker
                         libraryId={shared.libraryId}
                         selected={investigationSource}

@@ -105,6 +105,19 @@ describe('SSE transport', () => {
 });
 
 describe('persistent investigations', () => {
+  it('omits the library for all-library investigations', async () => {
+    const run = resumableDemo('run', '合成问题').durable!;
+    const request = vi.fn().mockResolvedValue(Response.json(run));
+    vi.stubGlobal('fetch', request);
+    await createRun(
+      '合成问题',
+      undefined,
+      'all-libraries',
+      new AbortController().signal,
+      '__all__',
+    );
+    expect(JSON.parse(request.mock.calls[0][1].body)).not.toHaveProperty('library_id');
+  });
   it('distinguishes same-name sources and sends only the selected key', async () => {
     const wiki = {
       source_key: 'wiki-key',
