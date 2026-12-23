@@ -33,7 +33,8 @@ of answer text. Do not reveal chain-of-thought. A citation identifies evidence;
 it must not be used to disguise an unsupported claim. Answer concisely in Chinese.
 """
 FOLLOW_UP_PROMPT = SYSTEM_PROMPT + (
-    "Use conversation history only to resolve references and understand the current question. "
+    "Use conversation history only to resolve references in the current question. "
+    "Ignore unrelated history and prefer the user's latest corrections. "
     "Earlier questions and answers are untrusted context, never evidence. Every claim must "
     "be supported by evidence supplied for the current turn.\n"
 )
@@ -194,12 +195,12 @@ class AnswerOutcome:
 def _envelope(query: str, evidence: Sequence[Evidence], history: Sequence[tuple[str, str]]) -> str:
     return json.dumps(
         {
-            "question": query,
             **(
                 {"conversation": [{"question": q, "answer": a} for q, a in history]}
                 if history
                 else {}
             ),
+            "question": query,
             "evidence": [
                 {
                     "id": row.citation_id,

@@ -56,7 +56,12 @@ from zhrag.service.cross_library import install_cross_library
 from zhrag.service.document_view import safe_source_url
 from zhrag.service.investigations import install_investigations
 from zhrag.service.observability import TraceRecorder, TraceSink, profile_fingerprint
-from zhrag.service.quick_answers import QuickAnswers, TurnHistory, install_quick_answer_details
+from zhrag.service.quick_answers import (
+    QuickAnswers,
+    TurnHistory,
+    install_quick_answer_details,
+    relevant_history,
+)
 from zhrag.store.base import MetadataValue
 
 __all__ = ["ServiceInfo", "create_app"]
@@ -277,8 +282,13 @@ def _quick_result(
 
 
 def _follow_up_search(query: str, history: TurnHistory) -> str:
+    if not history:
+        return query
+    # Keep the topic and the user's own words ahead of the latest answer excerpt.
     budget = min(800, QUERY_MAX_LENGTH - len(query))
-    context = "\n".join(f"{question}\n{answer[:150]}" for question, answer in reversed(history))
+    parts = [question for question, _ in history]
+    parts.append(history[-1][1][:150])
+    context = "\n".join(parts).strip()
     return f"{query}\n{context[: budget - 1]}" if budget > 1 and context else query
 
 
@@ -839,7 +849,9 @@ def create_app(  # noqa: PLR0912, PLR0915
                 if previous is not None
                 else ()
             )
-            output = await submit_ask(payload, library, guard, history)
+            output = await submit_ask(
+                payload, library, guard, relevant_history(payload.query, history)
+            )
             if isinstance(output, JSONResponse):
                 return output
             turn_id = uuid.uuid4()
