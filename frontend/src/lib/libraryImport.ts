@@ -27,6 +27,45 @@ export const draftSchema = z.object({
 });
 export type Draft = z.infer<typeof draftSchema>;
 
+export const releaseSchema = z.object({
+  version: z.string().nullable(),
+  previous_version: z.string().nullable(),
+  generation: z.number(),
+});
+export type LibraryRelease = z.infer<typeof releaseSchema>;
+
+export const documentContentSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  version: z.string(),
+  chunks: z.array(
+    z.object({ id: z.string(), ordinal: z.number(), text: z.string(), heading: z.string() }),
+  ),
+  original_url: z.string().nullable(),
+  review_url: z.string().nullable(),
+});
+export type DocumentContent = z.infer<typeof documentContentSchema>;
+
+export const rollbackPreviewSchema = z.object({
+  current: releaseSchema,
+  files: z.array(
+    z.object({
+      id: z.string(),
+      name: z.string(),
+      action: z.enum(['added', 'updated', 'unchanged', 'removed']),
+      before_chunks: z.number(),
+      after_chunks: z.number(),
+    }),
+  ),
+});
+
+export const actionLabels = {
+  added: '新增',
+  updated: '更新',
+  unchanged: '未变化',
+  removed: '移除',
+};
+
 export const messages: Record<string, string> = {
   authentication_required: '登录已过期，请重新登录。',
   access_denied: '只有管理员可以管理知识库资料。',
@@ -111,6 +150,10 @@ export const messages: Record<string, string> = {
   stale_library_release: '知识库已切换版本，请刷新后再操作。',
   idempotency_conflict: '请求与原操作不同，请刷新版本后重试。',
   document_not_found: '当前版本没有所选资料，请刷新版本。',
+  library_version_not_found: '所选知识库版本不可用，请刷新版本。',
+  document_content_unavailable: '文件正文不完整或暂时不可用，请重试或联系管理员检查索引。',
+  original_not_found: '此版本没有可读取的原件。',
+  rollback_unavailable: '当前没有可回滚的上一版本，请刷新版本。',
   embedding_failed: '嵌入服务未返回完整结果。请检查服务后重试。',
   import_failed: '索引准备失败。请检查嵌入服务和向量数据库后重试。',
   feedback_not_found: '这条反馈在当前知识库中不可用。',

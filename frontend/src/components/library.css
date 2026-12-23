@@ -186,6 +186,105 @@
   flex-direction: column;
 }
 
+.library-content {
+  padding-top: 0;
+}
+
+.library-content-caption {
+  margin-bottom: 8px !important;
+  font-size: 12px;
+}
+
+.library-document-text {
+  max-height: 55vh;
+  overflow: auto;
+  scrollbar-gutter: stable;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 12px;
+  background: var(--surface-subtle);
+}
+
+.library-document-text h4 {
+  margin: 0 0 8px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.library-document-text section + section {
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+
+.library-document-text pre {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.8;
+}
+
+.library-original-links,
+.library-change-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-top: 10px;
+  font-size: 12px;
+}
+
+.library-content-error .button {
+  margin-top: 8px;
+}
+
+.library-content-error [role='alert'] {
+  color: var(--danger);
+}
+
+.library-rollback-workspace > .library-message h2 {
+  margin: 0;
+  font-size: 19px;
+}
+
+.library-rollback-workspace > .library-message p {
+  margin: 6px 0 0;
+}
+
+.library-comparison-grid {
+  grid-template-columns: minmax(240px, 0.8fr) minmax(0, 2fr);
+}
+
+.library-content-comparison {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+  margin-top: 14px;
+}
+
+.library-content-comparison > section {
+  min-width: 0;
+}
+
+.library-content-comparison > section > h4 {
+  margin: 0;
+  font-size: 14px;
+}
+
+.library-content-version {
+  overflow-wrap: anywhere;
+  font-size: 11px !important;
+}
+
+.library-content-absent {
+  padding: 12px;
+  margin-top: 12px !important;
+  border: 1px dashed var(--line-strong);
+  border-radius: 12px;
+}
+
 .library-segment {
   display: inline-flex;
   flex-wrap: wrap;
@@ -668,6 +767,10 @@ button.library-row:hover {
 
   .library-pane {
     min-height: 0;
+  }
+
+  .library-content-comparison {
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 

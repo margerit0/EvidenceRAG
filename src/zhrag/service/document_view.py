@@ -114,15 +114,18 @@ def document_view(
         if excerpt:
             position += f"<pre>{escape(excerpt)}</pre>"
     media = _media(path)
+    inline_href = escape(
+        original + ("&" if urlsplit(original).query else "?") + "inline=1", quote=True
+    )
     visual = ""
     if media == "application/pdf":
         page = f"#page={pages[0]}" if pages else ""
         visual = (
-            f'<p><a href="{href}?inline=1{page}">打开 PDF 原件</a></p>'
-            f'<iframe title="PDF 原件" src="{href}?inline=1{page}"></iframe>'
+            f'<p><a href="{inline_href}{page}">打开 PDF 原件</a></p>'
+            f'<iframe title="PDF 原件" src="{inline_href}{page}"></iframe>'
         )
     elif media:
-        visual = f'<img alt="原图" src="{href}?inline=1">'
+        visual = f'<img alt="原图" src="{inline_href}">'
     warnings = "".join(f"<li>{escape(message)}</li>" for message in result.get("warnings", []))
     error = row.get("error")
     if error:

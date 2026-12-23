@@ -28,7 +28,17 @@ import {
 } from 'lucide-react';
 import { z } from 'zod';
 import { ApiError } from '../lib/api';
-import { draftSchema, importRequest, messages, type Draft } from '../lib/libraryImport';
+import {
+  actionLabels,
+  draftSchema,
+  importRequest,
+  messages,
+  releaseSchema,
+  type Draft,
+  type LibraryRelease,
+} from '../lib/libraryImport';
+import { LibraryDocumentContent } from './LibraryDocumentContent';
+import { LibraryRollbackPreview } from './LibraryRollbackPreview';
 import { DirectoryIngestion } from './DirectoryIngestion';
 import { KnowledgeCorrections } from './KnowledgeCorrections';
 import {
@@ -47,11 +57,6 @@ import { Button } from './ui';
 import './library.css';
 
 const librarySchema = z.object({ id: z.string(), name: z.string() });
-const releaseSchema = z.object({
-  version: z.string().nullable(),
-  previous_version: z.string().nullable(),
-  generation: z.number(),
-});
 const statusSchema = z.object({
   current: releaseSchema,
   documents: z.array(z.object({ id: z.string(), name: z.string(), chunks: z.number() })),
@@ -59,8 +64,6 @@ const statusSchema = z.object({
   directory_ingestion: z.boolean().optional(),
   isolated: z.boolean().optional(),
 });
-
-const actionLabels = { added: '新增', updated: '更新', unchanged: '未变化', removed: '移除' };
 
 export function LibraryImportButton({ onClick }: { onClick: () => void }) {
   return (
@@ -337,7 +340,7 @@ function LibraryImportForm({ preferredLibrary }: { preferredLibrary?: string }) 
     }
   }
 
-  async function rollback() {
+  async function rollback(expected: LibraryRelease) {
     if (!status || !rollbackId || active.current) return;
     active.current = true;
     setBusy('rollback');
@@ -346,7 +349,7 @@ function LibraryImportForm({ preferredLibrary }: { preferredLibrary?: string }) 
     try {
       const receipt = await importRequest(releaseSchema, path + '/rollback', {
         method: 'POST',
-        body: { ...status.current, request_id: rollbackId },
+        body: { ...expected, request_id: rollbackId },
       });
       setNotice('已回滚到 ' + receipt.version + '。');
       refresh();
@@ -574,7 +577,18 @@ function LibraryImportForm({ preferredLibrary }: { preferredLibrary?: string }) 
           onUpload={showUpload}
         />
       )}
-      {status && current && section === 'overview' && (
+      {status && current && section === 'overview' && rollbackId && !isolated && (
+        <LibraryRollbackPreview
+          key={rollbackId}
+          path={path}
+          current={current}
+          disabled={unavailable}
+          busy={busy === 'rollback'}
+          onCancel={() => setRollbackId(undefined)}
+          onConfirm={(expected) => void rollback(expected)}
+        />
+      )}
+      {status && current && section === 'overview' && (!rollbackId || isolated) && (
         <div className="library-grid">
           <LibraryPane
             icon={Files}
@@ -668,28 +682,6 @@ function LibraryImportForm({ preferredLibrary }: { preferredLibrary?: string }) 
               <div className="library-body">
                 <LibraryStatus tone="warning">访问已隔离</LibraryStatus>
               </div>
-            ) : rollbackId ? (
-              <section className="library-rollback" aria-label="回滚预览">
-                <div className="library-body">
-                  <h3>回滚预览</h3>
-                  <p>
-                    当前版本 {current.version}，将切回 {current.previous_version}。
-                  </p>
-                  <p className="muted">确认后，新调查将使用切回的版本。</p>
-                </div>
-                <LibraryFooter>
-                  <Button
-                    variant="ghost"
-                    disabled={unavailable}
-                    onClick={() => setRollbackId(undefined)}
-                  >
-                    取消回滚
-                  </Button>
-                  <Button disabled={unavailable} onClick={() => void rollback()}>
-                    {busy === 'rollback' ? '正在回滚…' : '确认回滚'}
-                  </Button>
-                </LibraryFooter>
-              </section>
             ) : document ? (
               <>
                 <div className="library-body">
@@ -702,6 +694,14 @@ function LibraryImportForm({ preferredLibrary }: { preferredLibrary?: string }) 
                     ]}
                   />
                 </div>
+                {current.version && !statusPending && (
+                  <LibraryDocumentContent
+                    key={path + current.version + document.id}
+                    path={path}
+                    version={current.version}
+                    id={document.id}
+                  />
+                )}
                 <LibraryFooter>
                   <Button variant="ghost" onClick={() => setSelectedDocument(undefined)}>
                     查看版本
