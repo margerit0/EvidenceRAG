@@ -106,7 +106,7 @@ class _Generator:
             action = {"action": "search_docs", "query": PILOT_QUESTION}
         elif not prompt["evidence"]:
             action = {"action": "read_passage", "evidence_id": 1}
-        elif "演练班组" in prompt["question"] and "用户补充：" not in prompt["question"]:
+        elif "演练班组" in prompt["question"] and not prompt.get("supplements"):
             action = {"action": "clarify", "question": "请补充本次演练的班组。"}
         else:
             action = {"action": "answer", "answer": self._answer(prompt["evidence"])}

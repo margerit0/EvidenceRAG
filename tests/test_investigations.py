@@ -16,6 +16,7 @@ from fastapi.testclient import TestClient
 
 from conftest import LOOPBACK_ORIGIN, TEST_LIBRARY, TEST_PASSWORD, TEST_USER, PgCase
 from test_agent import ANSWER, READ, SEARCH, make_agent
+from test_agent_answer_review import feedback
 from test_service import FakeRetriever
 from zhrag.agent import AgentSettings
 from zhrag.agent_checkpoint import new_checkpoint, unpack
@@ -104,8 +105,78 @@ def test_clarify_supplement_preserves_evidence_ids_and_budget(pg_case):
     assert after["response"]["usage"]["search_calls"] == 1
     assert after["response"]["usage"]["read_calls"] == 1
     assert generator.calls[-1]["evidence"][0]["id"] == 1
-    assert "合成版本甲" in generator.calls[-1]["question"]
+    assert generator.calls[-1]["question"] == "合成问题"
+    assert generator.calls[-1]["supplements"] == [
+        {"question": CLARIFY["question"], "reply": "合成版本甲"}
+    ]
     assert after["active_seconds"] == 0
+
+
+def test_repeated_clarification_is_corrected_before_publication(pg_case):
+    goal = {"action": "clarify", "question": "希望调查什么？"}
+    detail = {"action": "clarify", "question": "天气资料要覆盖哪个时段？"}
+    store, agent, generator, executor, run_id, _ = setup(
+        pg_case, goal, goal, detail, goal, SEARCH, READ, ANSWER
+    )
+    run(store, agent, run_id)
+    first = store.get(run_id)
+    command(store, run_id, "supplement", wait_id=first["wait_id"], text="天气")
+    run(store, agent, run_id)
+    second = public_run(executor, run_id)
+    assert second["status"] == "waiting_input" and second["clarification"] == detail["question"]
+    assert second["wait_id"] != first["wait_id"]
+    assert generator.calls[2]["repeated_clarification"] is True
+    assert generator.calls[2]["supplements"] == [{"question": goal["question"], "reply": "天气"}]
+    assert [
+        event["decision"]["question"] for event in second["progress"] if event.get("decision")
+    ] == [goal["question"], detail["question"]]
+    command(store, run_id, "supplement", key="time-key", wait_id=second["wait_id"], text="去年")
+    run(store, agent, run_id)
+    assert "repeated_clarification" not in generator.calls[3]
+    assert generator.calls[4]["repeated_clarification"] is True
+    assert generator.calls[4]["supplements"] == [
+        {"question": goal["question"], "reply": "天气"},
+        {"question": detail["question"], "reply": "去年"},
+    ]
+    assert "repeated_clarification" not in generator.calls[5]
+    assert store.get(run_id)["status"] == "completed"
+
+
+def test_review_gets_full_question_after_supplement(pg_case):
+    store, agent, generator, _, run_id, _ = setup(
+        pg_case,
+        CLARIFY,
+        SEARCH,
+        READ,
+        ANSWER,
+        feedback(),
+        settings=AgentSettings(review_answers=True),
+    )
+    run(store, agent, run_id)
+    command(store, run_id, "supplement", wait_id=store.get(run_id)["wait_id"], text="甲版")
+    run(store, agent, run_id)
+    assert store.get(run_id)["status"] == "completed"
+    assert generator.calls[-1]["question"] == (
+        f"合成问题\n补充问题：{CLARIFY['question']}\n用户补充：甲版"
+    )
+
+
+@pytest.mark.parametrize(("steps", "reason"), [(2, "budget_exhausted"), (5, "invalid_action")])
+def test_repeated_clarification_retry_is_bounded(pg_case, steps, reason):
+    first = {"action": "clarify", "question": "TiDB 版本？"}
+    repeat = {"action": "clarify", "question": "ＴｉＤＢ版本?"}
+    store, agent, generator, _, run_id, _ = setup(
+        pg_case, first, repeat, first, SEARCH, settings=AgentSettings(max_steps=steps)
+    )
+    run(store, agent, run_id)
+    command(store, run_id, "supplement", wait_id=store.get(run_id)["wait_id"], text="8.1")
+    run(store, agent, run_id)
+    result = store.get(run_id)
+    assert result["reason"] == reason
+    if reason == "invalid_action":
+        assert "连续重复" in result["response"]["message"]
+    assert not result["wait_id"] and not result["clarification"]
+    assert result["response"]["usage"]["model_calls"] == len(generator.calls) == min(steps, 3)
 
 
 def test_pause_saves_returned_model_result_then_resumes_without_repeating(pg_case):
@@ -218,7 +289,8 @@ def test_create_and_command_idempotency_and_parallel_claim(pg_case):
 
 
 def test_outdated_supplement_cannot_answer_later_question(pg_case):
-    store, agent, _, _, run_id, _ = setup(pg_case, CLARIFY, CLARIFY, ANSWER)
+    target = {"action": "clarify", "question": "合成环境要升级到哪个版本？"}
+    store, agent, _, _, run_id, _ = setup(pg_case, CLARIFY, target, ANSWER)
     run(store, agent, run_id)
     first = store.get(run_id)
     command(store, run_id, "supplement", key="answer-1", wait_id=first["wait_id"], text="甲")

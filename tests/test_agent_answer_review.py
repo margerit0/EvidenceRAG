@@ -10,7 +10,7 @@ import pytest
 
 from test_agent import ABSTAIN, ANSWER, READ, SEARCH, make_agent
 from test_answering import ranked
-from zhrag.agent import AgentSettings
+from zhrag.agent import REVIEW_GUIDANCE, SYSTEM_PROMPT, AgentSettings
 from zhrag.agent_answer_review import REVIEW_PROMPT, parse_review
 from zhrag.answering import AnswerBlock, Evidence, GenerationError
 
@@ -205,7 +205,10 @@ def test_review_prompt_size_is_checked_before_its_call() -> None:
         READ,
         draft,
         feedback(),
-        settings=AgentSettings(review_answers=True, max_prompt_chars=5000),
+        # Fit ordinary decisions; the large draft should exceed the review budget.
+        settings=AgentSettings(
+            review_answers=True, max_prompt_chars=len(SYSTEM_PROMPT + REVIEW_GUIDANCE) + 1000
+        ),
     )
     result = agent.run("合成问题")
     assert result.status == "budget_exhausted" and result.model_calls == 3

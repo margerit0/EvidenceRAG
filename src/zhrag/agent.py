@@ -11,6 +11,7 @@ import json
 import math
 import re
 import time
+import unicodedata
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from typing import Literal, Protocol
@@ -63,6 +64,20 @@ The answer value is an object, not a string containing JSON. answerable is a JSO
 boolean, blocks is an array, and citations contains integers, not strings. Do not
 add fields, Markdown fences or prose outside the action. For clarify use the
 top-level question field; never put a follow-up question inside answer.blocks.
+
+理解调查意图时，结合原始问题和按时间排列的 supplements。每条记录的 question
+是你之前的提问，reply 是用户的回答。哪怕只答了一个词，也要用它补全或修正目标。
+目标明确就检索，简短的概述请求也可以直接查。只有操作取决于版本时才需要确认版本。
+用户单独询问身份或能提供哪些帮助、尚未给出主题时，必须在同一次 clarify 中
+先简短回答用户的能力问题，再顺势询问调查目标。能力范围是检索文档、阅读段落和引用证据作答。
+介绍能力无需查证，收到补充后不要重复介绍。
+目标仍不明确时用 clarify，以自然简洁的中文只问一个会影响检索的问题。已有主题时，
+想一想这个主题下哪些需求会查不同的资料，用贴合语境的具体选项帮助用户区分，
+或直接询问缺少的关键条件。不要只把主题填进笼统的追问，也不要要求用户使用技术术语。
+不要假定用户的意图或暗示能获取实时数据。不要因任务不清而拒答。
+若 repeated_clarification 为 true，上次追问与历史重复。重新判断现有信息是否足以
+检索，仍有必要才追问尚未解决的细节，不得换个说法重问已回答的问题。
+
 Search returns candidate IDs and truncated previews, NOT citable evidence. Read
 selected passages to see complete evidence. Only cite IDs present in evidence.
 Each factual claim must be supported by its cited passage; valid IDs alone do not
@@ -83,8 +98,13 @@ decisive missing fact. Listing conditional alternatives is not a substitute for
 that question. Do not assume the branch or ask for facts already supplied. General
 requests to explain or compare documented alternatives do not require clarification.
 If another aspect lacks evidence, use a different targeted search. Do not repeat
-identical searches or reads. Abstain if documents cannot support an answer. Keep
-simple questions short; stop once evidence suffices. Respect remaining budgets.
+identical searches or reads. A named subject with an explicit question is a clear
+task even if no documents match. Search and read relevant candidates, then abstain
+if the available documents cannot support the answer. Missing evidence alone is
+not a reason to clarify: do not ask the user to identify an already named subject
+or supply documents merely because searches found no support. Clarify missing
+tasks or decisive environment facts instead. Keep simple questions short; stop
+once evidence suffices. Respect remaining budgets.
 """
 REVIEW_GUIDANCE = """
 Answers are drafts until a separate evidence review accepts them. Reserve at least
@@ -279,6 +299,11 @@ def parse_action(raw: str) -> dict[str, object]:
         raise ValueError("invalid_action") from None
 
 
+def _clarification_key(question: str) -> str:
+    normalized = unicodedata.normalize("NFKC", question).casefold()
+    return "".join(normalized.split()).rstrip("?!。.…")
+
+
 @dataclass(slots=True)
 class _Run:
     question: str
@@ -303,6 +328,16 @@ class _Run:
     defer_actions: bool = False
     action: dict[str, object] | None = None
     source_key: str | None = None
+    supplements: tuple[dict[str, str], ...] = ()
+    repeated_clarification: bool = False
+
+    @property
+    def full_question(self) -> str:
+        """Preserve the question format used by planning and answer review."""
+        return self.question + "".join(
+            f"\n补充问题：{item['question']}\n用户补充：{item['reply']}"
+            for item in self.supplements
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -365,7 +400,7 @@ class DocumentAgent:
 
     def _prompt(self, state: _Run) -> str:
         payload: dict[str, object] = {
-            "question": state.question,
+            "question": state.full_question if self.settings.plan_investigation else state.question,
             "searched_queries": sorted(state.searches),
             "candidates": [
                 _prompt_passage(key, row, preview=True) for key, row in state.candidates.items()
@@ -387,6 +422,10 @@ class DocumentAgent:
                 "reads": self.settings.max_reads - state.read_calls,
             },
         }
+        if state.supplements and not self.settings.plan_investigation:
+            payload["supplements"] = state.supplements
+            if state.repeated_clarification:
+                payload["repeated_clarification"] = True
         if state.review_feedback is not None:
             payload["answer_review"] = state.review_feedback
         if state.plan is not None:
@@ -621,10 +660,10 @@ class DocumentAgent:
     def _next_prompt(self, state: _Run) -> tuple[str, str]:
         if state.pending_answer is not None:
             return REVIEW_PROMPT, review_prompt(
-                state.question, state.pending_answer, tuple(state.evidence.values())
+                state.full_question, state.pending_answer, tuple(state.evidence.values())
             )
         if self.settings.plan_investigation and state.plan is None:
-            return PLAN_PROMPT, _json({"question": state.question})
+            return PLAN_PROMPT, _json({"question": state.full_question})
         return self._system_prompt, self._prompt(state)
 
     def _handle_reply(self, state: _Run, raw: str, *, reviewing: bool) -> AgentOutcome | None:
@@ -636,13 +675,23 @@ class DocumentAgent:
             action = parse_action(raw)
         except ValueError:
             return self._outcome(state, "invalid_action")
+        if action["action"] == "clarify" and state.supplements:
+            key = _clarification_key(str(action["question"]))
+            if any(_clarification_key(item["question"]) == key for item in state.supplements):
+                # Reject before the UI observes a decision or a new wait is created.
+                self._event(state, "decide", "repeated_clarification")
+                if state.repeated_clarification:
+                    return self._outcome(state, "invalid_action")
+                state.repeated_clarification = True
+                return None
+        state.repeated_clarification = False
         self._observe_decision(state, action)
         return self._dispatch(state, action)
 
     def _planned_reply(self, state: _Run, raw: str) -> AgentOutcome | None:
         if state.plan is None:
             try:
-                state.plan = parse_plan(raw, state.question)
+                state.plan = parse_plan(raw, state.full_question)
             except PlanningValidationError as exc:
                 self._planning_event(state, "invalid_plan", initial=True, error_code=exc.reason)
                 return self._outcome(state, "invalid_action")

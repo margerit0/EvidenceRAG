@@ -13,6 +13,13 @@ const pending: Invocation = {
 };
 
 describe('decision availability', () => {
+  it('explains why a repeated question was withheld', () => {
+    const call = { ...pending, end: 1, outcome: 'repeated_clarification' };
+    expect(renderToStaticMarkup(<DecisionDetails call={call} running />)).toContain(
+      '已跳过重复追问',
+    );
+  });
+
   it('distinguishes waiting, interrupted, failed, and legacy records', () => {
     expect(renderToStaticMarkup(<DecisionDetails call={pending} running />)).toContain(
       '正在生成决策',

@@ -8,7 +8,7 @@ import pytest
 
 from test_answering import ranked
 from test_service import FakeRetriever
-from zhrag.agent import AgentSettings, DocumentAgent, parse_action
+from zhrag.agent import SYSTEM_PROMPT, AgentSettings, DocumentAgent, parse_action
 from zhrag.answering import GenerationError
 from zhrag.retrieval.online import OnlineRetrievalResult
 
@@ -263,8 +263,13 @@ def test_prompt_budgets_checked_before_paid_call(settings: AgentSettings) -> Non
 
 
 def test_complete_oversized_passage_is_not_opened() -> None:
+    # Allow tool history while testing the passage limit, independent of prompt edits.
     agent, generator = make_agent(
-        SEARCH, READ, ABSTAIN, fake=FakeRetriever(), settings=AgentSettings(max_prompt_chars=5000)
+        SEARCH,
+        READ,
+        ABSTAIN,
+        fake=FakeRetriever(),
+        settings=AgentSettings(max_prompt_chars=len(SYSTEM_PROMPT) + 2000),
     )
     outcome = agent.run("q")
     assert not outcome.evidence and outcome.status == "insufficient_evidence"

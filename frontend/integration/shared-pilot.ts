@@ -57,7 +57,12 @@ type ProviderInputs = {
   model: string[];
   held: number;
 };
-type Prompt = { question: string; evidence: { text: string }[]; candidates?: unknown[] };
+type Prompt = {
+  question: string;
+  supplements?: { reply: string }[];
+  evidence: { text: string }[];
+  candidates?: unknown[];
+};
 
 function modelReply(prompt: Prompt) {
   if (prompt.candidates && !prompt.candidates.length) {
@@ -69,7 +74,7 @@ function modelReply(prompt: Prompt) {
   if (
     prompt.candidates &&
     prompt.question.includes('演练班组') &&
-    !prompt.question.includes('继续原版')
+    !prompt.supplements?.some(({ reply }) => reply.includes('继续原版'))
   ) {
     return { action: 'clarify', question: '请补充本次演练的班组。' };
   }

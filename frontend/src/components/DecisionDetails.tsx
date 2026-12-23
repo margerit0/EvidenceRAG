@@ -43,6 +43,8 @@ export function DecisionDetails({ call, running }: { call: Invocation; running: 
           {decision.action === 'answer' && <p>提交回答，进入答案与引用校验。</p>}
           {decision.action === 'abstain' && <p>结束本次调查，不生成答案。</p>}
         </>
+      ) : call.outcome === 'repeated_clarification' ? (
+        <p>已跳过重复追问，保留此前的补充信息。</p>
       ) : (
         <p>
           {call.end === undefined

@@ -373,7 +373,9 @@ def test_incomplete_coverage_cannot_add_calls_beyond_original_budget() -> None:
     assert result.model_calls == 4 and len(generator.actions) == 1
 
 
-def test_disabled_planning_preserves_5814e5f_profile_and_original_path() -> None:
+def test_disabled_planning_uses_normal_prompt_and_binds_its_changes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     agent, generator = make_agent(
         SEARCH,
         READ,
@@ -382,14 +384,20 @@ def test_disabled_planning_preserves_5814e5f_profile_and_original_path() -> None
             "answer": {"answerable": True, "blocks": [{"text": "合成", "citations": [1]}]},
         },
     )
+    normal_profile = agent.profile_fingerprint
     assert (
-        agent.profile_fingerprint
-        == "57acea1d6a51814cce0008cf5ea05132fc1ff5826cf14f955fd8951ce2b3964c"
+        normal_profile
+        == replace(agent, settings=AgentSettings(plan_investigation=False)).profile_fingerprint
     )
     result = agent.run("q")
     assert result.status == "answered" and result.model_calls == 3
     assert "plan" not in generator.calls[0]
     assert not any(isinstance(e, PlanningEvent) for e in result.events)
+    planned = replace(agent, settings=AgentSettings(plan_investigation=True))
+    planned_profile = planned.profile_fingerprint
+    monkeypatch.setattr("zhrag.agent.SYSTEM_PROMPT", agent._system_prompt + "\n合成提示词修订。")
+    assert agent.profile_fingerprint != normal_profile
+    assert planned.profile_fingerprint == planned_profile
 
 
 def test_planning_and_answer_review_both_apply_without_hidden_calls() -> None:

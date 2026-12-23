@@ -63,9 +63,16 @@ def outcome_response(outcome: AgentOutcome, model: str) -> dict[str, Any]:
                 ),
             }
         )
+    message = AGENT_MESSAGES[outcome.status]
+    if (
+        outcome.status == "invalid_action"
+        and len(outcome.events) >= 2
+        and outcome.events[-2].outcome == "repeated_clarification"
+    ):
+        message = "模型连续重复已回答的问题，调查已停止。"
     return {
         "status": outcome.status,
-        "message": AGENT_MESSAGES[outcome.status],
+        "message": message,
         "blocks": [asdict(block) for block in outcome.blocks],
         "sources": sources,
         "clarification": outcome.clarification,
@@ -116,13 +123,9 @@ class BoundaryExecution:
         if len(supplements) > self.cp["supplements_applied"]:
             # Facts changed: rebuild the bounded plan/assessment, retaining all
             # evidence IDs, prior observations and cumulative budgets.
-            self.state.question = (
-                row["query"]
-                + "\n"
-                + "\n".join(
-                    f"补充问题：{item['question']}\n用户补充：{item['text']}"
-                    for item in supplements
-                )
+            self.state.question = row["query"]
+            self.state.supplements = tuple(
+                {"question": item["question"], "reply": item["text"]} for item in supplements
             )
             self.state.plan = None
             self.state.assessment = None

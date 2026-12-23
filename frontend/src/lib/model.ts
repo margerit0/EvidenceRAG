@@ -174,7 +174,7 @@ export const statusLabels: Record<string, string> = {
   generation_failed: '模型调用失败',
   generation_timeout: '模型调用超时',
   retrieval_failed: '文档检索失败',
-  invalid_action: '动作格式无效',
+  invalid_action: '模型动作无效',
   invalid_answer: '答案校验失败',
   agent_unavailable: '调查服务未启用',
   service_busy: '服务繁忙',

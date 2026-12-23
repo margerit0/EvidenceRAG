@@ -89,7 +89,7 @@ class DemoGenerator:
             action = {"action": "search_docs", "query": "星桥 版本准备"}
         elif not evidence:
             action = {"action": "read_passage", "evidence_id": 1}
-        elif "用户补充：" not in prompt["question"]:
+        elif not prompt.get("supplements"):
             action = {
                 "action": "clarify",
                 "question": "请补充星桥集群的当前版本与目标版本（演示可填：甲版升级到乙版）。",
