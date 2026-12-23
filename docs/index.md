@@ -30,5 +30,5 @@
 - [调查协议](agent.md) · [答案复核](agent-answer-review.md) · [恢复机制](resumable-investigations.md) · [问答接口](answering.md)
 - [工作台开发](frontend.md) · [演示指南](workbench-demo.md)
 - [身份与审计](identity-access-audit-p0.md) · [共享部署](managed-pilot-deployment.md)
-- [试点接入](knowledge-ingestion-pilot-operations.md) · [资料管理](web-library-import.md) · [发布回滚](controlled-library-releases.md)
+- [试点接入](knowledge-ingestion-pilot-operations.md) · [资料管理](web-library-import.md) · [文件正文与回滚对照](web-library-import.md#文件正文与回滚对照) · [发布回滚](controlled-library-releases.md)
 - [嵌入与重排](development/providers.md) · [Milvus 本地验证](development/milvus.md) · [本地产物与文档同步](development/local-artifacts.md)

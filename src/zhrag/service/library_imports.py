@@ -22,6 +22,7 @@ from zhrag.library_imports import (
 )
 from zhrag.library_releases import ReleaseState
 from zhrag.service.access import correlation, principal
+from zhrag.service.library_documents import install_library_documents
 
 if TYPE_CHECKING:
     from zhrag.directory_ingestion import DirectoryIngestion
@@ -141,6 +142,8 @@ def install_library_imports(
         from zhrag.service.directory_ingestion import install_directory_ingestion  # noqa: PLC0415
 
         install_directory_ingestion(app, directories, imports, libraries, prepare_draft)
+
+    install_library_documents(app, imports, directories, check)
 
     from zhrag.service.knowledge_corrections import install_knowledge_corrections  # noqa: PLC0415
 
