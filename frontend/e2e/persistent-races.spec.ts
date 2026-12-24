@@ -155,3 +155,47 @@ test('a pending real command keeps the mode and subscription attached', async ({
   await expect(page.locator('.answer-status')).toContainText('正在恢复');
   await expect(page.getByRole('combobox', { name: '运行模式' })).toBeDisabled();
 });
+
+test('a later wait replaces the active preview and keeps the previous reply in history', async ({
+  page,
+}) => {
+  const run = resumableDemo('later-wait', '合成升级').durable!;
+  await connect(page, run);
+  await page.route('**/api/investigations', (route) =>
+    route.fulfill({ json: { runs: [{ ...run, id: run.run_id }] } }),
+  );
+  const nextQuestion = '演练时出现什么提示？';
+  await page.route(`**/api/investigations/${run.run_id}/supplement`, (route) => {
+    const { wait_id, text } = route.request().postDataJSON();
+    expect(wait_id).toBe(run.wait_id);
+    expect(text).toBe('  甲到乙  ');
+    run.supplements.push({
+      wait_id,
+      text,
+      question: run.clarification,
+      clarification_preview: run.response.clarification_preview,
+    });
+    run.version++;
+    run.cursor++;
+    run.wait_id = 'second-wait';
+    run.clarification = run.response.clarification = nextQuestion;
+    run.response.clarification_preview = [
+      { label: '回退演练', summary: '<b>合成提示</b>', candidate_ids: [2] },
+    ];
+    return route.fulfill({ json: run });
+  });
+  await page.goto('/workbench/');
+  const form = page.locator('.investigation-controls form');
+  await expect(form).toContainText('版本准备');
+  await form.getByRole('textbox').fill('  甲到乙  ');
+  await form.getByRole('button').click();
+  await expect(form.locator('label')).toHaveText(nextQuestion);
+  await expect(form.getByRole('textbox')).toHaveValue('');
+  await expect(form).toContainText('<b>合成提示</b>');
+  await expect(form).not.toContainText('版本准备');
+  const history = page.locator('.supplement-history');
+  await history.locator('summary').click();
+  await expect(history).toContainText('版本准备');
+  await expect(history).toContainText('甲到乙');
+  await expect(history).not.toContainText('回退演练');
+});

@@ -88,7 +88,7 @@ def test_legacy_argument_alias_selects_only_the_detailed_doc(name: str, tmp_path
     assert not hasattr(args, "readme")
 
 
-def test_readme_keeps_summary_regions_and_two_balanced_diagrams() -> None:
+def test_readme_keeps_summary_regions_and_three_balanced_diagrams() -> None:
     readme = read_text(ROOT / "README.md")
     evaluation = read_text(ROOT / "docs" / "evaluation.md")
     for marker in ("TIDB-EVAL-SUMMARY", "M8-README-HEADLINE", "QUALITY-GATE-STATUS"):
@@ -107,7 +107,7 @@ def test_readme_keeps_summary_regions_and_two_balanced_diagrams() -> None:
         assert f"<!-- BEGIN {marker} -->" not in readme
         assert evaluation.count(f"<!-- BEGIN {marker} -->") == 1
         assert evaluation.count(f"<!-- END {marker} -->") == 1
-    assert readme.count("```mermaid\n") == 2
+    assert readme.count("```mermaid\n") == 3
     assert sum(line.startswith("```") for line in readme.splitlines()) % 2 == 0
     assert "docs/README.legacy.md" not in readme
     for doc in (readme, evaluation):

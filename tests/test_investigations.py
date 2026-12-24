@@ -15,7 +15,17 @@ import pytest
 from fastapi.testclient import TestClient
 
 from conftest import LOOPBACK_ORIGIN, TEST_LIBRARY, TEST_PASSWORD, TEST_USER, PgCase
-from test_agent import ANSWER, READ, SEARCH, make_agent
+from test_agent import (
+    ANSWER,
+    ASK_TYPE,
+    DIRECTIONS,
+    GUIDE,
+    PREVIEW,
+    READ,
+    SEARCH,
+    PasswordRetriever,
+    make_agent,
+)
 from test_agent_answer_review import feedback
 from test_service import FakeRetriever
 from zhrag.agent import AgentSettings
@@ -31,7 +41,11 @@ from zhrag.service.access import LibraryRuntime, SharedService
 from zhrag.service.app import _AdmissionGate, create_app
 from zhrag.service.investigations import public_run
 
-CLARIFY = {"action": "clarify", "question": "合成环境使用哪个版本？"}
+CLARIFY = {
+    "action": "clarify",
+    "clarification_preview": PREVIEW,
+    "question": "合成环境使用哪个版本？",
+}
 
 
 class Clock:
@@ -107,16 +121,20 @@ def test_clarify_supplement_preserves_evidence_ids_and_budget(pg_case):
     assert generator.calls[-1]["evidence"][0]["id"] == 1
     assert generator.calls[-1]["question"] == "合成问题"
     assert generator.calls[-1]["supplements"] == [
-        {"question": CLARIFY["question"], "reply": "合成版本甲"}
+        {"question": CLARIFY["question"], "reply": "合成版本甲", "clarification_preview": PREVIEW}
     ]
     assert after["active_seconds"] == 0
 
 
 def test_repeated_clarification_is_corrected_before_publication(pg_case):
     goal = {"action": "clarify", "question": "希望调查什么？"}
-    detail = {"action": "clarify", "question": "天气资料要覆盖哪个时段？"}
+    detail = {
+        "action": "clarify",
+        "clarification_preview": PREVIEW,
+        "question": "天气资料要覆盖哪个时段？",
+    }
     store, agent, generator, executor, run_id, _ = setup(
-        pg_case, goal, goal, detail, goal, SEARCH, READ, ANSWER
+        pg_case, GUIDE, goal, SEARCH, detail, goal, READ, ANSWER
     )
     run(store, agent, run_id)
     first = store.get(run_id)
@@ -128,24 +146,26 @@ def test_repeated_clarification_is_corrected_before_publication(pg_case):
     assert generator.calls[2]["repeated_clarification"] is True
     assert generator.calls[2]["supplements"] == [{"question": goal["question"], "reply": "天气"}]
     assert [
-        event["decision"]["question"] for event in second["progress"] if event.get("decision")
+        event["decision"]["question"]
+        for event in second["progress"]
+        if event.get("decision") and event["decision"]["action"] == "clarify"
     ] == [goal["question"], detail["question"]]
     command(store, run_id, "supplement", key="time-key", wait_id=second["wait_id"], text="去年")
     run(store, agent, run_id)
-    assert "repeated_clarification" not in generator.calls[3]
-    assert generator.calls[4]["repeated_clarification"] is True
-    assert generator.calls[4]["supplements"] == [
+    assert "repeated_clarification" not in generator.calls[4]
+    assert generator.calls[5]["repeated_clarification"] is True
+    assert generator.calls[5]["supplements"] == [
         {"question": goal["question"], "reply": "天气"},
-        {"question": detail["question"], "reply": "去年"},
+        {"question": detail["question"], "reply": "去年", "clarification_preview": PREVIEW},
     ]
-    assert "repeated_clarification" not in generator.calls[5]
+    assert "repeated_clarification" not in generator.calls[6]
     assert store.get(run_id)["status"] == "completed"
 
 
 def test_review_gets_full_question_after_supplement(pg_case):
     store, agent, generator, _, run_id, _ = setup(
         pg_case,
-        CLARIFY,
+        GUIDE,
         SEARCH,
         READ,
         ANSWER,
@@ -157,7 +177,7 @@ def test_review_gets_full_question_after_supplement(pg_case):
     run(store, agent, run_id)
     assert store.get(run_id)["status"] == "completed"
     assert generator.calls[-1]["question"] == (
-        f"合成问题\n补充问题：{CLARIFY['question']}\n用户补充：甲版"
+        f"合成问题\n补充问题：{GUIDE['question']}\n用户补充：甲版"
     )
 
 
@@ -166,7 +186,12 @@ def test_repeated_clarification_retry_is_bounded(pg_case, steps, reason):
     first = {"action": "clarify", "question": "TiDB 版本？"}
     repeat = {"action": "clarify", "question": "ＴｉＤＢ版本?"}
     store, agent, generator, _, run_id, _ = setup(
-        pg_case, first, repeat, first, SEARCH, settings=AgentSettings(max_steps=steps)
+        pg_case,
+        {**first, "intent": "missing_topic"},
+        repeat,
+        first,
+        SEARCH,
+        settings=AgentSettings(max_steps=steps),
     )
     run(store, agent, run_id)
     command(store, run_id, "supplement", wait_id=store.get(run_id)["wait_id"], text="8.1")
@@ -289,8 +314,13 @@ def test_create_and_command_idempotency_and_parallel_claim(pg_case):
 
 
 def test_outdated_supplement_cannot_answer_later_question(pg_case):
-    target = {"action": "clarify", "question": "合成环境要升级到哪个版本？"}
-    store, agent, _, _, run_id, _ = setup(pg_case, CLARIFY, target, ANSWER)
+    target = {
+        "action": "clarify",
+        "reuse_candidate_ids": [1],
+        "clarification_preview": PREVIEW,
+        "question": "合成环境要升级到哪个版本？",
+    }
+    store, agent, _, _, run_id, _ = setup(pg_case, SEARCH, CLARIFY, target, ANSWER)
     run(store, agent, run_id)
     first = store.get(run_id)
     command(store, run_id, "supplement", key="answer-1", wait_id=first["wait_id"], text="甲")
@@ -308,10 +338,13 @@ def test_outdated_supplement_cannot_answer_later_question(pg_case):
         text="甲",
     )
     assert store.get(run_id)["status"] == "waiting_input"
+    assert store.get(run_id)["response"] == second["response"]
+    assert store.get(run_id)["wait_id"] == second["wait_id"]
+    assert len(second["supplements"]) == 1
 
 
 def test_cancel_while_blocking_retains_gate_and_discards_answer(pg_case):
-    store, _agent, generator, executor, run_id, _ = setup(pg_case, CLARIFY)
+    store, _agent, generator, executor, run_id, _ = setup(pg_case, GUIDE)
     entered, release = threading.Event(), threading.Event()
     original = generator.generate
 
@@ -366,7 +399,7 @@ def test_mismatching_model_or_snapshot_blocks_resume(pg_case, changed):
 
 def test_total_step_and_token_budget_cannot_be_reset_by_supplement(pg_case):
     store, agent, generator, _, run_id, _ = setup(
-        pg_case, CLARIFY, ANSWER, settings=AgentSettings(max_steps=1)
+        pg_case, GUIDE, ANSWER, settings=AgentSettings(max_steps=1)
     )
     run(store, agent, run_id)
     before = store.get(run_id)
@@ -379,7 +412,7 @@ def test_total_step_and_token_budget_cannot_be_reset_by_supplement(pg_case):
 
 def test_active_time_is_cumulative_and_waiting_time_is_excluded(pg_case):
     store, agent, generator, _, run_id, clock = setup(
-        pg_case, CLARIFY, CLARIFY, settings=AgentSettings(max_seconds=5)
+        pg_case, GUIDE, GUIDE, settings=AgentSettings(max_seconds=5)
     )
     original = generator.generate
 
@@ -455,13 +488,16 @@ def test_real_app_recreation_restore_history_supplement_and_sse_cursor(pg_case):
     with TestClient(app2) as client:
         login(client)
         restored = client.get(f"/api/investigations/{run_id}").json()
+        assert restored["wait_id"] == first["wait_id"]
+        assert restored["response"]["clarification_preview"] == PREVIEW
+        assert restored["response"]["usage"] == first["response"]["usage"]
         assert restored["progress"] == first["progress"]
         assert restored["response"]["sources"] == first["response"]["sources"]
         command_payload = {
             "request_id": "supplement-key",
             "version": restored["version"],
             "wait_id": restored["wait_id"],
-            "text": "甲",
+            "text": "  甲  ",
         }
         assert (
             client.post(
@@ -471,6 +507,7 @@ def test_real_app_recreation_restore_history_supplement_and_sse_cursor(pg_case):
         )
         final = wait_status(client, run_id, "completed")
         assert len(second_model.calls) == 1
+        assert final["supplements"][0]["text"] == "  甲  "
         events = client.get(f"/api/investigations/{run_id}/events").json()["events"]
         assert [e["seq"] for e in events] == list(range(1, len(events) + 1))
         stream = client.get(f"/api/investigations/{run_id}/stream?after={first['cursor']}")
@@ -665,7 +702,7 @@ def test_pause_during_review_keeps_draft_and_saved_review_result(pg_case):
 def test_total_prompt_budget_stays_spent_across_wait(pg_case):
     # Two calls each fit the per-call budget but not this cumulative budget.
     store, agent, generator, _, run_id, _ = setup(
-        pg_case, CLARIFY, CLARIFY, settings=AgentSettings(max_total_prompt_tokens=1800)
+        pg_case, GUIDE, GUIDE, settings=AgentSettings(max_total_prompt_tokens=1100)
     )
     run(store, agent, run_id)
     row = store.get(run_id)
@@ -759,7 +796,7 @@ def test_cancelling_waiting_run_keeps_evidence_but_removes_stale_question(pg_cas
 
 @pytest.mark.parametrize("failure", ["construct", "start", "cancel_during_start"])
 def test_worker_start_failure_releases_slot_and_preserves_checkpoint(pg_case, monkeypatch, failure):
-    store, _, generator, executor, run_id, clock = setup(pg_case, CLARIFY)
+    store, _, generator, executor, run_id, clock = setup(pg_case, GUIDE)
     checkpoint = store.get(run_id)["checkpoint"]
 
     def fail(*args, **kwargs):
@@ -800,7 +837,7 @@ def test_worker_start_failure_releases_slot_and_preserves_checkpoint(pg_case, mo
 
 
 def test_dead_worker_is_not_renewed_and_unknown_call_is_not_retried(pg_case):
-    store, agent, generator, executor, run_id, clock = setup(pg_case, CLARIFY)
+    store, agent, generator, executor, run_id, clock = setup(pg_case, GUIDE)
     epoch = store.claim(
         run_id, executor.owner, agent.profile_fingerprint, executor.profiles[TEST_LIBRARY].snapshot
     )
@@ -822,7 +859,7 @@ def test_dead_worker_is_not_renewed_and_unknown_call_is_not_retried(pg_case):
 
 
 def test_start_failure_cleanup_cannot_overwrite_replacement_epoch(pg_case, monkeypatch):
-    store, agent, _, executor, run_id, clock = setup(pg_case, CLARIFY)
+    store, agent, _, executor, run_id, clock = setup(pg_case, GUIDE)
 
     def fail_after_takeover(_thread):
         clock.now += 16
@@ -848,7 +885,7 @@ def test_start_failure_cleanup_cannot_overwrite_replacement_epoch(pg_case, monke
 def test_shutdown_preserves_returned_result_and_bounds_blocking_worker(
     pg_case, finish_before_close
 ):
-    store, _, generator, executor, run_id, _ = setup(pg_case, CLARIFY)
+    store, _, generator, executor, run_id, _ = setup(pg_case, GUIDE)
     entered, release = threading.Event(), threading.Event()
     original = generator.generate
 
@@ -879,3 +916,177 @@ def test_shutdown_preserves_returned_result_and_bounds_blocking_worker(
     row = store.get(run_id)
     assert row["status"] == "paused" and row["reason"] == "service_shutdown"
     assert row["checkpoint"]["phase"] == "model_result" and len(generator.calls) == 1
+
+
+def test_old_checkpoint_can_be_read_without_adaptive_fields():
+    cp = new_checkpoint("合成问题")
+    for key in (
+        "intent",
+        "intent_turn",
+        "current_candidates",
+        "current_successes",
+        "current_searches",
+        "correction_pending",
+    ):
+        del cp["state"]["fields"][key]
+    state = unpack(cp["state"])
+    assert state.intent is None and not state.current_candidates
+    state.supplements = ({"question": "查什么？", "reply": "天气"},)
+    assert state.full_question == "合成问题\n补充问题：查什么？\n用户补充：天气"
+
+
+@pytest.mark.parametrize("reply", ["第二个", "所有", "我也不知道"])
+def test_preview_order_survives_wait_and_binds_review_without_new_search(pg_case, reply):
+    ids = (2,) if reply == "第二个" else (1, 2)
+    reads = [{"action": "read_passage", "evidence_id": i} for i in ids]
+    reads[0]["intent"] = "open" if reply == "第二个" else "proceed"
+    answer = {
+        "action": "answer",
+        "answer": {"answerable": True, "blocks": [{"text": "合成结论", "citations": list(ids)}]},
+    }
+    store, agent, generator, executor, run_id, clock = setup(
+        pg_case,
+        SEARCH,
+        ASK_TYPE,
+        *reads,
+        answer,
+        feedback(ids=ids),
+        settings=AgentSettings(review_answers=True),
+    )
+    retriever = PasswordRetriever()
+    agent = replace(agent, retriever=retriever)
+    run(store, agent, run_id)
+    waiting = public_run(executor, run_id)
+    assert waiting["response"]["clarification_preview"] == DIRECTIONS
+    assert waiting["response"]["sources"] == waiting["response"]["blocks"] == []
+    restored = InvestigationStore(store.database, clock=clock)
+    pending = restored.get(run_id)
+    assert pending["wait_id"] == waiting["wait_id"]
+    assert pending["response"]["clarification_preview"] == DIRECTIONS
+    assert len(generator.calls) == 2
+    for _ in range(2):
+        restored.command(
+            run_id,
+            "answer-key",
+            "supplement",
+            version=pending["version"],
+            wait_id=pending["wait_id"],
+            text=reply,
+        )
+    row = restored.get(run_id)
+    assert row["response"] is None and row["wait_id"] is None
+    assert row["supplements"] == [
+        {
+            "text": reply,
+            "question": ASK_TYPE["question"],
+            "wait_id": pending["wait_id"],
+            "clarification_preview": DIRECTIONS,
+        }
+    ]
+    run(restored, agent, run_id)
+    done = restored.get(run_id)
+    assert done["status"] == "completed"
+    assert "clarification_preview" not in done["response"]
+    assert done["response"]["blocks"][0]["citations"] == list(ids)
+    assert retriever.queries == ["first"]
+    assert done["response"]["usage"]["model_calls"] == 4 + len(ids)
+    assert (
+        done["response"]["usage"]["prompt_estimated_tokens"]
+        > waiting["response"]["usage"]["prompt_estimated_tokens"]
+    )
+    assert generator.calls[2]["supplements"][0]["clarification_preview"] == DIRECTIONS
+    assert "intent" not in generator.calls[2]
+    question = generator.calls[-1]["question"]
+    assert (
+        question.index("1. 登录口令")
+        < question.index("2. 动态口令")
+        < question.index("用户补充：" + reply)
+    )
+
+
+@pytest.mark.parametrize("id_to_show", [1, 2])
+def test_new_scope_cannot_relabel_old_results_as_new_matches(pg_case, id_to_show):
+    next_question = {
+        "action": "clarify",
+        "question": "实际报错是什么？",
+        "clarification_preview": [{**PREVIEW[0], "candidate_ids": [id_to_show]}],
+    }
+    store, agent, generator, _, run_id, _ = setup(
+        pg_case, SEARCH, READ, CLARIFY, {"action": "search_docs", "query": "新系统"}, next_question
+    )
+    run(store, agent, run_id)
+    first = store.get(run_id)
+    command(store, run_id, "supplement", wait_id=first["wait_id"], text="新系统")
+    run(store, agent, run_id)
+    result = store.get(run_id)
+    assert result["response"]["usage"]["search_calls"] == 2
+    assert generator.calls[-1]["evidence"][0]["id"] == 1
+    if id_to_show == 1:
+        assert result["reason"] == "invalid_action" and not result["wait_id"]
+        assert next_question["question"] not in repr(result["response"])
+    else:
+        assert result["status"] == "waiting_input"
+        assert result["response"]["clarification_preview"] == next_question["clarification_preview"]
+
+
+def test_reordered_preview_does_not_make_an_answered_question_new(pg_case):
+    repeat = {**ASK_TYPE, "reuse_candidate_ids": [1, 2], "clarification_preview": DIRECTIONS[::-1]}
+    store, agent, generator, _, run_id, _ = setup(pg_case, SEARCH, ASK_TYPE, repeat, READ, ANSWER)
+    agent = replace(agent, retriever=PasswordRetriever())
+    run(store, agent, run_id)
+    command(store, run_id, "supplement", wait_id=store.get(run_id)["wait_id"], text="登录口令")
+    run(store, agent, run_id)
+    assert generator.calls[3]["repeated_clarification"]
+    assert store.get(run_id)["status"] == "completed"
+
+
+def test_replay_preserves_proceed_after_a_blocked_question(pg_case):
+    store, agent, generator, executor, run_id, clock = setup(
+        pg_case, {**SEARCH, "intent": "proceed"}, CLARIFY, READ, ANSWER
+    )
+
+    def crash(point):
+        if point == "before_decision" and len(generator.calls) == 2:
+            raise Crash()
+
+    with pytest.raises(Crash):
+        run(store, agent, run_id, fault=crash)
+    clock.now += 16
+    store.recover()
+    command(store, run_id, "resume")
+    run(store, agent, run_id, owner="replacement")
+    final = public_run(executor, run_id)
+    assert generator.calls[2]["intent"] == "proceed"
+    assert final["status"] == "completed" and not final["wait_id"]
+    assert final["response"]["usage"]["search_calls"] == 1
+    assert CLARIFY["question"] not in repr(final)
+
+
+def test_incompatible_deployment_does_not_consume_wait(pg_case):
+    app, _ = make_app(pg_case, SEARCH, CLARIFY)
+    with TestClient(app) as client:
+        login(client)
+        run_id = client.post(
+            "/api/investigations",
+            json={"request_id": "initial-request", "query": "合成问题", "library_id": TEST_LIBRARY},
+        ).json()["run_id"]
+        waiting = wait_status(client, run_id, "waiting_input")
+    newer, generator = make_app(pg_case, ANSWER)
+    generator.profile_fingerprint = "b" * 64
+    with TestClient(newer) as client:
+        login(client)
+        url = f"/api/investigations/{run_id}"
+        result = client.post(
+            url + "/supplement",
+            json={
+                "request_id": "incompatible",
+                "version": waiting["version"],
+                "wait_id": waiting["wait_id"],
+                "text": "所有",
+            },
+        )
+        assert result.status_code == 409 and result.json()["code"] == "snapshot_or_model_mismatch"
+        restored = client.get(url).json()
+        assert restored["wait_id"] == waiting["wait_id"]
+        assert restored["response"] == waiting["response"]
+        assert restored["supplements"] == [] and not generator.calls

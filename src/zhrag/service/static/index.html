@@ -463,6 +463,14 @@
       else {
         answerSection.hidden = false;
         answer.replaceChildren(element("p", "empty", safeText(data.message)));
+        if (data.clarification_preview?.length) {
+          answer.append(element("p", "passage", "初步检索结果"));
+          const list = document.createElement("ol");
+          for (const item of data.clarification_preview) {
+            list.append(element("li", "passage", safeText(item.label + " · " + item.summary)));
+          }
+          answer.append(list);
+        }
         if (data.clarification) answer.append(element("p", "passage", safeText(data.clarification)));
       }
       resultHeading.textContent = "已读取的完整证据";

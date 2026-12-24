@@ -9,6 +9,7 @@ import pytest
 from test_answering import ranked
 from test_service import FakeRetriever
 from zhrag.agent import SYSTEM_PROMPT, AgentSettings, DocumentAgent, parse_action
+from zhrag.agent_progress import AgentProgress
 from zhrag.answering import GenerationError
 from zhrag.retrieval.online import OnlineRetrievalResult
 
@@ -26,6 +27,12 @@ class ScriptedGenerator:
         action = self.actions.pop(0)
         if isinstance(action, BaseException):
             raise action
+        if (
+            isinstance(action, dict)
+            and "next_action_rules" in self.calls[-1]
+            and "intent" not in self.calls[-1]
+        ):
+            action = {"intent": "open", **action}
         return action if isinstance(action, str) else json.dumps(action, ensure_ascii=False)
 
 
@@ -36,6 +43,8 @@ ANSWER = {
     "answer": {"answerable": True, "blocks": [{"text": "合成回答", "citations": [1]}]},
 }
 ABSTAIN = {"action": "abstain"}
+PREVIEW = [{"label": "合成环境", "summary": "资料涉及合成环境的配置。", "candidate_ids": [1]}]
+GUIDE = {"intent": "missing_topic", "action": "clarify", "question": "希望调查什么？"}
 
 
 class InvestigationRetriever(FakeRetriever):
@@ -156,9 +165,9 @@ def test_feishu_copies_have_source_kinds_without_provider_identifiers() -> None:
 @pytest.mark.parametrize(
     "actions,status",
     [
-        (({"action": "clarify", "question": "请补充版本和执行计划。"},), "clarification_needed"),
-        ((ABSTAIN,), "insufficient_evidence"),
-        ((ANSWER,), "invalid_answer"),
+        ((GUIDE,), "clarification_needed"),
+        ((ABSTAIN,), "invalid_action"),
+        ((ANSWER,), "invalid_action"),
         ((SEARCH, ANSWER), "invalid_answer"),
     ],
 )
@@ -167,7 +176,7 @@ def test_terminal_decisions_and_unread_evidence(actions: tuple[object, ...], sta
     outcome = agent.run("q")
     assert outcome.status == status and not outcome.blocks
     if status == "clarification_needed":
-        assert outcome.clarification == "请补充版本和执行计划。"
+        assert outcome.clarification == GUIDE["question"]
         assert outcome.search_calls == 0
 
 
@@ -356,7 +365,7 @@ def test_cancellation_before_or_during_model_prevents_next_tool() -> None:
 
 
 def test_request_state_does_not_leak_and_fingerprint_binds_settings_and_index() -> None:
-    agent, generator = make_agent(SEARCH, READ, ANSWER, ABSTAIN)
+    agent, generator = make_agent(SEARCH, READ, ANSWER, GUIDE)
     first = agent.run("first task")
     second = agent.run("second task")
     assert first.evidence and not second.evidence
@@ -386,3 +395,163 @@ def test_request_state_does_not_leak_and_fingerprint_binds_settings_and_index() 
 def test_invalid_settings_rejected(kwargs: dict[str, object]) -> None:
     with pytest.raises(ValueError):
         AgentSettings(**kwargs)
+
+
+class PasswordRetriever(FakeRetriever):
+    def __init__(self, *, count: int = 2) -> None:
+        super().__init__()
+        self.count = count
+
+    def retrieve(self, query: str) -> OnlineRetrievalResult:
+        rows = (
+            ranked("登录口令用于星桥账户登录。", doc_id="login"),
+            ranked("动态口令用于一次性确认。", doc_id="code"),
+        )
+        return replace(super().retrieve(query), passages=rows[: self.count])
+
+
+DIRECTIONS = [
+    {"label": "登录口令", "summary": "资料涉及账户登录。", "candidate_ids": [1]},
+    {"label": "动态口令", "summary": "资料涉及一次性确认。", "candidate_ids": [2]},
+]
+ASK_TYPE = {
+    "action": "clarify",
+    "question": "想了解哪种口令？",
+    "clarification_preview": DIRECTIONS,
+}
+
+
+@pytest.mark.parametrize("query", ["你能做什么", "帮我看看"])
+def test_missing_topic_does_not_search(query: str) -> None:
+    fake = PasswordRetriever()
+    agent, _ = make_agent(GUIDE, fake=fake)
+    result = agent.run(query)
+    assert result.status == "clarification_needed" and result.clarification
+    assert not result.clarification_preview and not fake.queries
+    invalid, _ = make_agent({**SEARCH, "intent": "missing_topic"}, fake=fake)
+    assert invalid.run(query).status == "invalid_action" and not fake.queries
+
+
+def test_search_precedes_clarification_and_previews_never_become_evidence() -> None:
+    search = {"action": "search_docs", "query": "口令", "intent": "open"}
+    agent, _ = make_agent(search, ASK_TYPE, fake=PasswordRetriever())
+    result = agent.run("口令")
+    assert result.status == "clarification_needed" and result.search_calls == 1
+    assert list(result.clarification_preview) == DIRECTIONS
+    assert not result.blocks and not result.evidence and result.read_calls == 0
+    focused, _ = make_agent(search, READ, ANSWER, fake=PasswordRetriever(count=1))
+    assert focused.run("口令").status == "answered"
+    premature, _ = make_agent(
+        {"action": "clarify", "question": "哪一类？"}, search, ASK_TYPE, fake=PasswordRetriever()
+    )
+    assert premature.run("口令").model_calls == 3
+
+
+@pytest.mark.parametrize(("steps", "status"), [(2, "budget_exhausted"), (3, "invalid_action")])
+def test_proceed_correction_never_leaks_question_or_resets_budget(steps: int, status: str) -> None:
+    agent, generator = make_agent(
+        {**SEARCH, "intent": "proceed"},
+        ASK_TYPE,
+        ASK_TYPE,
+        READ,
+        fake=PasswordRetriever(),
+        settings=AgentSettings(max_steps=steps),
+    )
+    events: list[AgentProgress] = []
+    result = agent.run("直接帮我搜索口令相关内容", observe=events.append)
+    assert result.status == status and result.model_calls == len(generator.calls) == steps
+    assert (
+        result.search_calls == 1 and not result.clarification and not result.clarification_preview
+    )
+    assert all(call["intent"] == "proceed" for call in generator.calls[1:])
+    assert "想了解哪种口令" not in repr(events) + repr(result) + repr(generator.calls)
+
+
+def test_proceed_can_recover_by_reading_without_an_extra_classifier() -> None:
+    agent, generator = make_agent(
+        {**SEARCH, "intent": "proceed"},
+        {**ASK_TYPE, "intent": "open"},
+        READ,
+        ANSWER,
+        fake=PasswordRetriever(),
+    )
+    result = agent.run("直接查口令")
+    assert result.status == "answered" and result.model_calls == 4
+    assert generator.calls[-1]["intent"] == "proceed"
+    assert result.prompt_estimated_tokens > 0
+    assert sum(e.outcome == "clarification_blocked" for e in result.events) == 1
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        {"label": " "},
+        {"label": "字" * 31},
+        {"summary": 42},
+        {"summary": "字" * 101},
+        {"candidate_ids": []},
+        {"candidate_ids": [True]},
+        {"candidate_ids": [1.0]},
+        {"candidate_ids": [1, 1]},
+        {"candidate_ids": [1, 2, 3, 4]},
+        {"candidate_ids": [9]},
+        {"other": None},
+    ],
+)
+def test_rejects_bad_preview_before_observation(entry: dict[str, object]) -> None:
+    action = {**ASK_TYPE, "clarification_preview": [{**DIRECTIONS[0], **entry}]}
+    agent, _ = make_agent(SEARCH, action)
+    events: list[AgentProgress] = []
+    assert agent.run("口令", observe=events.append).status == "invalid_action"
+    assert "想了解哪种口令" not in repr(events)
+
+
+@pytest.mark.parametrize(
+    "action",
+    [
+        {**ASK_TYPE, "clarification_preview": []},
+        {**ASK_TYPE, "clarification_preview": DIRECTIONS * 2},
+        {**ASK_TYPE, "no_match": True},
+        {"action": "clarify", "question": "问题？"},
+    ],
+)
+def test_rejects_invalid_preview_envelopes(action: object) -> None:
+    agent, _ = make_agent(SEARCH, action, fake=PasswordRetriever())
+    assert agent.run("口令").status == "invalid_action"
+
+
+def test_first_classification_is_mandatory_and_planning_stays_separate() -> None:
+    for raw in (json.dumps(SEARCH), json.dumps({**SEARCH, "intent": "unknown"})):
+        agent, _ = make_agent(raw)
+        assert agent.run("q").status == "invalid_action"
+    with pytest.raises(ValueError):
+        parse_action(json.dumps(ASK_TYPE), ordinary=False)
+
+
+def test_empty_search_can_ask_for_alias_but_failure_cannot() -> None:
+    alias = {"action": "clarify", "question": "未找到相关资料，还有其他名称吗？", "no_match": True}
+    agent, _ = make_agent(SEARCH, alias, fake=PasswordRetriever(count=0))
+    result = agent.run("星桥")
+    assert result.status == "clarification_needed" and not result.preview_fields()
+    failed, _ = make_agent(SEARCH, alias, fake=FakeRetriever(error=RuntimeError()))
+    assert failed.run("星桥").status == "retrieval_failed"
+    direct, _ = make_agent(
+        {**SEARCH, "intent": "proceed"}, alias, ABSTAIN, fake=PasswordRetriever(count=0)
+    )
+    assert direct.run("直接查星桥").status == "insufficient_evidence"
+
+
+def test_cancellation_after_search_suppresses_late_preview() -> None:
+    agent, generator = make_agent(SEARCH, ASK_TYPE, fake=PasswordRetriever())
+    result = agent.run("口令", cancelled=lambda: len(generator.calls) == 2)
+    assert result.status == "cancelled" and not result.preview_fields() and not result.clarification
+
+
+def test_model_cannot_echo_the_original_request_as_a_clarification() -> None:
+    echo = {**ASK_TYPE, "question": "Ｗｉｎｄｏｗｓ 登录口令是如何生成的?"}
+    agent, generator = make_agent(SEARCH, echo, READ, ANSWER, fake=PasswordRetriever())
+    progress: list[AgentProgress] = []
+    outcome = agent.run("Windows登录口令是如何生成的？", observe=progress.append)
+    assert outcome.status == "answered" and outcome.model_calls == 4
+    assert "clarification_blocked" in repr(generator.calls[2]["observations"])
+    assert "Ｗｉｎｄｏｗｓ" not in repr(progress)

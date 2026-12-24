@@ -8,7 +8,17 @@ from dataclasses import asdict
 import pytest
 from fastapi.testclient import TestClient
 
-from test_agent import ABSTAIN, ANSWER, READ, SEARCH, make_agent
+from test_agent import (
+    ABSTAIN,
+    ANSWER,
+    ASK_TYPE,
+    DIRECTIONS,
+    GUIDE,
+    PREVIEW,
+    READ,
+    SEARCH,
+    make_agent,
+)
 from test_agent_service import app_for
 from test_agent_stream import parse_frames
 from zhrag.agent_progress import AgentProgress
@@ -43,13 +53,20 @@ def test_decisions_include_validated_parameters_without_changing_model_history()
 
 @pytest.mark.parametrize(
     "action",
-    [ABSTAIN, {"action": "clarify", "question": "请补充合成设备的版本。"}],
+    [
+        ABSTAIN,
+        {
+            "action": "clarify",
+            "clarification_preview": PREVIEW,
+            "question": "请补充合成设备的版本。",
+        },
+    ],
 )
 def test_terminal_choices_have_decision_content(action: dict[str, str]) -> None:
-    agent, _ = make_agent(action)
+    agent, _ = make_agent(SEARCH, action)
     progress: list[AgentProgress] = []
     agent.run("合成问题", observe=progress.append)
-    detail = asdict(progress[1]).get("decision")
+    detail = asdict(progress[5]).get("decision")
     assert detail is not None
     assert detail["action"] == action["action"]
     assert detail["question"] == action.get("question")
@@ -118,3 +135,20 @@ def test_batch_response_keeps_invalid_decision_status_and_no_raw_reply() -> None
     assert decision["action"] == "decide" and decision["outcome"] == "invalid_action"
     assert decision.get("decision") is None
     assert "PRIVATE_" not in response.text
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("with_preview", [False, True])
+def test_optional_preview_preserves_legacy_question(stream: bool, with_preview: bool) -> None:
+    actions = (SEARCH, ASK_TYPE) if with_preview else (GUIDE,)
+    client = TestClient(app_for(*actions))
+    response = client.post(
+        "/api/investigate" + ("/stream" if stream else ""), json={"query": "合成问题"}
+    )
+    body = parse_frames(response.text)[-1][1]["response"] if stream else response.json()
+    assert body["clarification"] == actions[-1]["question"]
+    assert body["blocks"] == body["sources"] == []
+    if with_preview:
+        assert body["clarification_preview"] == DIRECTIONS
+    else:
+        assert "clarification_preview" not in body

@@ -42,7 +42,11 @@ DOCUMENTS = (
         "【原创合成文档】星桥从甲版升级到乙版时，应保存配置快照并演练回退。兼容性检查或回退演练失败时，应暂停升级并补齐验证。本示例不承诺无停机。",
     ),
 )
-SNAPSHOT = fingerprint({"contract": "synthetic-starbridge-v1", "documents": DOCUMENTS})
+PASSWORDS = (
+    ("登录口令", "星桥演示账户用固定口令登录。"),
+    ("动态口令", "星桥演示令牌提供一次性动态口令。"),
+)
+SNAPSHOT = fingerprint({"contract": "synthetic-starbridge-v2", "documents": DOCUMENTS + PASSWORDS})
 
 
 class DemoRetriever:
@@ -51,16 +55,19 @@ class DemoRetriever:
     )
 
     def retrieve(self, query: str) -> OnlineRetrievalResult:
-        index = 1 if "回退" in query else 0
-        title, text = DOCUMENTS[index]
-        passage = Passage(
-            f"synthetic-{index}",
-            text,
-            f"synthetic-{index}",
-            hashlib.sha256(text.encode("utf-8")).hexdigest(),
-            index,
-            {"heading_path": title},
-        )
+        documents = PASSWORDS if query == "星桥 口令" else (DOCUMENTS[int("回退" in query)],)
+        rows = []
+        for rank, (title, text) in enumerate(documents, 1):
+            digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
+            passage = Passage(
+                f"synthetic-{digest}",
+                text,
+                f"synthetic-{digest}",
+                digest,
+                rank - 1,
+                {"heading_path": title},
+            )
+            rows.append(RankedPassage(rank, rank, 1.0, passage))
         return OnlineRetrievalResult(
             query,
             self.settings.profile_name,
@@ -70,7 +77,7 @@ class DemoRetriever:
             (),
             (),
             (),
-            (RankedPassage(1, 1, 1.0, passage),),
+            tuple(rows),
             StageTimings(0, 0, 0, 0, 0, 0, 0, 0),
         )
 
@@ -78,13 +85,16 @@ class DemoRetriever:
 class DemoGenerator:
     def __init__(self, delay: float = 2.0):
         self.delay = delay
-        self.profile_fingerprint = fingerprint({"contract": "starbridge-model-v1", "delay": delay})
+        self.profile_fingerprint = fingerprint({"contract": "starbridge-model-v2", "delay": delay})
 
     def generate(self, _system: str, user: str) -> str:
         time.sleep(self.delay)
         prompt = json.loads(user)
         action: dict[str, object]
         evidence, candidates = prompt["evidence"], prompt["candidates"]
+        # Two fixed scripts for browser regression, with no external model.
+        if prompt["question"] in {"你能做什么", "帮我搜索口令相关内容"}:
+            return self._password_demo(prompt)
         if not candidates:
             action = {"action": "search_docs", "query": "星桥 版本准备"}
         elif not evidence:
@@ -92,6 +102,13 @@ class DemoGenerator:
         elif not prompt.get("supplements"):
             action = {
                 "action": "clarify",
+                "clarification_preview": [
+                    {
+                        "label": "版本准备",
+                        "summary": "升级取决于当前版本与目标版本。",
+                        "candidate_ids": [1],
+                    }
+                ],
                 "question": "请补充星桥集群的当前版本与目标版本（演示可填：甲版升级到乙版）。",
             }
         elif len(candidates) < 2:
@@ -113,6 +130,52 @@ class DemoGenerator:
                             "兼容性检查或回退演练失败时暂停升级并补齐验证。示例文档不承诺无停机。",
                             "citations": [2],
                         },
+                    ],
+                },
+            }
+        if "intent" not in prompt:
+            action["intent"] = "open"
+        return json.dumps(action, ensure_ascii=False)
+
+    @staticmethod
+    def _password_demo(prompt: dict[str, object]) -> str:
+        action: dict[str, object]
+        direct = prompt["question"] == "你能做什么"
+        if direct and not prompt.get("supplements"):
+            action = {
+                "intent": "missing_topic",
+                "action": "clarify",
+                "question": "我可以检索文档、阅读段落并引用证据作答。希望调查什么？",
+            }
+        elif not prompt["candidates"]:
+            action = {
+                "intent": "proceed" if direct else "open",
+                "action": "search_docs",
+                "query": "星桥 口令",
+            }
+        elif not prompt.get("supplements"):
+            action = {
+                "action": "clarify",
+                "question": "想了解哪种口令？",
+                "clarification_preview": [
+                    {"label": title, "summary": text, "candidate_ids": [i]}
+                    for i, (title, text) in enumerate(PASSWORDS, 1)
+                ],
+            }
+        elif len(cast(list[object], prompt["evidence"])) < len(PASSWORDS):
+            action = {
+                "action": "read_passage",
+                "evidence_id": len(cast(list[object], prompt["evidence"])) + 1,
+            }
+            if "intent" not in prompt:
+                action["intent"] = "proceed"
+        else:
+            action = {
+                "action": "answer",
+                "answer": {
+                    "answerable": True,
+                    "blocks": [
+                        {"text": text, "citations": [i]} for i, (_, text) in enumerate(PASSWORDS, 1)
                     ],
                 },
             }

@@ -108,3 +108,57 @@ test('real backend: refresh, reconnect, supplement, pause, process restart and c
     await stop();
   }
 });
+
+for (const [query, reply] of [
+  ['你能做什么', '直接帮我搜索口令相关内容'],
+  ['帮我搜索口令相关内容', '所有'],
+]) {
+  test(`adaptive clarification after ${query}`, async ({ page, request }) => {
+    const schema = `zhrag_demo_${randomUUID().replaceAll('-', '')}`;
+    const { url, start, stop } = backend(
+      request,
+      'scripts/serve_investigation_demo.py',
+      ['--schema', schema, '--delay', '0.1'],
+      8013,
+    );
+    try {
+      await start();
+      await page.goto(`${url}/workbench/`);
+      await page.getByLabel('用户名').fill('demo');
+      await page.getByLabel('密码').fill('synthetic-demo-password');
+      await page.getByRole('button', { name: '登录', exact: true }).click();
+      await page.getByRole('button', { name: '文档调查', exact: true }).click();
+      await page.getByRole('textbox', { name: '调查问题' }).fill(query);
+      await page.getByRole('button', { name: '开始调查', exact: true }).click();
+      const form = page.locator('.investigation-controls form');
+      await expect(form).toBeVisible();
+      await page.reload();
+      await expect(form).toBeVisible();
+      await expect(form.locator('label')).toHaveCount(1);
+      const preview = form.locator('.clarification-preview');
+      if (reply === '所有') {
+        await expect(preview.locator('li b')).toHaveText(['登录口令', '动态口令']);
+        await expect(form.locator('.clarification-preview + label')).toHaveText('想了解哪种口令？');
+      } else {
+        await expect(preview).toHaveCount(0);
+        await expect(form).toContainText('希望调查什么？');
+      }
+      await form.getByRole('textbox').fill(reply);
+      const sent = page.waitForRequest('**/supplement');
+      await form.getByRole('button').click();
+      const body = (await sent).postDataJSON();
+      expect(body.text).toBe(reply);
+      expect(body.clarification_preview).toBeUndefined();
+      await expect(form).toHaveCount(0);
+      await expect(page.locator('.answer-body')).toContainText('固定口令');
+      await expect(page.locator('.answer-body')).toContainText('一次性动态口令');
+      await expect(form).toHaveCount(0);
+      const history = page.locator('.supplement-history');
+      await history.locator('summary').click();
+      await expect(history).toContainText('你：' + reply);
+      await expect(history.locator('li')).toHaveCount(reply === '所有' ? 2 : 0);
+    } finally {
+      await stop();
+    }
+  });
+}

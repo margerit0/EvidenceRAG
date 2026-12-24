@@ -18,7 +18,7 @@ from zhrag.service.app import create_app
 def configured_app() -> tuple[Any, ScriptedGenerator, ScriptedGenerator]:
     fake = FakeRetriever()
     first = ScriptedGenerator(SEARCH, READ, ANSWER)
-    second = ScriptedGenerator(ABSTAIN)
+    second = ScriptedGenerator(SEARCH, ABSTAIN)
     second.profile_fingerprint = "b" * 64
     agents = {
         "deepseek-v4.1-flash": DocumentAgent(fake, first, "test-index"),
@@ -62,7 +62,7 @@ def test_selected_model_controls_agent_and_result_profile(
     assert result["model"] == (model or caps["default_agent_model"])
     if model == "z-ai/glm-5.3":
         assert result["status"] == "insufficient_evidence"
-        assert not first.calls and len(second.calls) == 1
+        assert not first.calls and len(second.calls) == 2
         assert result["agent_profile"] != caps["agent_profile"]
     else:
         assert result["status"] == "answered"

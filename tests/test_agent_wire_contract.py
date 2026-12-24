@@ -12,7 +12,7 @@ from typing import Any
 
 import pytest
 
-from test_agent import ANSWER, READ, SEARCH, InvestigationRetriever
+from test_agent import ANSWER, PREVIEW, READ, SEARCH, InvestigationRetriever
 from test_answering import ranked
 from zhrag.agent import AgentSettings, DocumentAgent
 from zhrag.providers.answering import ChatAnswerGenerator
@@ -84,7 +84,7 @@ def test_wire_failure_retains_only_fixed_diagnostic_and_never_starts_review(
     answer: object, reason: str, review: bool
 ) -> None:
     agent, sent = wire_agent(
-        SEARCH,
+        {**SEARCH, "intent": "open"},
         READ,
         {"action": "answer", "answer": answer},
         settings=AgentSettings(review_answers=review),
@@ -100,9 +100,9 @@ def test_wire_failure_retains_only_fixed_diagnostic_and_never_starts_review(
 def test_wire_clarify_after_read_is_terminal_without_review_or_invented_branch() -> None:
     question = "你的合成设备使用自动模式还是人工模式？"
     agent, sent = wire_agent(
-        SEARCH,
+        {**SEARCH, "intent": "open"},
         READ,
-        {"action": "clarify", "question": question},
+        {"action": "clarify", "question": question, "clarification_preview": PREVIEW},
         ANSWER,
         settings=AgentSettings(review_answers=True),
     )
@@ -135,7 +135,7 @@ def test_wire_cross_document_answer_reads_mechanism_and_keeps_conditional_scope(
         },
     }
     agent, sent = wire_agent(
-        SEARCH,
+        {**SEARCH, "intent": "open"},
         READ,
         {"action": "search_docs", "query": "mechanism"},
         {"action": "read_passage", "evidence_id": 2},

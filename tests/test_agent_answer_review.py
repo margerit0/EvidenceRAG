@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 
-from test_agent import ABSTAIN, ANSWER, READ, SEARCH, make_agent
+from test_agent import ABSTAIN, ANSWER, PREVIEW, READ, SEARCH, make_agent
 from test_answering import ranked
 from zhrag.agent import REVIEW_GUIDANCE, SYSTEM_PROMPT, AgentSettings
 from zhrag.agent_answer_review import REVIEW_PROMPT, parse_review
@@ -128,13 +128,20 @@ def test_second_failed_review_stops_without_a_third_repair() -> None:
             {"action": "answer", "answer": {"answerable": False, "blocks": []}},
             "insufficient_evidence",
         ),
-        ({"action": "clarify", "question": "合成装置现在是哪种模式？"}, "clarification_needed"),
+        (
+            {
+                "action": "clarify",
+                "clarification_preview": PREVIEW,
+                "question": "合成装置现在是哪种模式？",
+            },
+            "clarification_needed",
+        ),
     ],
 )
 def test_nonanswers_do_not_require_review(action: object, status: str) -> None:
-    agent, _ = make_agent(action, settings=AgentSettings(review_answers=True))
+    agent, _ = make_agent(SEARCH, action, settings=AgentSettings(review_answers=True))
     outcome = agent.run("合成问题")
-    assert outcome.status == status and outcome.model_calls == 1
+    assert outcome.status == status and outcome.model_calls == 2
 
 
 def test_feedback_suggested_queries_are_data_not_automatically_executed() -> None:
@@ -144,7 +151,7 @@ def test_feedback_suggested_queries_are_data_not_automatically_executed() -> Non
         READ,
         ANSWER,
         rejected,
-        {"action": "clarify", "question": "请说明合成模式。"},
+        {"action": "clarify", "clarification_preview": PREVIEW, "question": "请说明合成模式。"},
         settings=AgentSettings(review_answers=True),
     )
     outcome = agent.run("合成问题")
@@ -207,7 +214,7 @@ def test_review_prompt_size_is_checked_before_its_call() -> None:
         feedback(),
         # Fit ordinary decisions; the large draft should exceed the review budget.
         settings=AgentSettings(
-            review_answers=True, max_prompt_chars=len(SYSTEM_PROMPT + REVIEW_GUIDANCE) + 1000
+            review_answers=True, max_prompt_chars=len(SYSTEM_PROMPT + REVIEW_GUIDANCE) + 1300
         ),
     )
     result = agent.run("合成问题")
@@ -244,6 +251,7 @@ def test_repair_state_is_request_local_and_new_contract_changes_legacy_profile()
         feedback(scope=False),
         ANSWER,
         feedback(),
+        SEARCH,
         ABSTAIN,
         settings=AgentSettings(review_answers=True),
     )

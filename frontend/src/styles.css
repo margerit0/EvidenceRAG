@@ -2514,3 +2514,30 @@ main {
 .supplement-history summary {
   cursor: pointer;
 }
+
+.clarification-preview {
+  margin-bottom: 12px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+.clarification-preview ol {
+  margin: 6px 0 0;
+  padding-inline-start: 1.6em;
+  list-style: decimal;
+}
+.clarification-preview li + li {
+  margin-top: 6px;
+}
+.clarification-preview b {
+  margin-inline-end: 0.4em;
+  font-weight: 600;
+}
+.supplement-history > div {
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+  margin-top: 10px;
+}
+.supplement-history p {
+  white-space: pre-wrap;
+}

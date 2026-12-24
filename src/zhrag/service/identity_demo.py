@@ -107,9 +107,17 @@ class _Generator:
         elif not prompt["evidence"]:
             action = {"action": "read_passage", "evidence_id": 1}
         elif "演练班组" in prompt["question"] and not prompt.get("supplements"):
-            action = {"action": "clarify", "question": "请补充本次演练的班组。"}
+            action = {
+                "action": "clarify",
+                "question": "请补充本次演练的班组。",
+                "clarification_preview": [
+                    {"label": "演练", "summary": "资料涉及本次演练。", "candidate_ids": [1]}
+                ],
+            }
         else:
             action = {"action": "answer", "answer": self._answer(prompt["evidence"])}
+        if "candidates" in prompt and "intent" not in prompt:
+            action["intent"] = "open"
         return json.dumps(action, ensure_ascii=False)
 
     @staticmethod

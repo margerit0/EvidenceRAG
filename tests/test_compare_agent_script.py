@@ -8,7 +8,7 @@ from types import ModuleType, SimpleNamespace
 
 import pytest
 
-from test_agent import ABSTAIN, make_agent
+from test_agent import ABSTAIN, SEARCH, make_agent
 from zhrag.eval.agent_tasks import draft_tasks
 from zhrag.io_utils import read_json, read_jsonl, write_jsonl
 
@@ -164,7 +164,7 @@ def test_private_trials_written_with_pending_review_and_no_overwrite(
     retries: int,
 ) -> None:
     compare, _, path = cli
-    agent, _ = make_agent(ABSTAIN)
+    agent, _ = make_agent(SEARCH, ABSTAIN)
     closed: list[bool] = []
     service_argv: list[list[str]] = []
     loopback: list[bool] = []
