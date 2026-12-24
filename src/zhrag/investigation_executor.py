@@ -21,6 +21,7 @@ from zhrag.agent_checkpoint import new_checkpoint, pack, unpack
 from zhrag.agent_progress import ProgressRecorder
 from zhrag.answering import GenerationError
 from zhrag.generation_control import GenerationInterrupted, generation_control
+from zhrag.generation_progress import GenerationRetry, observe_generation_retries
 from zhrag.identity import Principal
 from zhrag.investigation_store import InvestigationStore, LeaseLost, RunConflict
 from zhrag.tokens import estimate_tokens
@@ -242,9 +243,12 @@ class BoundaryExecution:
             return False
         raw, error = None, None
         try:
-            with generation_control(
-                lambda: self.control() == "cancelling",
-                lambda: agent.settings.max_seconds - agent._elapsed(state),
+            with (
+                generation_control(
+                    lambda: self.control() == "cancelling",
+                    lambda: agent.settings.max_seconds - agent._elapsed(state),
+                ),
+                observe_generation_retries(self.retry_progress),
             ):
                 check_access()
                 raw = agent.generator.generate(system, prompt)
@@ -256,6 +260,12 @@ class BoundaryExecution:
         self.cp.update(phase="model_result", raw=raw, error=error)
         self.save(complete=attempt, result=raw, error=error)
         return True
+
+    def retry_progress(self, retry: GenerationRetry) -> None:
+        assert self.state.progress is not None
+        self.state.progress.retry(retry)
+        # Save observations while the same external call remains unfinished.
+        self.save()
 
     def _stop_before_call(self) -> None:
         previous = self.store.get(self.run_id)["checkpoint"]

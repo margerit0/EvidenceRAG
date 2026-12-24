@@ -18,13 +18,14 @@ import time
 import urllib.error
 import urllib.request
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 
 from zhrag.access_control import check_access
 from zhrag.answering import GenerationError
 from zhrag.generation_control import GenerationInterrupted, remaining_seconds
+from zhrag.generation_progress import GenerationRetry, emit_generation_retry
 from zhrag.providers.chat import REASONING_EFFORTS, ChatClient, ChatConfig
 from zhrag.providers.http import MAX_RETRY_AFTER, RETRY_STATUS, Transport
 from zhrag.providers.model_identity import MODEL_IDENTITY_CONTRACT, model_names_match
@@ -308,10 +309,13 @@ class ChatAnswerGenerator:
         transport = self._transport()
 
         def send(request: urllib.request.Request) -> bytes:
+            pending_retry: GenerationRetry | None = None
             for attempt in range(self.max_retries + 1):
                 check_access()
                 if self.stream:
                     remaining_seconds()
+                if pending_retry is not None:
+                    emit_generation_retry(replace(pending_retry, stage="attempt", delay_seconds=0))
                 try:
                     return transport(request)
                 except (OSError, http.client.HTTPException) as exc:
@@ -322,6 +326,15 @@ class ChatAnswerGenerator:
                     if delay is None or attempt == self.max_retries:
                         code = "generation_timeout" if _is_timeout(exc) else "generation_failed"
                         raise GenerationError(code) from None
+                    pending_retry = GenerationRetry(
+                        attempt + 1,
+                        self.max_retries,
+                        "waiting",
+                        delay,
+                        _network_failure_kind(exc),
+                        exc.code if isinstance(exc, urllib.error.HTTPError) else None,
+                    )
+                    emit_generation_retry(pending_retry)
                     if self.stream:
                         while delay > 0:
                             step = min(delay, 0.5, remaining_seconds())

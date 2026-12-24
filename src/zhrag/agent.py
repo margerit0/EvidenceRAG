@@ -45,6 +45,7 @@ from zhrag.answering import (
     parse_answer,
 )
 from zhrag.generation_control import GenerationInterrupted, generation_control
+from zhrag.generation_progress import observe_generation_retries
 from zhrag.retrieval.online import OnlineRetrievalResult, RankedPassage
 from zhrag.tokens import estimate_tokens
 
@@ -793,8 +794,11 @@ class DocumentAgent:
             if state.progress is not None:
                 state.progress.start(stage, state.model_calls)
             try:
-                with generation_control(
-                    cancelled, lambda: self.settings.max_seconds - self._elapsed(state)
+                with (
+                    generation_control(
+                        cancelled, lambda: self.settings.max_seconds - self._elapsed(state)
+                    ),
+                    observe_generation_retries(state.progress.retry if state.progress else None),
                 ):
                     check_access()
                     raw = self.generator.generate(system, prompt)
