@@ -7,8 +7,54 @@ async function connect(
   scenario: ScenarioId = 'answered',
   legacy = false,
   searchQuery?: string,
+  outputRetry = false,
 ) {
   const script = demoScript(scenario, 'decision-service');
+  if (outputRetry) {
+    for (const event of script.events) {
+      event.seq += 2;
+      event.step++;
+      event.elapsed_seconds++;
+    }
+    for (const event of script.result.events) {
+      event.step++;
+      event.elapsed_seconds++;
+    }
+    script.events.unshift(
+      {
+        run_id: 'decision-service',
+        seq: 1,
+        invocation_id: 'invalid-output',
+        step: 1,
+        action: 'decide',
+        phase: 'started',
+        elapsed_seconds: 0,
+        outcome: null,
+        evidence_ids: [],
+      },
+      {
+        run_id: 'decision-service',
+        seq: 2,
+        invocation_id: 'invalid-output',
+        step: 1,
+        action: 'decide',
+        phase: 'completed',
+        elapsed_seconds: 1,
+        outcome: 'output_retry',
+        evidence_ids: [],
+      },
+    );
+    script.result.events.unshift({
+      step: 1,
+      action: 'decide',
+      outcome: 'output_retry',
+      elapsed_seconds: 1,
+      evidence_ids: [],
+      validation_error: 'action_schema',
+    });
+    script.result.usage.model_calls++;
+    script.result.total_seconds++;
+  }
   if (searchQuery) {
     for (const event of [...script.events, ...script.result.events]) {
       if (event.decision?.action === 'search_docs') event.decision.query = searchQuery;
@@ -43,6 +89,22 @@ async function connect(
   await page.getByRole('textbox', { name: '调查问题' }).fill('请核对合成系统的升级条件。');
   await page.getByRole('button', { name: '开始调查', exact: true }).click();
   return script;
+}
+
+for (const stream of [true, false]) {
+  test(`retains a rejected output and subsequent successful decision: stream=${stream}`, async ({
+    page,
+  }) => {
+    await connect(page, stream, 'answered', false, undefined, true);
+    await expect(page.locator('.answer-status')).toContainText('已生成答案');
+    await page.locator('.timeline-row').filter({ hasText: 'Agent 决策' }).first().click();
+    const details = page.getByRole('region', { name: '决策内容' });
+    await expect(details).toContainText('模型输出未通过格式校验');
+    await expect(details).not.toContainText('选择动作');
+    await page.getByRole('button', { name: '下一次同类调用' }).click();
+    await expect(details).toContainText('搜索文档');
+    await expect(details).toContainText('示例集群 升级前 配置 兼容性');
+  });
 }
 
 for (const profile of [

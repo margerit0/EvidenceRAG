@@ -65,7 +65,7 @@ def test_http_validation_diagnostic_does_not_echo_answer_or_unknown_fields() -> 
             "blocks": [{"text": private, "citations": [1], private: private}],
         },
     }
-    response = TestClient(app_for(SEARCH, READ, answer)).post(
+    response = TestClient(app_for(SEARCH, READ, answer, answer, answer)).post(
         "/api/investigate", json={"query": "q"}
     )
     assert response.status_code == 503 and response.json()["status"] == "invalid_answer"
