@@ -66,7 +66,7 @@ type Prompt = {
 
 function modelReply(prompt: Prompt) {
   if (prompt.candidates && !prompt.candidates.length) {
-    return { action: 'search_docs', query: prompt.question };
+    return { intent: 'open', action: 'search_docs', query: prompt.question };
   }
   if (prompt.candidates && !prompt.evidence.length) {
     return { action: 'read_passage', evidence_id: 1 };
@@ -76,13 +76,18 @@ function modelReply(prompt: Prompt) {
     prompt.question.includes('演练班组') &&
     !prompt.supplements?.some(({ reply }) => reply.includes('继续原版'))
   ) {
-    return { action: 'clarify', question: '请补充本次演练的班组。' };
+    return {
+      intent: 'open',
+      action: 'clarify',
+      question: '请补充本次演练的班组。',
+      clarification_preview: [{ label: '演练', summary: '资料涉及本次演练。', candidate_ids: [1] }],
+    };
   }
   const answer = {
     answerable: !!prompt.evidence.length,
     blocks: prompt.evidence.length ? [{ text: prompt.evidence[0].text, citations: [1] }] : [],
   };
-  return prompt.candidates ? { action: 'answer', answer } : answer;
+  return prompt.candidates ? { intent: 'open', action: 'answer', answer } : answer;
 }
 
 function offlineProvider(inputs: ProviderInputs, preferExactMatch: boolean) {

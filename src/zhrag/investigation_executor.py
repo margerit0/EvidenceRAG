@@ -16,7 +16,7 @@ from typing import Any, Protocol
 from urllib.parse import urlsplit
 
 from zhrag.access_control import access_control, check_access
-from zhrag.agent import AGENT_MESSAGES, AgentOutcome, AgentStatus, DocumentAgent, _Run
+from zhrag.agent import AGENT_MESSAGES, AgentOutcome, AgentStatus, DocumentAgent, Supplement, _Run
 from zhrag.agent_checkpoint import new_checkpoint, pack, unpack
 from zhrag.agent_progress import ProgressRecorder
 from zhrag.answering import GenerationError
@@ -76,6 +76,7 @@ def outcome_response(outcome: AgentOutcome, model: str) -> dict[str, Any]:
         "blocks": [asdict(block) for block in outcome.blocks],
         "sources": sources,
         "clarification": outcome.clarification,
+        **outcome.preview_fields(),
         "events": [asdict(e) for e in outcome.events],
         "usage": {
             "model_calls": outcome.model_calls,
@@ -124,9 +125,13 @@ class BoundaryExecution:
             # Facts changed: rebuild the bounded plan/assessment, retaining all
             # evidence IDs, prior observations and cumulative budgets.
             self.state.question = row["query"]
-            self.state.supplements = tuple(
-                {"question": item["question"], "reply": item["text"]} for item in supplements
-            )
+            history: list[Supplement] = []
+            for item in supplements:
+                entry: Supplement = {"question": item["question"], "reply": item["text"]}
+                if item.get("clarification_preview"):
+                    entry["clarification_preview"] = item["clarification_preview"]
+                history.append(entry)
+            self.state.supplements = tuple(history)
             self.state.plan = None
             self.state.assessment = None
             self.state.planning_feedback = None
@@ -472,6 +477,33 @@ class InvestigationExecutor:
                 pass
         finally:
             self._release(run_id, epoch)
+
+    def check_wait_profile(
+        self, run_id: str, actor: Principal, version: int, wait_id: str | None
+    ) -> None:
+        """Leave incompatible waits intact for the original deployment.
+
+        The store still rechecks access, version and wait_id atomically on submission.
+        """
+        if not self.historical_profile:
+            return
+        saved, _, _ = self.store.snapshot(run_id, actor=actor)
+        if (
+            saved["status"] != "waiting_input"
+            or saved["version"] != version
+            or saved["wait_id"] != wait_id
+        ):
+            return
+        profile = self.historical_profile(
+            saved["library_id"], saved["library_release"], saved["snapshot"]
+        )
+        agent = profile.models.get(saved["model"])
+        if (
+            not agent
+            or profile.snapshot != saved["snapshot"]
+            or agent.profile_fingerprint != saved["profile"]
+        ):
+            raise RunConflict("snapshot_or_model_mismatch")
 
     def create(
         self,

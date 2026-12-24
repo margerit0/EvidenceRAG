@@ -40,6 +40,13 @@ export const scenarios = [
 ] as const;
 export type ScenarioId = (typeof scenarios)[number]['id'];
 
+const versionPreview = [
+  {
+    label: '版本准备',
+    summary: '升级资料涉及当前版本、目标版本和兼容性清单。',
+    candidate_ids: [1],
+  },
+];
 export function resumableDemo(id: string, query: string): Run {
   const script = demoScript('answered', id);
   const run = persistentRun({
@@ -61,6 +68,7 @@ export function resumableDemo(id: string, query: string): Run {
     response: {
       ...script.result,
       status: 'clarification_needed',
+      clarification_preview: versionPreview,
       blocks: [],
       sources: script.result.sources.slice(0, 1),
       clarification: '请补充示例集群当前版本与目标版本。',
@@ -79,11 +87,17 @@ export function advanceDemo(run: Run, action: string, text = ''): Run {
   if (action === 'supplement') {
     next.supplements = [
       ...state.supplements,
-      { wait_id: state.wait_id!, question: state.clarification, text },
+      {
+        wait_id: state.wait_id!,
+        question: state.clarification,
+        text,
+        clarification_preview: state.response.clarification_preview,
+      },
     ];
     next.status = 'running';
     next.wait_id = null;
     next.clarification = '';
+    next.response = { ...state.response, clarification: '', clarification_preview: undefined };
   }
   if (action === 'finish') {
     const script = demoScript('answered', run.id);
@@ -154,6 +168,8 @@ export function demoScript(id: ScenarioId, runId: string): { events: Progress[];
   const decide = (decision: Decision, duration = 1.1) =>
     invoke('decide', 'ok', [], duration, decision);
   if (id === 'clarification_needed') {
+    decide({ action: 'search_docs', query: '示例集群 升级版本' });
+    invoke('search_docs', 'ok', [1], 1.8);
     decide({ action: 'clarify', question: clarification });
   } else {
     decide({
@@ -192,6 +208,7 @@ export function demoScript(id: ScenarioId, runId: string): { events: Progress[];
               : id === 'budget_exhausted'
                 ? '已达到调查预算，未发布未完成的答案。'
                 : '模型调用超时，调查已结束。',
+      clarification_preview: id === 'clarification_needed' ? versionPreview : undefined,
       clarification: id === 'clarification_needed' ? clarification : '',
       blocks:
         id === 'answered'
@@ -220,7 +237,7 @@ export function demoScript(id: ScenarioId, runId: string): { events: Progress[];
         })),
       usage: {
         model_calls: step,
-        search_calls: id === 'clarification_needed' ? 0 : id === 'answered' ? 2 : 1,
+        search_calls: id === 'answered' ? 2 : 1,
         read_calls: id === 'clarification_needed' ? 0 : id === 'answered' ? 2 : 1,
         prompt_estimated_tokens: 0,
       },

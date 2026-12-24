@@ -1,8 +1,41 @@
 import { describe, expect, it } from 'vitest';
-import { batchProgress, invocations, progressSchema, resultSchema, safeSourceUrl } from './model';
+import {
+  durableRunSchema,
+  persistentRun,
+  batchProgress,
+  invocations,
+  progressSchema,
+  resultSchema,
+  safeSourceUrl,
+} from './model';
 import { demoScript, scenarios, resumableDemo, advanceDemo } from './demo';
 
 describe('execution records', () => {
+  it('restores ordered previews only on the matching question, including legacy history', () => {
+    const waiting = resumableDemo('run', '合成问题');
+    const before = durableRunSchema.parse(waiting.durable);
+    const preview = before.response.clarification_preview;
+    expect(preview?.[0].candidate_ids).toEqual([1]);
+    const submitted = advanceDemo(waiting, 'supplement', '所有');
+    const active = durableRunSchema.parse(submitted.durable);
+    expect(active.supplements[0]).toMatchObject({ text: '所有', clarification_preview: preview });
+    expect(active.response.clarification_preview).toBeUndefined();
+    expect(persistentRun(active).state).toBe('running');
+    delete active.supplements[0].clarification_preview;
+    expect(durableRunSchema.parse(active).supplements[0].text).toBe('所有');
+    delete before.response.clarification_preview;
+    expect(persistentRun(durableRunSchema.parse(before)).result?.clarification).toBe(
+      before.clarification,
+    );
+  });
+  it.each([
+    [],
+    [{ label: '方向', summary: ' ', candidate_ids: [1] }],
+    [{ label: '方向', summary: '内容', candidate_ids: [true] }],
+  ])('rejects invalid previews %#', (...items) => {
+    const { result } = demoScript('clarification_needed', 'run');
+    expect(resultSchema.safeParse({ ...result, clarification_preview: items }).success).toBe(false);
+  });
   it('keeps demo evidence and supplementation across pause/resume', () => {
     const waiting = resumableDemo('run', '合成问题');
     const active = advanceDemo(waiting, 'supplement', '甲版到乙版');

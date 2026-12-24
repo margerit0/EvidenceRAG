@@ -12,7 +12,7 @@ from typing import Annotated, Any
 from fastapi import APIRouter, FastAPI, Header, Query, Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
 from psycopg import Error as DatabaseError
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from zhrag.agent import AgentOutcome, _Run
 from zhrag.agent_checkpoint import unpack
@@ -42,7 +42,16 @@ class RunCommand(BaseModel):
     request_id: Annotated[str, Field(min_length=8, max_length=128)]
     version: Annotated[int, Field(strict=True, ge=1)]
     wait_id: Annotated[str, Field(min_length=1, max_length=128)] | None = None
-    text: Annotated[str, Field(min_length=1, max_length=2000)] | None = None
+    text: (
+        Annotated[str, StringConstraints(strip_whitespace=False, min_length=1, max_length=2000)]
+        | None
+    ) = None
+
+    def validate_action(self, action: str) -> None:
+        if action not in {"pause", "resume", "cancel", "supplement"}:
+            raise RunConflict("unknown_operation", 404)
+        if action != "supplement" and (self.wait_id is not None or self.text is not None):
+            raise RunConflict("unexpected_supplement", 422)
 
 
 def public_run(
@@ -239,10 +248,9 @@ def install_investigations(
     @router.post("/{run_id}/{action}")
     def command(run_id: str, action: str, payload: RunCommand, request: Request) -> dict[str, Any]:
         actor = principal(request)
-        if action not in {"pause", "resume", "cancel", "supplement"}:
-            raise RunConflict("unknown_operation", 404)
-        if action != "supplement" and (payload.wait_id is not None or payload.text is not None):
-            raise RunConflict("unexpected_supplement", 422)
+        payload.validate_action(action)
+        if action == "supplement":
+            executor.check_wait_profile(run_id, actor, payload.version, payload.wait_id)
         store.command(
             run_id,
             payload.request_id,

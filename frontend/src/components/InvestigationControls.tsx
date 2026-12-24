@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Button } from './ui';
-import { accessLost, commandRun, getRun } from '../lib/api';
-import { persistentRun, type Run } from '../lib/model';
+import { accessLost, ApiError, commandRun, getRun } from '../lib/api';
+import { persistentRun, type Result, type Run } from '../lib/model';
 import { advanceDemo } from '../lib/demo';
 
 export const recoveryMessages: Record<string, string> = {
@@ -16,6 +16,22 @@ export const recoveryMessages: Record<string, string> = {
   access_revoked: '知识库权限变更后已停止调查。重新取得访问权限后可以继续。',
   budget_exhausted: '累计执行预算已耗尽，继续和补充信息不会重置预算。',
 };
+export function ClarificationPreview({ items }: { items: Result['clarification_preview'] }) {
+  if (!items?.length) return null;
+  return (
+    <div className="clarification-preview">
+      <strong>初步检索结果</strong>
+      <ol>
+        {items.map(({ label, summary }, index) => (
+          <li key={index}>
+            <b>{label}</b> {summary}
+          </li>
+        ))}
+      </ol>
+    </div>
+  );
+}
+
 export function InvestigationControls({
   run,
   onRun,
@@ -57,6 +73,10 @@ export function InvestigationControls({
       if (controller.signal.aborted) return;
       if (onAccessLost && accessLost(error)) {
         onAccessLost();
+        return;
+      }
+      if (error instanceof ApiError && error.code === 'snapshot_or_model_mismatch') {
+        setError('当前部署无法继续这条调查。原问题和等待状态已保留，请切回原部署后再提交。');
         return;
       }
       setError('操作未完成或页面状态已过期。已重新读取调查，请核对当前问题和状态。');
@@ -102,6 +122,7 @@ export function InvestigationControls({
             void act('supplement');
           }}
         >
+          <ClarificationPreview items={state.response.clarification_preview} />
           <label htmlFor={`supplement-${run.id}`}>{state.clarification}</label>
           <textarea
             id={`supplement-${run.id}`}
@@ -111,7 +132,7 @@ export function InvestigationControls({
             rows={3}
             required
             disabled={pending || readOnly}
-            placeholder="补充本次调查需要的信息…"
+            placeholder="可以选多个方向，也可以说“所有”或“我也不知道”"
           />
           <Button type="submit" size="sm" disabled={pending || readOnly || !text.trim()}>
             提交补充并继续
@@ -123,7 +144,8 @@ export function InvestigationControls({
           <summary>已提交的补充信息（{state.supplements.length}）</summary>
           {state.supplements.map((item) => (
             <div key={item.wait_id}>
-              <p>{item.question}</p>
+              <ClarificationPreview items={item.clarification_preview} />
+              <p>系统：{item.question}</p>
               <p>你：{item.text}</p>
             </div>
           ))}

@@ -46,7 +46,7 @@ import { Inspector } from './components/Inspector';
 import { DecisionDetails } from './components/DecisionDetails';
 import { LibraryAccess, SessionGate, type WorkbenchSession } from './components/SessionGate';
 import { LibraryImportButton, LibraryWorkspace } from './components/LibraryImport';
-import { InvestigationControls } from './components/InvestigationControls';
+import { ClarificationPreview, InvestigationControls } from './components/InvestigationControls';
 import { InvestigationSourcePicker } from './components/InvestigationSourcePicker';
 import { ExecutionGraph } from './components/ExecutionGraph';
 import { CrossLibrarySearch } from './components/CrossLibrarySearch';
@@ -1031,6 +1031,12 @@ function Workbench({
                                   'unrecoverable',
                                 ].includes(current.state)) ? (
                               <div className="outcome-copy">
+                                {!current.durable &&
+                                  current.result.status === 'clarification_needed' && (
+                                    <ClarificationPreview
+                                      items={current.result.clarification_preview}
+                                    />
+                                  )}
                                 <p>{current.result.clarification || current.result.message}</p>
                                 {!current.durable &&
                                   current.result.status === 'clarification_needed' && (
@@ -1360,7 +1366,10 @@ function Workbench({
                         <strong>{statusLabels[current.state] ?? current.state}</strong>
                       </div>
                       <p>
-                        {current.result?.clarification || current.error || current.result?.message}
+                        {current.state === 'waiting_input' ||
+                        current.state === 'clarification_needed'
+                          ? '请在调查结果区查看问题并补充信息。'
+                          : current.error || current.result?.message}
                       </p>
                       {sources.length > 0 && (
                         <Button

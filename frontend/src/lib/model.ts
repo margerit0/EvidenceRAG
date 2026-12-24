@@ -26,12 +26,30 @@ export const eventSchema = z.object({
   validation_error: z.string().nullable().optional(),
   decision: decisionSchema.nullish(),
 });
+const previewText = (limit: number) =>
+  z.string().refine((value) => !!value.trim() && Array.from(value).length <= limit);
+const previewSchema = z
+  .array(
+    z.object({
+      label: previewText(30),
+      summary: previewText(100),
+      candidate_ids: z
+        .array(z.number().int().positive())
+        .min(1)
+        .max(3)
+        .refine((ids) => new Set(ids).size === ids.length),
+    }),
+  )
+  .min(1)
+  .max(3)
+  .optional();
 export const resultSchema = z.object({
   status: z.string(),
   message: z.string(),
   blocks: z.array(z.object({ text: z.string(), citations: z.array(z.number()) })),
   sources: z.array(sourceSchema),
   clarification: z.string(),
+  clarification_preview: previewSchema,
   events: z.array(eventSchema),
   usage: z.object({
     model_calls: z.number(),
@@ -85,7 +103,14 @@ export const durableRunSchema = z.object({
   boundary: z.string(),
   response: resultSchema,
   progress: z.array(progressSchema),
-  supplements: z.array(z.object({ wait_id: z.string(), question: z.string(), text: z.string() })),
+  supplements: z.array(
+    z.object({
+      wait_id: z.string(),
+      question: z.string(),
+      text: z.string(),
+      clarification_preview: previewSchema,
+    }),
+  ),
 });
 export type DurableRun = z.infer<typeof durableRunSchema>;
 export function persistentRun(value: DurableRun): Run {

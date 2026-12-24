@@ -268,6 +268,7 @@ test('shared workbench: login, scoped evidence, account switch, live revocation 
     const saved = await (await page.request.get(old)).json();
     expect(saved.response.sources[0].text).toContain(clause);
     await expect(page.getByRole('textbox', { name: '请补充本次演练的班组。' })).toBeVisible();
+    await expect(page.locator('.clarification-preview')).toContainText('资料涉及本次演练');
 
     const user = await admin.post(`${url}/api/session/login`, {
       data: { username: 'pilot-admin', password },
@@ -286,6 +287,9 @@ test('shared workbench: login, scoped evidence, account switch, live revocation 
     const stopped = await streamText;
     expect(stopped).toContain('event: access_revoked');
     expect(stopped).not.toContain(clause);
+    await expect(
+      page.locator('.clarification-preview, .supplement-history, .investigation-controls textarea'),
+    ).toHaveCount(0);
     await expect(page.getByRole('combobox', { name: '知识库' })).toContainText('所有知识库');
     await page.getByRole('combobox', { name: '知识库' }).click();
     await expect(page.getByRole('option', { name: '团队手册库' })).toHaveCount(0);

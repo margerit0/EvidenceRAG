@@ -97,6 +97,7 @@ for (const scenario of [
     const details = page.getByRole('region', { name: '决策内容' });
     if (scenario === 'clarification_needed') {
       await expect(details).toContainText('请求补充信息');
+      await expect(page.locator('.outcome-copy .clarification-preview')).toContainText('版本准备');
       await expect(details).toContainText(script.result.clarification);
     } else if (scenario === 'insufficient_evidence') {
       await expect(details).toContainText('停止作答');

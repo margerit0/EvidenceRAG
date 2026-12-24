@@ -939,6 +939,7 @@ def create_app(  # noqa: PLR0912, PLR0915
                     for row in outcome.evidence
                 ],
                 "clarification": outcome.clarification,
+                **outcome.preview_fields(),
                 "events": events,
                 "usage": {
                     "model_calls": outcome.model_calls,

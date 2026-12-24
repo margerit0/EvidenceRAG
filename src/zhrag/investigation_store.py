@@ -500,9 +500,11 @@ class InvestigationStore:
                 if not text or not text.strip() or len(text) > 2000:
                     raise RunConflict("invalid_supplement", 422)
                 supplements = json.loads(row["supplements"])
-                supplements.append(
-                    {"wait_id": wait_id, "question": row["clarification"], "text": text}
-                )
+                entry = {"wait_id": wait_id, "question": row["clarification"], "text": text}
+                preview = json.loads(row["response"] or "{}").get("clarification_preview")
+                if preview:
+                    entry["clarification_preview"] = preview
+                supplements.append(entry)
                 db.execute(
                     "UPDATE runs SET supplements=%s,wait_id=NULL,clarification='',response=NULL "
                     "WHERE id=%s",
