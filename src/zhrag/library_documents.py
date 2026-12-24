@@ -99,6 +99,7 @@ class LibraryDocuments:
             raise invalid("invalid_chunk_manifest")
         passages: list[Passage] = []
         with self._store(release) as source:
+            source.load_existing_collection()
             for batch in batched(ids, 128, strict=False):
                 fetched = source.fetch(batch)
                 by_id = {passage.doc_id: passage for passage in fetched}
@@ -147,10 +148,12 @@ class LibraryDocuments:
         after_entries = after.artifacts()[0].documents
         try:
             with self._store(before) as source:
+                source.load_existing_collection()
                 before_documents = {
                     item.id: item for item in _published_documents(before_entries, source)
                 }
             with self._store(after) as source:
+                source.load_existing_collection()
                 after_documents = {
                     item.id: item for item in _published_documents(after_entries, source)
                 }
