@@ -30,6 +30,7 @@ from test_agent_answer_review import feedback
 from test_service import FakeRetriever
 from zhrag.agent import AgentSettings
 from zhrag.agent_checkpoint import new_checkpoint, unpack
+from zhrag.generation_progress import GenerationRetry, emit_generation_retry
 from zhrag.identity import IdentityStore
 from zhrag.investigation_executor import (
     BoundaryExecution,
@@ -87,6 +88,60 @@ def run(store, agent, run_id, *, fault=lambda _: None, owner="worker"):
 
 def command(store, run_id, action, key="command-key", **kwargs):
     store.command(run_id, key, action, version=store.get(run_id)["version"], **kwargs)
+
+
+def test_retry_observations_are_saved_before_model_returns(pg_case):
+    store, agent, generator, executor, run_id, _ = setup(pg_case, SEARCH, READ, ANSWER)
+    generate = generator.generate
+
+    def retry_once(system, user):
+        if not generator.calls:
+            emit_generation_retry(GenerationRetry(1, 5, "waiting", 5, "timeout"))
+            view = public_run(executor, run_id)
+            assert view["status"] == "running"
+            assert view["boundary"] == "model_call"
+            assert view["progress"][-1]["phase"] == "retrying"
+            assert view["progress"][-1]["retry"]["stage"] == "waiting"
+            assert view["response"]["usage"]["model_calls"] == 1
+            assert [a["status"] for a in view["attempts"]] == ["started"]
+            assert store.get(run_id)["checkpoint"]["phase"] == "model_call"
+            emit_generation_retry(GenerationRetry(1, 5, "attempt", 0, "timeout"))
+            assert public_run(executor, run_id)["progress"][-1]["retry"]["stage"] == "attempt"
+        return generate(system, user)
+
+    generator.generate = retry_once
+    run(store, agent, run_id)
+    view = public_run(executor, run_id)
+    assert view["status"] == "completed"
+    assert view["response"]["usage"]["model_calls"] == 3
+    assert len(view["attempts"]) == 5
+    retries = [e for e in view["progress"] if e["phase"] == "retrying"]
+    assert len(retries) == 2 and retries[0]["invocation_id"] == retries[1]["invocation_id"]
+    reopened = InvestigationStore(store.database, clock=store.clock)
+    assert (
+        public_run(InvestigationExecutor(reopened, executor.profiles, _AdmissionGate(1)), run_id)[
+            "progress"
+        ]
+        == view["progress"]
+    )
+
+
+def test_retry_observation_does_not_make_unknown_call_recoverable(pg_case):
+    store, agent, generator, _, run_id, clock = setup(pg_case, SEARCH)
+
+    def crash_during_retry(system, user):
+        emit_generation_retry(GenerationRetry(1, 5, "waiting", 5, "timeout"))
+        raise Crash()
+
+    generator.generate = crash_during_retry
+    with pytest.raises(Crash):
+        run(store, agent, run_id)
+    assert store.get(run_id)["checkpoint"]["phase"] == "model_call"
+    clock.now += 20
+    store.recover()
+    assert store.get(run_id)["status"] == "unrecoverable"
+    assert store.get(run_id)["reason"] == "call_outcome_unknown"
+    assert not generator.calls
 
 
 def test_normal_result_and_attempts_are_durable(pg_case):

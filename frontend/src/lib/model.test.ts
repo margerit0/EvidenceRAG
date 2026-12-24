@@ -7,10 +7,79 @@ import {
   progressSchema,
   resultSchema,
   safeSourceUrl,
+  retryStatus,
 } from './model';
 import { demoScript, scenarios, resumableDemo, advanceDemo } from './demo';
 
 describe('execution records', () => {
+  it('keeps retries within the original invocation without completing it or resetting its start', () => {
+    const start = demoScript('answered', 'run').events[0];
+    const waiting = progressSchema.parse({
+      ...start,
+      seq: 2,
+      phase: 'retrying',
+      elapsed_seconds: 60,
+      retry: {
+        number: 1,
+        max_retries: 5,
+        stage: 'waiting',
+        delay_seconds: 5,
+        failure_kind: 'timeout',
+      },
+    });
+    const attempt = progressSchema.parse({
+      ...waiting,
+      seq: 3,
+      elapsed_seconds: 65,
+      retry: { ...waiting.retry!, stage: 'attempt', delay_seconds: 0 },
+    });
+    const active = invocations([start, waiting, attempt]);
+    expect(active).toHaveLength(1);
+    expect(active[0].start).toBe(start.elapsed_seconds);
+    expect(active[0].end).toBeUndefined();
+    expect(active[0].retryHistory).toHaveLength(2);
+    const snapshot = resumableDemo('run', '合成问题').durable!;
+    const restored = persistentRun(
+      durableRunSchema.parse({
+        ...snapshot,
+        status: 'running',
+        progress: [start, waiting, attempt],
+      }),
+    );
+    expect(invocations(restored.progress)[0].retry).toEqual(attempt.retry);
+    expect(retryStatus(waiting.retry!)).toContain('第 1/5 次重试 · 等待 5 秒后重试');
+    expect(retryStatus(attempt.retry!)).toContain('重试请求进行中');
+    const completed = progressSchema.parse({
+      ...start,
+      seq: 4,
+      phase: 'completed',
+      elapsed_seconds: 70,
+      outcome: 'ok',
+    });
+    const [finished] = invocations([start, waiting, attempt, completed]);
+    expect(finished.end! - finished.start!).toBe(70 - start.elapsed_seconds);
+    expect(finished.retryHistory).toHaveLength(2);
+  });
+  it.each([
+    undefined,
+    { number: 6, max_retries: 5, stage: 'waiting', delay_seconds: 5, failure_kind: 'timeout' },
+    { number: 1, max_retries: 5, stage: 'waiting', delay_seconds: -1, failure_kind: 'timeout' },
+    {
+      number: 1,
+      max_retries: 5,
+      stage: 'waiting',
+      delay_seconds: 5,
+      failure_kind: 'private payload',
+    },
+  ])('rejects malformed retry progress %#', (retry) => {
+    expect(
+      progressSchema.safeParse({
+        ...demoScript('answered', 'run').events[0],
+        phase: 'retrying',
+        retry,
+      }).success,
+    ).toBe(false);
+  });
   it('restores ordered previews only on the matching question, including legacy history', () => {
     const waiting = resumableDemo('run', '合成问题');
     const before = durableRunSchema.parse(waiting.durable);

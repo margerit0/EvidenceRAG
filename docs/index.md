@@ -12,7 +12,7 @@
 | [候选重排](../openspec/specs/reranking/spec.md) | 限定重排影响的范围并拒绝无效评分。 |
 | [快速问答](../openspec/specs/answering/spec.md) | 让单库追问使用当前证据并保留可追溯的引用。 |
 | [跨库搜索](../openspec/specs/cross-library-search/spec.md) | 允许用户先查看多个授权库的原文，再决定是否生成答案。 |
-| [调查执行](../openspec/specs/agent-investigation/spec.md) | 允许多步查证，同时限制工具调用和答案发布。 |
+| [调查执行](../openspec/specs/agent-investigation/spec.md) | 允许多步查证，展示模型重试，同时限制工具调用和答案发布。 |
 | [调查恢复](../openspec/specs/resumable-investigation/spec.md) | 在同一调查内延续证据、预算与已提交的执行结果。 |
 | [目录接入](../openspec/specs/knowledge-ingestion/spec.md) | 让资料负责人按来源更新部分文件并检查失败项。 |
 | [GitHub 只读接入](../openspec/specs/github-ingestion/spec.md) | 按指定仓库、分支与目录固定提交，核对差异后再发布。 |

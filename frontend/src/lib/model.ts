@@ -61,18 +61,32 @@ export const resultSchema = z.object({
   agent_profile: z.string(),
   model: z.string().nullable().optional(),
 });
-export const progressSchema = z.object({
-  run_id: z.string(),
-  seq: z.number().int().positive(),
-  invocation_id: z.string(),
-  step: z.number().int(),
-  action: z.string(),
-  phase: z.enum(['started', 'completed']),
-  elapsed_seconds: z.number().nonnegative(),
-  outcome: z.string().nullable(),
-  evidence_ids: z.array(z.number()),
-  decision: decisionSchema.nullish(),
-});
+export const retrySchema = z
+  .object({
+    number: z.number().int().positive(),
+    max_retries: z.number().int().min(1).max(15),
+    stage: z.enum(['waiting', 'attempt']),
+    delay_seconds: z.number().min(0).max(300),
+    failure_kind: z.enum(['timeout', 'connection_interrupted', 'dns_temporary', 'http']),
+    http_status: z.number().int().min(100).max(599).nullish(),
+  })
+  .refine((retry) => retry.number <= retry.max_retries);
+export type Retry = z.infer<typeof retrySchema>;
+export const progressSchema = z
+  .object({
+    run_id: z.string(),
+    seq: z.number().int().positive(),
+    invocation_id: z.string(),
+    step: z.number().int(),
+    action: z.string(),
+    phase: z.enum(['started', 'retrying', 'completed']),
+    elapsed_seconds: z.number().nonnegative(),
+    outcome: z.string().nullable(),
+    evidence_ids: z.array(z.number()),
+    decision: decisionSchema.nullish(),
+    retry: retrySchema.nullish(),
+  })
+  .refine((event) => event.phase !== 'retrying' || !!event.retry);
 export const capabilitiesSchema = z.object({
   generation_enabled: z.boolean().default(false),
   agent_enabled: z.boolean(),
@@ -159,7 +173,24 @@ export type Invocation = {
   outcome?: string;
   evidenceIds: number[];
   decision?: Decision;
+  retry?: Retry;
+  retryHistory?: Retry[];
 };
+
+export function retryReason(retry: Retry): string {
+  if (retry.failure_kind === 'http') return `HTTP ${retry.http_status ?? '错误'}`;
+  return {
+    timeout: '调用超时',
+    connection_interrupted: '连接中断',
+    dns_temporary: '域名解析暂时失败',
+  }[retry.failure_kind];
+}
+
+export function retryStatus(retry: Retry): string {
+  return `${retryReason(retry)} · 第 ${retry.number}/${retry.max_retries} 次重试 · ${
+    retry.stage === 'waiting' ? `等待 ${retry.delay_seconds} 秒后重试` : '重试请求进行中'
+  }`;
+}
 
 export function nodeFor(action: string): NodeKey {
   if (action === 'search_docs') return 'search';
@@ -250,7 +281,10 @@ export function invocations(events: Progress[]): Invocation[] {
       evidenceIds: [],
     };
     if (e.phase === 'started') item.start = e.elapsed_seconds;
-    else {
+    else if (e.phase === 'retrying' && e.retry) {
+      item.retry = e.retry;
+      (item.retryHistory ??= []).push(e.retry);
+    } else if (e.phase === 'completed') {
       item.end = e.elapsed_seconds;
       item.outcome = e.outcome ?? undefined;
       item.evidenceIds = e.evidence_ids;

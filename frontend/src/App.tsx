@@ -44,6 +44,7 @@ import {
 } from './components/ui';
 import { Inspector } from './components/Inspector';
 import { DecisionDetails } from './components/DecisionDetails';
+import { RetryDetails } from './components/RetryDetails';
 import { LibraryAccess, SessionGate, type WorkbenchSession } from './components/SessionGate';
 import { LibraryImportButton, LibraryWorkspace } from './components/LibraryImport';
 import { ClarificationPreview, InvestigationControls } from './components/InvestigationControls';
@@ -66,6 +67,7 @@ import { playDemo, scenarios, resumableDemo, advanceDemo, type ScenarioId } from
 import { useTheme } from './lib/theme';
 import {
   actionNames,
+  retryStatus,
   batchProgress,
   invocations,
   invocationOrdinal,
@@ -334,7 +336,7 @@ function Workbench({
   const actionSummary =
     current?.state === 'running'
       ? activeCall
-        ? `${actionNames[activeCall.action] ?? activeCall.action} · 第 ${calls.filter((call) => call.action === activeCall.action).length} 次 · 执行中`
+        ? `${actionNames[activeCall.action] ?? activeCall.action} · 第 ${calls.filter((call) => call.action === activeCall.action).length} 次 · ${activeCall.retry ? retryStatus(activeCall.retry) : '执行中'}`
         : '等待下一步执行'
       : current
         ? (statusLabels[current.state] ?? current.state)
@@ -1328,6 +1330,8 @@ function Workbench({
                               <span className="invocation-ordinal">
                                 {' '}
                                 · 第 {invocationOrdinal(calls, call)} 次
+                                {call.retry &&
+                                  ` · 重试 ${call.retry.number}/${call.retry.max_retries}`}
                               </span>
                             </span>
                             <span className="timeline-round">
@@ -1421,6 +1425,10 @@ function Workbench({
                                 {invocationOrdinal(calls, selected)} 次
                               </h2>
                               <DecisionDetails
+                                call={selected}
+                                running={current?.state === 'running'}
+                              />
+                              <RetryDetails
                                 call={selected}
                                 running={current?.state === 'running'}
                               />

@@ -1109,6 +1109,15 @@ main {
   border-radius: 5px;
   color: var(--secondary);
 }
+.retry-details ol {
+  padding-left: 20px;
+  margin: 10px 0 0;
+}
+.retry-details li {
+  margin: 6px 0;
+  overflow-wrap: anywhere;
+  line-height: 1.7;
+}
 .timeline-row:hover {
   background: var(--hover);
 }
