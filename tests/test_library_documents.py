@@ -59,7 +59,13 @@ def case(monkeypatch: pytest.MonkeyPatch) -> Case:
         },
         "v1": {"old-0": Passage("old-0", "旧版完整正文。", DOCUMENT, "b" * 64, 0)},
     }
-    state: dict[str, Any] = {"current": CURRENT, "denied": False, "isolated": False}
+    state: dict[str, Any] = {
+        "current": CURRENT,
+        "denied": False,
+        "isolated": False,
+        "loaded_versions": {"v2"},
+        "loads": [],
+    }
     fetches: list[tuple[str, tuple[str, ...]]] = []
 
     @contextmanager
@@ -84,7 +90,13 @@ def case(monkeypatch: pytest.MonkeyPatch) -> Case:
         def __exit__(self, *_args: Any) -> None:
             pass
 
+        def load_existing_collection(self) -> None:
+            state["loads"].append(self.version)
+            state["loaded_versions"].add(self.version)
+
         def fetch(self, ids: Sequence[str]) -> list[Passage]:
+            if self.version not in state["loaded_versions"]:
+                raise RuntimeError("synthetic collection is released; call load() before reading")
             fetches.append((self.version, tuple(ids)))
             if state.get("during_fetch"):
                 state["during_fetch"]()
@@ -125,6 +137,28 @@ def test_complete_content_is_ordered_and_pinned_to_requested_version(case: Case)
     assert [chunk["ordinal"] for chunk in new["chunks"]] == [0, 1]
     assert old["version"] == "v1"
     assert old["chunks"][0]["text"] == "旧版完整正文。"
+    assert case.state["current"] == CURRENT
+
+
+def test_released_previous_version_is_loaded_on_each_content_read(case: Case) -> None:
+    for _ in range(2):
+        case.state["loaded_versions"].discard("v1")
+        result = case.reader.content(ADMIN, LIBRARY, "v1", DOCUMENT)
+        assert result["chunks"][0]["text"] == "旧版完整正文。"
+        assert result["version"] == "v1"
+    assert case.state["loads"] == ["v1", "v1"]
+    assert case.state["current"] == CURRENT
+
+
+def test_rollback_preview_loads_released_versions_before_reading_legacy_titles(case: Case) -> None:
+    case.state["loaded_versions"].clear()
+    for entries in case.entries.values():
+        del entries[DOCUMENT]["name"]
+    result = case.reader.rollback_preview(ADMIN, LIBRARY, CURRENT)
+    assert result["files"][0]["id"] == DOCUMENT
+    assert result["files"][0]["action"] == "updated"
+    assert case.state["loads"] == ["v2", "v1"]
+    assert {version for version, _ in case.fetches} == {"v2", "v1"}
     assert case.state["current"] == CURRENT
 
 
@@ -188,9 +222,19 @@ def test_document_content_accepts_complete_fetches_in_different_order(case: Case
     assert [chunk["ordinal"] for chunk in result["chunks"]] == [0, 1]
 
 
-def test_document_index_failure_has_context_and_is_logged(case: Case, caplog) -> None:
-    def broken_store(release):
+@pytest.mark.parametrize("stage", ["connect", "load"])
+def test_document_index_failure_has_context_and_is_logged(case: Case, caplog, stage: str) -> None:
+    original = case.reader._store
+
+    def fail():
         raise RuntimeError("synthetic-index-connection-failed")
+
+    def broken_store(release):
+        if stage == "connect":
+            fail()
+        source = original(release)
+        source.load_existing_collection = fail
+        return source
 
     case.reader._store = broken_store
     with pytest.raises(ImportErrorResponse, match="document_index_unavailable") as error:
@@ -203,6 +247,7 @@ def test_document_index_failure_has_context_and_is_logged(case: Case, caplog) ->
         "exception_type": "RuntimeError",
     }
     assert "synthetic-index-connection-failed" in caplog.text
+    assert not case.fetches
 
 
 def test_missing_version_and_document_are_explicit(case: Case) -> None:
