@@ -264,6 +264,7 @@ export function toneFor(status: string): 'neutral' | 'brand' | 'success' | 'warn
 }
 export function outcomeTone(outcome?: string): 'neutral' | 'success' | 'warning' | 'danger' {
   if (!outcome) return 'neutral';
+  if (outcome === 'output_retry') return 'warning';
   if (/failed|timeout|invalid|rejected/.test(outcome)) return 'danger';
   if (/clarification|insufficient|exhausted|cancel|limit|revise/.test(outcome)) return 'warning';
   if (['ok', 'answered', 'accepted', 'drafted', 'checked', 'created'].includes(outcome))

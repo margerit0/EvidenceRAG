@@ -168,7 +168,7 @@ def test_feishu_copies_have_source_kinds_without_provider_identifiers() -> None:
         ((GUIDE,), "clarification_needed"),
         ((ABSTAIN,), "invalid_action"),
         ((ANSWER,), "invalid_action"),
-        ((SEARCH, ANSWER), "invalid_answer"),
+        ((SEARCH, ANSWER, ANSWER, ANSWER), "invalid_answer"),
     ],
 )
 def test_terminal_decisions_and_unread_evidence(actions: tuple[object, ...], status: str) -> None:
@@ -200,7 +200,7 @@ def test_terminal_decisions_and_unread_evidence(actions: tuple[object, ...], sta
 def test_invalid_actions_do_not_dispatch(raw: str) -> None:
     with pytest.raises(ValueError, match="invalid_action"):
         parse_action(raw)
-    agent, _ = make_agent(raw)
+    agent, _ = make_agent(raw, raw, raw)
     outcome = agent.run("q")
     assert outcome.status == "invalid_action" and outcome.search_calls == 0
 
@@ -210,7 +210,7 @@ def test_nested_nonfinite_answer_has_safe_diagnostic_instead_of_escaping() -> No
         '{"action":"answer","answer":{"answerable":true,'
         '"blocks":[{"text":"private","citations":[1e999]}]}}'
     )
-    agent, _ = make_agent(SEARCH, READ, raw)
+    agent, _ = make_agent(SEARCH, READ, raw, raw, raw)
     outcome = agent.run("q")
     assert outcome.status == "invalid_answer" and not outcome.blocks
     assert outcome.events[-1].validation_error == "json_value"
@@ -500,7 +500,7 @@ def test_proceed_can_recover_by_reading_without_an_extra_classifier() -> None:
 )
 def test_rejects_bad_preview_before_observation(entry: dict[str, object]) -> None:
     action = {**ASK_TYPE, "clarification_preview": [{**DIRECTIONS[0], **entry}]}
-    agent, _ = make_agent(SEARCH, action)
+    agent, _ = make_agent(SEARCH, action, action, action)
     events: list[AgentProgress] = []
     assert agent.run("口令", observe=events.append).status == "invalid_action"
     assert "想了解哪种口令" not in repr(events)
@@ -516,13 +516,13 @@ def test_rejects_bad_preview_before_observation(entry: dict[str, object]) -> Non
     ],
 )
 def test_rejects_invalid_preview_envelopes(action: object) -> None:
-    agent, _ = make_agent(SEARCH, action, fake=PasswordRetriever())
+    agent, _ = make_agent(SEARCH, action, action, action, fake=PasswordRetriever())
     assert agent.run("口令").status == "invalid_action"
 
 
 def test_first_classification_is_mandatory_and_planning_stays_separate() -> None:
     for raw in (json.dumps(SEARCH), json.dumps({**SEARCH, "intent": "unknown"})):
-        agent, _ = make_agent(raw)
+        agent, _ = make_agent(raw, raw, raw)
         assert agent.run("q").status == "invalid_action"
     with pytest.raises(ValueError):
         parse_action(json.dumps(ASK_TYPE), ordinary=False)

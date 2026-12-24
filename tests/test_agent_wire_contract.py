@@ -13,6 +13,7 @@ from typing import Any
 import pytest
 
 from test_agent import ANSWER, PREVIEW, READ, SEARCH, InvestigationRetriever
+from test_agent_output import FLAT_ANSWER
 from test_answering import ranked
 from zhrag.agent import AgentSettings, DocumentAgent
 from zhrag.providers.answering import ChatAnswerGenerator
@@ -87,6 +88,8 @@ def test_wire_failure_retains_only_fixed_diagnostic_and_never_starts_review(
         {**SEARCH, "intent": "open"},
         READ,
         {"action": "answer", "answer": answer},
+        {"action": "answer", "answer": answer},
+        {"action": "answer", "answer": answer},
         settings=AgentSettings(review_answers=review),
     )
     result = agent.run("合成问题")
@@ -94,7 +97,19 @@ def test_wire_failure_retains_only_fixed_diagnostic_and_never_starts_review(
     assert result.events[-1].validation_error == reason
     assert not any(e.action == "review_answer" for e in result.events)
     assert PRIVATE not in repr(result)
-    assert len(sent) == 3
+    assert len(sent) == 5
+    assert sent[3]["output_validation"]["reason"] == reason
+    assert sent[4]["output_validation"]["retry"] == 2
+
+
+def test_real_chat_adapter_regenerates_flat_answer_as_a_new_model_decision() -> None:
+    agent, sent = wire_agent({**SEARCH, "intent": "open"}, READ, FLAT_ANSWER, ANSWER)
+    result = agent.run("合成问题")
+    assert result.status == "answered" and result.model_calls == len(sent) == 4
+    assert result.search_calls == result.read_calls == 1
+    assert sent[-1]["output_validation"]["reason"] == "answer_wrapper"
+    assert PRIVATE not in repr(result) + repr(sent)
+    assert "PRIVATE_REJECTED" not in repr(result) + repr(sent)
 
 
 def test_wire_clarify_after_read_is_terminal_without_review_or_invented_branch() -> None:

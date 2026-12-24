@@ -27,6 +27,7 @@ from test_agent import (
     make_agent,
 )
 from test_agent_answer_review import feedback
+from test_agent_output import FLAT_ANSWER
 from test_service import FakeRetriever
 from zhrag.agent import AgentSettings
 from zhrag.agent_checkpoint import new_checkpoint, unpack
@@ -982,12 +983,111 @@ def test_old_checkpoint_can_be_read_without_adaptive_fields():
         "current_successes",
         "current_searches",
         "correction_pending",
+        "output_retries",
+        "output_feedback",
     ):
         del cp["state"]["fields"][key]
     state = unpack(cp["state"])
     assert state.intent is None and not state.current_candidates
+    assert state.output_retries == 0 and state.output_feedback is None
     state.supplements = ({"question": "查什么？", "reply": "天气"},)
     assert state.full_question == "合成问题\n补充问题：查什么？\n用户补充：天气"
+
+
+def test_paused_invalid_model_result_is_reused_before_output_correction(pg_case):
+    store, agent, generator, executor, run_id, _ = setup(pg_case, SEARCH, READ, FLAT_ANSWER, ANSWER)
+    original = generator.generate
+
+    def pause_after_invalid_output(system, user):
+        result = original(system, user)
+        if len(generator.calls) == 3:
+            command(store, run_id, "pause")
+        return result
+
+    generator.generate = pause_after_invalid_output
+    run(store, agent, run_id)
+    row = store.get(run_id)
+    assert row["status"] == "paused" and row["checkpoint"]["phase"] == "model_result"
+    assert len(generator.calls) == 3
+    command(store, run_id, "resume", key="resume-output")
+    run(store, agent, run_id)
+    view = public_run(executor, run_id)
+    assert view["status"] == "completed" and len(generator.calls) == 4
+    assert view["response"]["usage"]["model_calls"] == 4
+    assert view["response"]["usage"]["search_calls"] == 1
+    assert view["response"]["usage"]["read_calls"] == 1
+    assert generator.calls[-1]["output_validation"]["reason"] == "answer_wrapper"
+    assert "PRIVATE_REJECTED" not in json.dumps(view, ensure_ascii=False)
+
+
+def test_saved_output_correction_survives_new_executor_without_reset(pg_case):
+    store, agent, generator, _, run_id, clock = setup(pg_case, SEARCH, READ, FLAT_ANSWER, ANSWER)
+
+    def crash_after_correction(point):
+        if point == "before_decision":
+            state = unpack(store.get(run_id)["checkpoint"]["state"])
+            if state.output_retries:
+                raise Crash()
+
+    with pytest.raises(Crash):
+        run(store, agent, run_id, fault=crash_after_correction)
+    saved = unpack(store.get(run_id)["checkpoint"]["state"])
+    assert saved.output_retries == 1 and saved.output_feedback["reason"] == "answer_wrapper"
+    assert len(generator.calls) == 3
+    clock.now += 16
+    replacement = InvestigationStore(store.database, clock=clock)
+    replacement.recover()
+    agent2, generator2 = make_agent(FLAT_ANSWER, FLAT_ANSWER, ANSWER)
+    agent2 = replace(agent2, clock=clock)
+    command(replacement, run_id, "resume")
+    run(replacement, agent2, run_id, owner="output-replacement")
+    row = replacement.get(run_id)
+    assert row["reason"] == "invalid_action" and len(generator2.calls) == 2
+    assert generator2.calls[0]["output_validation"]["retry"] == 1
+    assert generator2.calls[1]["output_validation"]["retry"] == 2
+    assert row["response"]["usage"]["model_calls"] == 5
+    assert row["response"]["usage"]["search_calls"] == 1
+
+
+def test_supplement_preserves_cumulative_output_retry_allowance(pg_case):
+    store, agent, generator, _, run_id, _ = setup(
+        pg_case,
+        SEARCH,
+        "{}",
+        CLARIFY,
+        {**READ, "intent": "proceed"},
+        FLAT_ANSWER,
+        FLAT_ANSWER,
+        ANSWER,
+    )
+    run(store, agent, run_id)
+    row = store.get(run_id)
+    state = unpack(row["checkpoint"]["state"])
+    assert row["status"] == "waiting_input" and state.output_retries == 1
+    assert state.output_feedback is None
+    command(store, run_id, "supplement", wait_id=row["wait_id"], text="所有")
+    run(store, agent, run_id)
+    row = store.get(run_id)
+    assert row["reason"] == "invalid_action" and len(generator.calls) == 6
+    assert "output_validation" not in generator.calls[3]
+    assert generator.calls[-1]["output_validation"]["retry"] == 2
+
+
+def test_unknown_output_correction_result_is_not_reissued(pg_case):
+    store, agent, generator, _, run_id, clock = setup(pg_case, SEARCH, READ, FLAT_ANSWER, ANSWER)
+
+    def crash_on_correction_return(point):
+        if point == "model_returned_before_commit" and len(generator.calls) == 4:
+            raise Crash()
+
+    with pytest.raises(Crash):
+        run(store, agent, run_id, fault=crash_on_correction_return)
+    clock.now += 16
+    replacement = InvestigationStore(store.database, clock=clock)
+    replacement.recover()
+    row = replacement.get(run_id)
+    assert row["status"] == "unrecoverable" and row["reason"] == "call_outcome_unknown"
+    assert len(generator.calls) == 4
 
 
 @pytest.mark.parametrize("reply", ["第二个", "所有", "我也不知道"])

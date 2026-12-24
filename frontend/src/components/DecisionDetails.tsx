@@ -45,6 +45,8 @@ export function DecisionDetails({ call, running }: { call: Invocation; running: 
         </>
       ) : call.outcome === 'repeated_clarification' ? (
         <p>已跳过重复追问，保留此前的补充信息。</p>
+      ) : call.outcome === 'output_retry' ? (
+        <p>模型输出未通过格式校验，已请求重新生成；此前的证据和调查预算继续保留。</p>
       ) : (
         <p>
           {call.end === undefined

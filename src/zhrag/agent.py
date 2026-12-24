@@ -19,6 +19,16 @@ from urllib.parse import urlsplit
 
 from zhrag.access_control import check_access
 from zhrag.agent_answer_review import REVIEW_CONTRACT, REVIEW_PROMPT, parse_review, review_prompt
+from zhrag.agent_output import (
+    MAX_OUTPUT_RETRIES,
+    OUTPUT_CORRECTION_CONTRACT,
+    OUTPUT_GUIDANCE,
+    OUTPUT_VALIDATION_PROMPT,
+    ActionValidationError,
+    ActionValidationReason,
+    ValidationReason,
+    validation_guidance,
+)
 from zhrag.agent_planning import (
     PLAN_PROMPT,
     PLANNED_ACTION_PROMPT,
@@ -325,33 +335,33 @@ def _unique(pairs: list[tuple[str, object]]) -> dict[str, object]:
     result: dict[str, object] = {}
     for key, value in pairs:
         if key in result:
-            raise ValueError("duplicate key")
+            raise ActionValidationError(ActionValidationReason.JSON_DUPLICATE_KEY)
         result[key] = value
     return result
 
 
 def _reject_constant(_value: str) -> object:
-    raise ValueError("nonfinite JSON")
+    raise ActionValidationError(ActionValidationReason.JSON_NONFINITE)
 
 
 def _candidate_ids(value: object, limit: int) -> list[int]:
     if not isinstance(value, list) or not 1 <= len(value) <= limit:
-        raise ValueError("candidate count")
+        raise ActionValidationError(ActionValidationReason.CANDIDATE_IDS)
     if any(type(key) is not int or key < 1 for key in value) or len(set(value)) != len(value):
-        raise ValueError("candidate id")
+        raise ActionValidationError(ActionValidationReason.CANDIDATE_IDS)
     return value
 
 
 def _validate_preview(value: object) -> None:
     if not isinstance(value, list) or not 1 <= len(value) <= 3:
-        raise ValueError("preview length")
+        raise ActionValidationError(ActionValidationReason.PREVIEW)
     for item in value:
         if not isinstance(item, dict) or set(item) != {"label", "summary", "candidate_ids"}:
-            raise ValueError("preview item")
+            raise ActionValidationError(ActionValidationReason.PREVIEW)
         for key, limit in (("label", 30), ("summary", 100)):
             text = item[key]
             if not isinstance(text, str) or not text.strip() or len(text) > limit:
-                raise ValueError("preview text")
+                raise ActionValidationError(ActionValidationReason.PREVIEW)
             text.encode("utf-8")
             item[key] = text.strip()
         _candidate_ids(item["candidate_ids"], 3)
@@ -361,7 +371,7 @@ def _ordinary_fields(obj: dict[str, object]) -> set[str]:
     fields = set()
     if "intent" in obj:
         if obj["intent"] not in ("missing_topic", "open", "proceed"):
-            raise ValueError("intent")
+            raise ActionValidationError(ActionValidationReason.ACTION_INTENT)
         fields.add("intent")
     if "reuse_candidate_ids" in obj:
         _candidate_ids(obj["reuse_candidate_ids"], 50)
@@ -379,11 +389,16 @@ def parse_action(raw: str, *, ordinary: bool = True) -> dict[str, object]:
     """Validate an action before any dispatch; no coercion or arbitrary tool names."""
     try:
         if not isinstance(raw, str) or len(raw) > 24_000:
-            raise ValueError("reply size")
+            reason = (
+                ActionValidationReason.REPLY_TYPE
+                if not isinstance(raw, str)
+                else ActionValidationReason.REPLY_SIZE
+            )
+            raise ActionValidationError(reason)
         raw.encode("utf-8")
         obj = json.loads(raw, object_pairs_hook=_unique, parse_constant=_reject_constant)
         if not isinstance(obj, dict):
-            raise ValueError("object required")
+            raise ActionValidationError(ActionValidationReason.ACTION_OBJECT)
         shapes = {
             "search_docs": {"action", "query"},
             "read_passage": {"action", "evidence_id"},
@@ -392,27 +407,37 @@ def parse_action(raw: str, *, ordinary: bool = True) -> dict[str, object]:
             "abstain": {"action"},
         }
         action = obj.get("action")
+        if action == "answer" and "answer" not in obj:
+            raise ActionValidationError(ActionValidationReason.ANSWER_WRAPPER)
         extra = _ordinary_fields(obj) if ordinary else set()
         if (
             not isinstance(action, str)
             or action not in shapes
             or set(obj) != shapes[action] | extra
         ):
-            raise ValueError("action schema")
+            raise ActionValidationError(ActionValidationReason.ACTION_SCHEMA)
         if action in {"search_docs", "clarify"}:
             key, limit = ("query", 2000) if action == "search_docs" else ("question", 500)
             value = obj[key]
             if not isinstance(value, str) or not value.strip() or len(value) > limit:
-                raise ValueError("action text")
+                raise ActionValidationError(ActionValidationReason.ACTION_TEXT)
             value.encode("utf-8")
             obj[key] = value.strip()
         if action == "read_passage" and (
             type(obj["evidence_id"]) is not int or obj["evidence_id"] < 1
         ):
-            raise ValueError("evidence id")
+            raise ActionValidationError(ActionValidationReason.EVIDENCE_ID)
         return dict(obj)
-    except (ValueError, TypeError, RecursionError):
-        raise ValueError("invalid_action") from None
+    except ActionValidationError:
+        raise
+    except json.JSONDecodeError:
+        raise ActionValidationError(ActionValidationReason.JSON_SYNTAX) from None
+    except UnicodeError:
+        raise ActionValidationError(ActionValidationReason.INVALID_UNICODE) from None
+    except RecursionError:
+        raise ActionValidationError(ActionValidationReason.JSON_DEPTH) from None
+    except (ValueError, TypeError):
+        raise ActionValidationError(ActionValidationReason.ACTION_SCHEMA) from None
 
 
 def _clarification_key(question: str) -> str:
@@ -452,6 +477,8 @@ class _Run:
     current_successes: int = 0
     correction_pending: bool = False
     repeated_clarification: bool = False
+    output_retries: int = 0
+    output_feedback: dict[str, object] | None = None
 
     @property
     def full_question(self) -> str:
@@ -504,6 +531,12 @@ class DocumentAgent:
             profile["clarification_contract"] = "adaptive-clarification-v3"
             profile["action_rules"] = _ACTION_RULES
             profile["initial_prompt"] = INITIAL_PROMPT
+            profile["output_correction"] = {
+                "contract": OUTPUT_CORRECTION_CONTRACT,
+                "max_retries": MAX_OUTPUT_RETRIES,
+                "guidance": OUTPUT_GUIDANCE,
+                "prompt": OUTPUT_VALIDATION_PROMPT,
+            }
         if self.settings.review_answers:
             profile["answer_review"] = {
                 "contract": REVIEW_CONTRACT,
@@ -522,6 +555,8 @@ class DocumentAgent:
     @property
     def _system_prompt(self) -> str:
         prompt = PLANNED_ACTION_PROMPT if self.settings.plan_investigation else SYSTEM_PROMPT
+        if not self.settings.plan_investigation:
+            prompt += OUTPUT_VALIDATION_PROMPT
         return prompt + REVIEW_GUIDANCE if self.settings.review_answers else prompt
 
     def _elapsed(self, state: _Run) -> float:
@@ -579,6 +614,8 @@ class DocumentAgent:
             if state.repeated_clarification:
                 payload["repeated_clarification"] = True
             payload["next_action_rules"] = self._action_rules(state)
+            if state.output_feedback is not None:
+                payload["output_validation"] = state.output_feedback
         if state.review_feedback is not None:
             payload["answer_review"] = state.review_feedback
         if state.plan is not None:
@@ -625,7 +662,7 @@ class DocumentAgent:
         action: str,
         outcome: str,
         ids: tuple[int, ...] = (),
-        validation_error: AnswerValidationReason | None = None,
+        validation_error: ValidationReason | None = None,
         *,
         observe: bool = True,
     ) -> None:
@@ -666,7 +703,7 @@ class DocumentAgent:
         blocks: tuple[AnswerBlock, ...] = (),
         clarification: str = "",
         clarification_preview: tuple[PreviewItem, ...] = (),
-        validation_error: AnswerValidationReason | None = None,
+        validation_error: ValidationReason | None = None,
     ) -> AgentOutcome:
         self._event(state, "finish", status, validation_error=validation_error)
         return AgentOutcome(
@@ -831,7 +868,7 @@ class DocumentAgent:
             and not state.search_calls
             and state.intent_turn != len(state.supplements)
         ):
-            return INITIAL_PROMPT, self._prompt(state)
+            return INITIAL_PROMPT + OUTPUT_VALIDATION_PROMPT, self._prompt(state)
         return self._system_prompt, self._prompt(state)
 
     def _handle_reply(self, state: _Run, raw: str, *, reviewing: bool) -> AgentOutcome | None:
@@ -845,8 +882,14 @@ class DocumentAgent:
         try:
             action = parse_action(raw)
             self._bind_intent(state, action)
+        except ActionValidationError as exc:
+            return self._reject_output(state, "invalid_action", exc.reason)
         except ValueError:
             return self._outcome(state, "invalid_action")
+        state.output_feedback = None
+        return self._ordinary_action(state, action)
+
+    def _ordinary_action(self, state: _Run, action: dict[str, object]) -> AgentOutcome | None:
         if action["action"] == "clarify":
             issue = self._clarification_issue(state, action)
             if issue:
@@ -867,6 +910,22 @@ class DocumentAgent:
         self._observe_decision(state, action)
         return self._dispatch(state, action)
 
+    def _reject_output(
+        self, state: _Run, status: AgentStatus, reason: ValidationReason
+    ) -> AgentOutcome | None:
+        if self.settings.plan_investigation or state.output_retries >= MAX_OUTPUT_RETRIES:
+            return self._outcome(state, status, validation_error=reason)
+        state.output_retries += 1
+        state.output_feedback = {
+            "reason": reason.value,
+            "guidance": validation_guidance(reason),
+            "retry": state.output_retries,
+            "max_retries": MAX_OUTPUT_RETRIES,
+        }
+        stage = "decide" if status == "invalid_action" else "validate_answer"
+        self._event(state, stage, "output_retry", validation_error=reason)
+        return None
+
     @staticmethod
     def _bind_intent(state: _Run, action: dict[str, object]) -> None:
         turn = len(state.supplements)
@@ -879,7 +938,7 @@ class DocumentAgent:
             return
         intent = action.get("intent")
         if not isinstance(intent, str):
-            raise ValueError("missing intent")
+            raise ActionValidationError(ActionValidationReason.ACTION_INTENT)
         reuse = set(cast(list[int], action.get("reuse_candidate_ids", [])))
         if not reuse <= state.candidates.keys() or (
             intent == "missing_topic" and state.search_calls
@@ -1017,11 +1076,11 @@ class DocumentAgent:
             try:
                 blocks = parse_answer(_json(action["answer"]), context, AnswerSettings())
             except AnswerValidationError as exc:
-                return self._outcome(state, "invalid_answer", validation_error=exc.reason)
+                return self._reject_output(state, "invalid_answer", exc.reason)
             except (ValueError, TypeError, RecursionError):
                 # Values such as 1e999 can decode to infinity before re-encoding.
-                return self._outcome(
-                    state, "invalid_answer", validation_error=AnswerValidationReason.JSON_VALUE
+                return self._reject_output(
+                    state, "invalid_answer", AnswerValidationReason.JSON_VALUE
                 )
             if blocks and state.assessment is not None:
                 issue = answer_gate(state.assessment, blocks)

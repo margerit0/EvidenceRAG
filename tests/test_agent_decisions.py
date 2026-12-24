@@ -81,12 +81,14 @@ def test_terminal_choices_have_decision_content(action: dict[str, str]) -> None:
     ],
 )
 def test_failed_decisions_never_publish_unvalidated_reply_content(reply: object) -> None:
-    agent, _ = make_agent(reply)
+    agent, _ = make_agent(reply, reply, reply)
     progress: list[AgentProgress] = []
     outcome = agent.run("合成问题", observe=progress.append)
     assert outcome.status in {"generation_timeout", "invalid_action"}
     assert all(asdict(event).get("decision") is None for event in progress)
-    assert progress[1].outcome == outcome.status
+    assert progress[1].outcome == (
+        outcome.status if isinstance(reply, GenerationError) else "output_retry"
+    )
     assert "PRIVATE_" not in repr(progress)
 
 
@@ -129,10 +131,12 @@ def test_http_decisions_survive_streaming_and_final_response(stream: bool) -> No
 
 
 def test_batch_response_keeps_invalid_decision_status_and_no_raw_reply() -> None:
-    client = TestClient(app_for({"action": "PRIVATE_INVALID_ACTION"}))
+    invalid = {"action": "PRIVATE_INVALID_ACTION"}
+    client = TestClient(app_for(invalid, invalid, invalid))
     response = client.post("/api/investigate", json={"query": "合成问题"})
     decision = response.json()["events"][0]
-    assert decision["action"] == "decide" and decision["outcome"] == "invalid_action"
+    assert decision["action"] == "decide" and decision["outcome"] == "output_retry"
+    assert response.json()["status"] == "invalid_action"
     assert decision.get("decision") is None
     assert "PRIVATE_" not in response.text
 

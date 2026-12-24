@@ -137,6 +137,7 @@ class BoundaryExecution:
             self.state.assessment = None
             self.state.planning_feedback = None
             self.state.pending_answer = None
+            self.state.output_feedback = None
             self.state.review_feedback = None
             self.cp["supplements_applied"] = len(supplements)
 
