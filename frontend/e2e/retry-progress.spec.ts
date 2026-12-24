@@ -78,6 +78,11 @@ for (const width of [1440, 390]) {
       await expect(page.locator('.timeline-row')).toHaveCount(1);
       await page.locator('.timeline-row').first().click();
       await expect(page.getByRole('region', { name: '模型调用重试' })).toContainText('调用超时');
+      const retryDetails = page.getByRole('region', { name: '模型调用重试' });
+      await expect(retryDetails).toBeInViewport({ ratio: 1 });
+      expect(
+        await retryDetails.evaluate((element) => element.scrollWidth <= element.clientWidth),
+      ).toBe(true);
       await page.screenshot({ path: info.outputPath('retry-waiting.png') });
       await emit(page, 'progress', {
         ...waiting,

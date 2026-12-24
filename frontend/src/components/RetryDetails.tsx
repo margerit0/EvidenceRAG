@@ -7,7 +7,7 @@ export function RetryDetails({ call, running }: { call: Invocation; running: boo
     history.filter((retry) => retry.stage === 'attempt').map((retry) => retry.number),
   );
   return (
-    <section className="decision-details retry-details" aria-label="模型调用重试">
+    <section className="decision-detail retry-details" aria-label="模型调用重试">
       <h3>模型调用重试</h3>
       <p>
         {call.end === undefined && running
