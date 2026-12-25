@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import hashlib
+import importlib.util
 import json
 import os
+import sys
 from datetime import datetime
 from io import BytesIO
 from pathlib import Path
@@ -15,13 +17,15 @@ import pytest
 
 from zhrag.directory_ingestion import DirectoryIngestion, UploadFile
 from zhrag.directory_parsers import parse_local
-from zhrag.identity import IdentityStore
+from zhrag.identity import AccessDenied, IdentityStore
 from zhrag.io_utils import seal_binary, staged_binary
+from zhrag.library_catalog import LibraryCatalog
 from zhrag.library_imports import ImportErrorResponse
 from zhrag.library_releases import ReleaseRegistry
 from zhrag.paddle_ocr import PaddleOCR
 
 if TYPE_CHECKING:
+    from zhrag.identity import Principal
     from zhrag.postgres import Postgres
 
 
@@ -303,3 +307,130 @@ def test_paddle_queue_preserves_job_and_budget_across_restart(
     assert worker.status(actor, library, batch)["files"][1]["error"] == "paddle_submission_unknown"
     worker.retry(actor, library, batch)
     assert not worker.process_next()
+
+
+def _upload_image(
+    worker: DirectoryIngestion, actor: Principal, library: str, source: str, batch: str
+) -> bytes:
+    raw = b"synthetic-image"
+    worker.create_source(actor, library, source, "合成图片")
+    worker.create_batch(
+        actor, library, batch, source, [UploadFile.normalize("notice.png", len(raw))]
+    )
+    with staged_binary(worker.originals) as (path, output):
+        output.write(raw)
+        seal_binary(output)
+        worker.accept_upload(
+            actor, library, batch, 0, staged=path, digest=hashlib.sha256(raw).hexdigest()
+        )
+    return raw
+
+
+def test_default_ocr_covers_existing_and_web_created_library(
+    pg_database: Postgres, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("zhrag.directory_ingestion.validate_image", lambda *_: None)
+    identity = IdentityStore(pg_database)
+    identity.create_library("existing", "Existing synthetic library", all_users=True)
+    identity.create_account("creator", "synthetic-password", admin=True)
+    token = identity.sign_in("creator", "synthetic-password", "synthetic-ocr")
+    actor = identity.authenticate(token)
+    assert actor is not None
+    registry = ReleaseRegistry(pg_database)
+    provider = _OfflinePaddle(
+        [
+            {"data": {"jobId": "existing-image"}},
+            {
+                "data": {
+                    "state": "done",
+                    "resultUrl": {"jsonUrl": "https://example.bcebos.com/result"},
+                }
+            },
+            {"result": {"layoutParsingResults": [{"markdown": {"text": "合成已有通知"}}]}},
+            {"data": {"jobId": "future-image"}},
+            {
+                "data": {
+                    "state": "done",
+                    "resultUrl": {"jsonUrl": "https://example.bcebos.com/result"},
+                }
+            },
+            {"result": {"layoutParsingResults": [{"markdown": {"text": "合成通知 528 元"}}]}},
+        ]
+    )
+    worker = DirectoryIngestion(registry, tmp_path / "originals", paddle=provider, paddle_budget=2)
+    _upload_image(worker, actor, "existing", "a" * 32, "b" * 32)
+    assert worker.process_next()
+    with pg_database.transaction() as db:
+        db.execute("UPDATE directory_files SET next_attempt='epoch'")
+    assert worker.process_next()
+    catalog = LibraryCatalog(pg_database, ["existing"], "synthetic-ocr", lambda _: None)
+    library = catalog.create(actor, "Future OCR library", "c" * 32)["id"]
+    raw = _upload_image(worker, actor, library, "d" * 32, "e" * 32)
+    assert worker.process_next()
+    assert sum(request.get_method() == "POST" for request in provider.requests) == 2
+    pending = worker.status(actor, library, "e" * 32)["files"][0]
+    assert pending["status"] == "queued" and pending["error"] is None
+    assert worker.review(actor, library, "e" * 32, 0)["cloud_job"] == "future-image"
+    with pg_database.transaction() as db:
+        db.execute(
+            "UPDATE directory_files SET next_attempt='epoch' WHERE library_id=%s", (library,)
+        )
+    assert worker.process_next()
+    assert "528 元" in worker.preview(actor, library, "e" * 32, 0)
+    assert worker.original(actor, library, "e" * 32, 0)[1] == raw
+    identity.create_account("nonmember", "synthetic-password", admin=True)
+    other = identity.authenticate(
+        identity.sign_in("nonmember", "synthetic-password", "synthetic-nonmember")
+    )
+    assert other is not None
+    with pytest.raises(AccessDenied):
+        worker.original(other, library, "e" * 32, 0)
+    with pytest.raises(AccessDenied):
+        worker.preview(other, library, "e" * 32, 0)
+    with pg_database.transaction() as db:
+        assert db.execute("SELECT submitted FROM directory_ocr_budget").fetchall() == [
+            {"submitted": 2}
+        ]
+    _upload_image(worker, actor, library, "f" * 32, "1" * 32)
+    assert worker.process_next()
+    assert worker.status(actor, library, "1" * 32)["files"][0]["error"] == "paddle_daily_budget"
+    assert sum(request.get_method() == "POST" for request in provider.requests) == 2
+
+
+@pytest.mark.parametrize(
+    ("libraries", "expected"),
+    [(frozenset({"other"}), "paddle_library_disabled"), (None, "paddle_credentials")],
+)
+def test_worker_cli_preserves_explicit_scope_and_requires_credentials(
+    pg_database: Postgres,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    libraries: frozenset[str] | None,
+    expected: str,
+) -> None:
+    identity = IdentityStore(pg_database)
+    identity.create_library("synthetic", "Synthetic CLI library", all_users=True)
+    identity.create_account("cli-admin", "synthetic-password", admin=True)
+    actor = identity.authenticate(
+        identity.sign_in("cli-admin", "synthetic-password", "synthetic-cli")
+    )
+    assert actor is not None
+    originals = tmp_path / "originals"
+    worker = DirectoryIngestion(ReleaseRegistry(pg_database), originals)
+    _upload_image(worker, actor, "synthetic", "a" * 32, "b" * 32)
+    spec = importlib.util.spec_from_file_location(
+        "ocr_worker_test",
+        Path(__file__).resolve().parents[1] / "scripts/directory_ingestion_worker.py",
+    )
+    assert spec is not None and spec.loader is not None
+    runner = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(runner)
+    arguments = ["worker", "--originals", str(originals), "--once", "--paddle-daily-budget", "1"]
+    for library in libraries or ():
+        arguments.extend(["--paddle-library", library])
+    monkeypatch.setattr(sys, "argv", arguments)
+    monkeypatch.delenv("PADDLEOCR_ACCESS_TOKEN", raising=False)
+    monkeypatch.setenv("ZHRAG_DATABASE_URL", "synthetic-dsn")
+    monkeypatch.setattr(runner, "Postgres", lambda _: pg_database)
+    assert runner.main() == 0
+    assert worker.status(actor, "synthetic", "b" * 32)["files"][0]["error"] == expected

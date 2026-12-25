@@ -24,7 +24,11 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--originals", type=Path, required=True)
     parser.add_argument("--once", action="store_true", help="drain available jobs and exit")
-    parser.add_argument("--paddle-library", action="append", default=[])
+    parser.add_argument(
+        "--paddle-library",
+        action="append",
+        help="restrict cloud OCR to these IDs; omitted allows all current and future libraries",
+    )
     parser.add_argument("--paddle-model", default=DEFAULT_MODEL)
     parser.add_argument("--paddle-daily-budget", type=int, default=0)
     parser.add_argument("--paddle-concurrency", type=int, default=1)
@@ -47,7 +51,9 @@ def main() -> int:
         ReleaseRegistry(database),
         args.originals,
         paddle=paddle,
-        paddle_libraries=frozenset(args.paddle_library),
+        paddle_libraries=frozenset(args.paddle_library)
+        if args.paddle_library is not None
+        else None,
         paddle_budget=args.paddle_daily_budget,
         paddle_concurrency=args.paddle_concurrency,
     )

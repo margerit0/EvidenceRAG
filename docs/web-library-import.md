@@ -82,10 +82,13 @@ PDF 使用本地 Docling 和中文 RapidOCR。DOCX 的位置以标题、段落�
 按可见工作表和行解析，数据行携带表头语义及单元格范围。公式使用文件中已保存的计算值，
 缺少缓存时显示「公式结果未知」。
 
-经批准可向 AI Studio 发送图片的知识库，可在 worker 环境配置
-`PADDLEOCR_ACCESS_TOKEN`，启动时增加 `--paddle-library personal --paddle-daily-budget 20`。
-这个预算示例按 UTC 日期限制提交次数。可重复传入 `--paddle-library` 指定多个库，并用
-`--paddle-concurrency`、`--paddle-timeout`、`--paddle-model` 控制并发、单次请求超时及模型。
+独立 PNG/JPEG 默认允许所有现有及未来新建知识库使用 AI Studio 云端 OCR。worker 环境配置
+`PADDLEOCR_ACCESS_TOKEN`，启动时增加 `--paddle-daily-budget 20` 即可，新建库无需补配名单或重启。
+这个预算示例按 UTC 日期限制所有库共享的提交次数。需要限制范围时显式传入
+`--paddle-library personal`，可重复指定多个库；旧启动参数中的名单仍会限制范围。
+使用 `--paddle-concurrency`、`--paddle-timeout`、`--paddle-model` 控制并发、单次请求超时及模型。
+缺少令牌时显示凭据不可用，预算耗尽时延后处理。默认启用云端 OCR 不改变知识库成员权限。
+调整允许范围后，已有的 `paddle_library_disabled` 失败项可在网页点击「重试失败项」。
 等待额度时任务留在队列。已有任务 ID 会在重启后继续查询。提交结果未知时，先在 AI Studio
 检查账号任务和用量，再决定是否提交新批次。
 
