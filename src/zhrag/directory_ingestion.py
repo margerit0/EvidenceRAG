@@ -159,7 +159,7 @@ class DirectoryIngestion:
         originals: Path,
         *,
         paddle: PaddleOCR | None = None,
-        paddle_libraries: frozenset[str] = frozenset(),
+        paddle_libraries: frozenset[str] | None = None,
         paddle_budget: int = 0,
         paddle_concurrency: int = 1,
     ):
@@ -744,7 +744,7 @@ class DirectoryIngestion:
                 return None
         if row["cloud_job"] == "":
             raise ImportErrorResponse("paddle_submission_unknown")
-        if row["library_id"] not in self.paddle_libraries:
+        if self.paddle_libraries is not None and row["library_id"] not in self.paddle_libraries:
             raise ImportErrorResponse("paddle_library_disabled")
         paddle = self.paddle
         if paddle is None:
