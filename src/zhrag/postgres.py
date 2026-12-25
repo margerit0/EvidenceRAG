@@ -24,6 +24,7 @@ _MIGRATIONS = (
     "011_cross_library_searches.sql",
     "012_investigation_libraries.sql",
     "013_github_app_credentials.sql",
+    "014_web_libraries.sql",
 )
 
 

@@ -61,7 +61,7 @@ jobs:
       - uses: astral-sh/setup-uv@v5
       - run: uv sync --extra dev --extra service --python 3.13
         working-directory: .
-      - run: uv run pytest tests/test_identity_p0.py tests/test_investigations.py tests/test_investigation_lifecycle.py tests/test_serve.py
+      - run: uv run pytest tests/test_identity_p0.py tests/test_investigations.py tests/test_investigation_lifecycle.py tests/test_serve.py tests/test_library_catalog.py
         working-directory: .
       - run: npm run test:persistence
       - name: Save browser failure diagnostics

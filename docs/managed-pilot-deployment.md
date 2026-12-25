@@ -46,7 +46,7 @@ $python = '.venv/Scripts/python.exe'
 ## 知识接入部署
 
 为试点单独配置 PostgreSQL、Milvus 数据库或实例和持久化原件目录。在仓库根安装 service、milvus
-和 ingestion 所需依赖，构建前端，应用迁移 001–013。创建受限目标库并显式授予试点员工和资料管理员
+和 ingestion 所需依赖，构建前端，应用迁移 001–014。创建受限目标库并显式授予试点员工和资料管理员
 成员权限。权限与接入范围核对见[资料负责人操作说明](knowledge-ingestion-pilot-operations.md)。
 
 ```powershell
@@ -64,6 +64,8 @@ npm.cmd --prefix frontend run build
 ```powershell
 & $python scripts/directory_ingestion_worker.py --originals C:/rag-pilot/originals
 ```
+
+网页「新建知识库」在启用 `--managed-libraries` 与 `--web-import-uri` 后可用。新库复用当前导入存储并保存独立版本，自动授予创建者成员权限，无需重启。目录范围由初始挂载库、导入定位符及实际存储地址和数据库确定；升级时保持这些配置，重启后恢复本部署创建的库。更换挂载库集合或导入存储前需核对并迁移创建目录，不自动加载同数据库中其他部署或未挂载的 CLI 库。
 
 - 按[目录导入](web-library-import.md#目录导入)预置 Docling 和中文 OCR 模型。图片仅为已批准的库
   配置 `PADDLEOCR_ACCESS_TOKEN`、`--paddle-library` 和 `--paddle-daily-budget`。

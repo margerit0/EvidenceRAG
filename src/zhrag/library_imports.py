@@ -6,7 +6,7 @@ import json
 import re
 import unicodedata
 import uuid
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from contextlib import ExitStack
 from dataclasses import asdict, dataclass
 from datetime import datetime
@@ -267,13 +267,16 @@ class LibraryImports:
         with self.registry.database.transaction() as db:
             require_session(db, actor, admin=True)
 
-    def libraries(self, actor: Principal, ids: set[str]) -> list[dict[str, Any]]:
+    def libraries(self, actor: Principal, ids: Collection[str]) -> list[dict[str, Any]]:
         with self.registry.database.transaction() as db:
             require_session(db, actor, admin=True)
             return list(
                 db.execute(
-                    "SELECT id, name FROM libraries WHERE id=ANY(%s) ORDER BY name, id",
-                    (list(ids),),
+                    "SELECT id, name FROM libraries WHERE id=ANY(%s) AND ("
+                    "NOT EXISTS (SELECT 1 FROM web_libraries w WHERE w.library_id=libraries.id) "
+                    "OR EXISTS (SELECT 1 FROM library_members m WHERE m.library_id=libraries.id "
+                    "AND m.user_id=%s)) ORDER BY name, id",
+                    (list(ids), actor.id),
                 )
             )
 

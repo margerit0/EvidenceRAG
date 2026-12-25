@@ -239,6 +239,7 @@ function SharedWorkbench({ scope }: { scope: WorkbenchSession }) {
       {managing && (
         <LibraryWorkspace
           preferredLibrary={management?.library}
+          onLibraryCreated={scope.setLibraryId}
           username={scope.session.user.username}
           onBack={closeManagement}
           onSignOut={viewScope.onSignOut}

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from dataclasses import asdict
 from typing import TYPE_CHECKING, Annotated, Any
 
@@ -13,6 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from starlette.concurrency import run_in_threadpool
 
 from zhrag.identity import AccessDenied, AuditEvent, Principal
+from zhrag.library_catalog import LibraryCatalog
 from zhrag.library_imports import (
     MAX_FILES,
     MAX_TOTAL_BYTES,
@@ -64,6 +65,12 @@ class Rollback(BaseModel):
     request_id: Annotated[str, Field(pattern=r"^rollback-[0-9a-f]{32}$")]
 
 
+class CreateLibrary(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: Annotated[str, Field(min_length=1, max_length=100)]
+    request_id: Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")]
+
+
 async def _body[T: BaseModel](
     request: Request, model: type[T], code: str, *, limit: int = _MAX_BODY
 ) -> T:
@@ -81,13 +88,41 @@ async def _body[T: BaseModel](
         raise ImportErrorResponse(code) from None
 
 
+def _install_catalog(
+    app: FastAPI,
+    imports: LibraryImports,
+    libraries: Collection[str],
+    catalog: LibraryCatalog | None,
+) -> None:
+    prefix = "/api/admin/imports"
+
+    @app.get(prefix)
+    def list_libraries(request: Request) -> dict[str, Any]:
+        return {
+            "libraries": imports.libraries(principal(request), libraries),
+            "create_library": catalog is not None,
+        }
+
+    @app.post(prefix, status_code=201)
+    async def create_library(request: Request) -> dict[str, Any]:
+        actor = principal(request)
+        await run_in_threadpool(imports.authorize, actor)
+        if catalog is None:
+            raise ImportErrorResponse("library_creation_disabled", 409)
+        body = await _body(request, CreateLibrary, "invalid_library", limit=4096)
+        return await run_in_threadpool(catalog.create, actor, body.name, body.request_id)
+
+
 def install_library_imports(
     app: FastAPI,
     imports: LibraryImports,
-    libraries: set[str],
+    libraries: Collection[str],
     directories: DirectoryIngestion | None = None,
+    *,
+    catalog: LibraryCatalog | None = None,
 ) -> None:
     prefix = "/api/admin/imports"
+    _install_catalog(app, imports, libraries, catalog)
 
     def check(library: str) -> None:
         if library not in libraries:
@@ -104,10 +139,6 @@ def install_library_imports(
             },
             status_code=exc.status,
         )
-
-    @app.get(prefix)
-    def list_libraries(request: Request) -> dict[str, Any]:
-        return {"libraries": imports.libraries(principal(request), libraries)}
 
     @app.get(prefix + "/{library}")
     def status(request: Request, library: str) -> dict[str, Any]:

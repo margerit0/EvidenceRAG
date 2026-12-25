@@ -42,6 +42,7 @@ from zhrag.ingest import IngestState
 from zhrag.investigation_store import fingerprint
 from zhrag.io_utils import read_json, read_jsonl
 from zhrag.lexical import SparseIndex
+from zhrag.library_catalog import LibraryCatalog
 from zhrag.library_imports import PERSONAL_LIBRARY_SCOPE, LibraryImports
 from zhrag.library_releases import ReleaseRegistry
 from zhrag.milvus_connections import MilvusConnections, normalize_milvus_locator
@@ -738,6 +739,7 @@ class _ManagedRuntimes:
         self.cache: dict[tuple[str, str], LibraryRuntime] = {}
         self.indexes: dict[tuple[str, str], tuple[MilvusStore, int]] = {}
         self.lock = Lock()
+        self.catalog: LibraryCatalog | None = None
 
     def load(self, library: str, version: str) -> LibraryRuntime:
         key = (library, version)
@@ -783,11 +785,13 @@ class _ManagedRuntimes:
             return self.unpublished
 
     def historical(self, library: str, version: str | None, snapshot: str) -> LibraryRuntime:
+        if self.catalog is not None and library not in self.catalog:
+            raise ValueError("managed knowledge library is not mounted in this deployment")
         version = version or self.registry.version_for_snapshot(library, snapshot)
         return self.load(library, version) if version else self.current(library)
 
     def readiness(self) -> None:
-        for library in self.args.managed_libraries:
+        for library in self.catalog if self.catalog is not None else self.args.managed_libraries:
             runtime = self.current(library)
             if runtime.version is None:
                 continue
@@ -844,7 +848,22 @@ def _configure_app(args: argparse.Namespace, stack: ExitStack) -> tuple[ServiceI
         directories = DirectoryIngestion(registry, args.directory_originals)
     if args.managed_libraries:
         managed = _ManagedRuntimes(registry, args, stack, connections, imports)
-        libraries = {library: managed.current(library) for library in args.managed_libraries}
+        libraries: Mapping[str, LibraryRuntime]
+        if imports is not None:
+            service_key = fingerprint(
+                [
+                    sorted(args.managed_libraries),
+                    imports.locator,
+                    imports.writer.uri,
+                    imports.writer.database,
+                ]
+            )
+            libraries = LibraryCatalog(
+                identity.database, args.managed_libraries, service_key, managed.current
+            )
+            managed.catalog = libraries
+        else:
+            libraries = {library: managed.current(library) for library in args.managed_libraries}
         shared = SharedService(
             identity,
             libraries,

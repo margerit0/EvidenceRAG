@@ -51,7 +51,7 @@ def test_release_migration_preserves_legacy_run(monkeypatch: pytest.MonkeyPatch)
             }
             assert db.execute(
                 "SELECT version FROM schema_migrations ORDER BY version"
-            ).fetchall() == [{"version": version} for version in range(1, 14)]
+            ).fetchall() == [{"version": version} for version in range(1, 15)]
             assert db.execute(
                 "SELECT library_id, snapshot, library_release FROM investigation_libraries "
                 "WHERE run_id='old'"

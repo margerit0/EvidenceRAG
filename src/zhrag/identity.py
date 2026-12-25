@@ -136,7 +136,9 @@ def require_ingestion_access(
     if lock:
         db.execute("SELECT id FROM libraries WHERE id=%s FOR NO KEY UPDATE", (library,))
     if db.execute(
-        "SELECT 1 FROM remote_ingestion_sources WHERE library_id=%s LIMIT 1", (library,)
+        "SELECT 1 FROM remote_ingestion_sources WHERE library_id=%s "
+        "UNION ALL SELECT 1 FROM web_libraries WHERE library_id=%s LIMIT 1",
+        (library, library),
     ).fetchone():
         require_library(db, actor.id, library, allow_isolated=allow_isolated)
 
