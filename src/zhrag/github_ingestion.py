@@ -19,6 +19,7 @@ from zhrag.directory_ingestion import (
 )
 from zhrag.directory_parsers import SUPPORTED_SUFFIXES
 from zhrag.github_app import GitHubApp, GitHubError, GitHubScope
+from zhrag.github_credentials import GitHubCredentials
 from zhrag.identity import AuditEvent, Principal, require_library, require_session
 from zhrag.investigation_store import InvestigationStore
 from zhrag.io_utils import publish_binary, seal_binary, staged_binary
@@ -39,6 +40,7 @@ class GitHubIngestion:
     def __init__(self, directory: DirectoryIngestion, app: GitHubApp):
         self.directory, self.app = directory, app
         self.database = directory.registry.database
+        self.credentials = GitHubCredentials(self.database, directory.originals)
 
     def create(
         self,
@@ -49,6 +51,7 @@ class GitHubIngestion:
         scope: GitHubScope,
         *,
         interval: int,
+        app_id: int | None = None,
     ) -> None:
         name = _component(name)
         with self.database.transaction() as db:
@@ -59,6 +62,13 @@ class GitHubIngestion:
             ).fetchone()
             if not policy or policy["all_users"]:
                 raise ImportErrorResponse("github_private_library_required", 409)
+            if (
+                app_id is not None
+                and not db.execute(
+                    "SELECT 1 FROM github_apps WHERE library_id=%s AND app_id=%s", (library, app_id)
+                ).fetchone()
+            ):
+                raise ImportErrorResponse("github_app_not_configured", 409)
             cursor = db.execute(
                 "INSERT INTO directory_sources VALUES (%s,%s,%s) ON CONFLICT DO NOTHING",
                 (library, source, name),
@@ -66,19 +76,25 @@ class GitHubIngestion:
             if not cursor.rowcount:
                 former = db.execute(
                     """SELECT s.name,g.installation,g.repository_id,g.owner,g.repository,
-                    g.branch,g.directory,g.interval_seconds FROM directory_sources s
+                    g.branch,g.directory,g.interval_seconds,g.app_id FROM directory_sources s
                     JOIN github_sources g ON (g.library_id,g.source_id)=(s.library_id,s.id)
                     WHERE s.library_id=%s AND s.id=%s""",
                     (library, source),
                 ).fetchone()
-                if former != {"name": name, **asdict(scope), "interval_seconds": interval}:
+                if former != {
+                    "name": name,
+                    **asdict(scope),
+                    "interval_seconds": interval,
+                    "app_id": app_id,
+                }:
                     raise ImportErrorResponse("idempotency_conflict", 409)
                 return
             db.execute(
                 """INSERT INTO github_sources
                 (library_id,source_id,actor_id,installation,repository_id,owner,repository,
-                branch,directory,interval_seconds) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
-                (library, source, actor.id, *asdict(scope).values(), interval),
+                branch,directory,interval_seconds,app_id)
+                VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+                (library, source, actor.id, *asdict(scope).values(), interval, app_id),
             )
             self._audit(db, library, source, "create", actor.id)
 
@@ -206,7 +222,12 @@ class GitHubIngestion:
                 )
             )
         )
-        head = self.app.head(scope)
+        app = (
+            self.app
+            if row["app_id"] is None
+            else self.credentials.app(row["library_id"], row["app_id"])
+        )
+        head = app.head(scope)
         library, source = self._key(row)
         pending = row["pending_commit"]
         batch = row["pending_batch"]
@@ -247,8 +268,8 @@ class GitHubIngestion:
                 (commit, library, source),
             )
         if batch is None:
-            batch = self._manifest(row, scope, commit)
-        self._download(row, scope, batch)
+            batch = self._manifest(row, scope, commit, app)
+        self._download(row, scope, batch, app)
         with self.database.transaction() as db:
             self._fence(db, row)
             self._finish(db, row, batch)
@@ -267,7 +288,9 @@ class GitHubIngestion:
             (batch, *self._key(row)),
         )
 
-    def _manifest(self, row: dict[str, Any], scope: GitHubScope, commit: str) -> str:
+    def _manifest(
+        self, row: dict[str, Any], scope: GitHubScope, commit: str, app: GitHubApp
+    ) -> str:
         def heartbeat() -> None:
             with self.database.transaction() as db:
                 self._fence(db, row)
@@ -275,7 +298,7 @@ class GitHubIngestion:
         files: list[tuple[str, int, str, str]] = []
         skipped: list[dict[str, str]] = []
         total_size = 0
-        for path, entry in self.app.tree(scope, commit, heartbeat):
+        for path, entry in app.tree(scope, commit, heartbeat):
             mode = entry["mode"]
             if mode in {"120000", "160000"}:
                 skipped.append(
@@ -336,7 +359,9 @@ class GitHubIngestion:
             )
         return batch
 
-    def _download(self, row: dict[str, Any], scope: GitHubScope, batch: str) -> None:
+    def _download(
+        self, row: dict[str, Any], scope: GitHubScope, batch: str, app: GitHubApp
+    ) -> None:
         library = row["library_id"]
         with self.database.transaction() as db:
             pending = db.execute(
@@ -348,7 +373,7 @@ class GitHubIngestion:
         for file in pending:
             with self.database.transaction() as db:
                 self._fence(db, row)
-            raw = self.app.blob(scope, file["remote_blob"], file["size"])
+            raw = app.blob(scope, file["remote_blob"], file["size"])
             if raw.startswith(_LFS + b"\n") or raw.startswith(_LFS + b"\r\n"):
                 self._skip_lfs(row, batch, file)
                 continue

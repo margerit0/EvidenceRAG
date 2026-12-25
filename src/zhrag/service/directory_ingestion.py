@@ -13,6 +13,7 @@ from zhrag.directory_ingestion import MAX_DIRECTORY_FILES, DirectoryIngestion, U
 from zhrag.feishu_app import FeishuApp, FeishuScope
 from zhrag.feishu_ingestion import FeishuIngestion
 from zhrag.github_app import GitHubApp, GitHubScope
+from zhrag.github_credentials import MAX_PRIVATE_KEY_BYTES
 from zhrag.github_ingestion import GitHubIngestion
 from zhrag.io_utils import seal_binary, staged_binary
 from zhrag.library_imports import ImportErrorResponse
@@ -37,6 +38,7 @@ class SourceInput(BaseModel):
 
 
 class GitHubInput(SourceInput):
+    app_id: Annotated[int, Field(strict=True, ge=1, le=2**53 - 1)] | None = None
     installation: Annotated[int, Field(strict=True, ge=1, le=2**53 - 1)]
     repository_id: Annotated[int, Field(strict=True, ge=1, le=2**53 - 1)]
     owner: Annotated[str, Field(min_length=1, max_length=100)]
@@ -45,6 +47,11 @@ class GitHubInput(SourceInput):
     directory: Annotated[str, Field(max_length=512)] = ""
     interval_seconds: Annotated[int, Field(strict=True, ge=60, le=86400)] = 300
     readers_confirmed: Literal[True]
+
+
+class GitHubPrivateKeyInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    private_key: Annotated[str, Field(min_length=1, max_length=MAX_PRIVATE_KEY_BYTES, repr=False)]
 
 
 class FeishuInput(SourceInput):
@@ -136,6 +143,24 @@ def install_directory_ingestion(
 
     _install_feishu(app, prefix, directories, actor_for)
 
+    @app.get(prefix + "/github-apps")
+    def github_apps(request: Request, library: str) -> dict[str, Any]:
+        return {"apps": github.credentials.catalog(actor_for(request, library), library)}
+
+    @app.put(prefix + "/github-apps/{app_id}")
+    async def github_app_save(
+        request: Request,
+        library: str,
+        app_id: Annotated[int, Path(ge=1, le=2**53 - 1)],
+    ) -> dict[str, Any]:
+        actor = await run_in_threadpool(actor_for, request, library)
+        body = await _body(
+            request, GitHubPrivateKeyInput, "invalid_github_private_key", limit=32 * 1024
+        )
+        return await run_in_threadpool(
+            github.credentials.save, actor, library, app_id, body.private_key.encode("utf-8")
+        )
+
     @app.get(prefix)
     def catalog(request: Request, library: str) -> dict[str, Any]:
         return directories.catalog(actor_for(request, library), library)
@@ -162,7 +187,14 @@ def install_directory_ingestion(
         except (ValueError, UnicodeError):
             raise ImportErrorResponse("invalid_github_scope") from None
         await run_in_threadpool(
-            github.create, actor, library, source, body.name, scope, interval=body.interval_seconds
+            github.create,
+            actor,
+            library,
+            source,
+            body.name,
+            scope,
+            interval=body.interval_seconds,
+            app_id=body.app_id,
         )
 
     @app.post(prefix + "/github/{source}/{action}", status_code=204)

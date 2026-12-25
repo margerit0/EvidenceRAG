@@ -33,6 +33,7 @@ import {
   type LibraryView,
 } from './LibraryLayout';
 import { Button } from './ui';
+import { GitHubAppSettings, type GitHubAppProfile } from './GitHubAppSettings';
 
 const sourceSchema = z.object({ id: z.string(), name: z.string() });
 const githubSourceSchema = z.object({
@@ -213,6 +214,8 @@ export function DirectoryIngestion({
   const [source, setSource] = useState('');
   const [selectedSource, setSelectedSource] = useState('');
   const [connecting, setConnecting] = useState(false);
+  const [githubApps, setGitHubApps] = useState<GitHubAppProfile[]>([]);
+  const [githubAppId, setGitHubAppId] = useState('');
   const [selection, setSelection] = useState<Selection>();
   useEffect(() => {
     setSelection(undefined);
@@ -465,6 +468,7 @@ export function DirectoryIngestion({
           ? {
               installation: Number(config.installation),
               repository_id: Number(config.repository_id),
+              app_id: config.app_id ? Number(config.app_id) : null,
             }
           : {};
       await request(
@@ -636,10 +640,35 @@ export function DirectoryIngestion({
                 <section aria-label="GitHub 接入">
                   <details>
                     <summary>连接 GitHub 仓库</summary>
+                    <GitHubAppSettings
+                      prefix={prefix}
+                      disabled={unavailable}
+                      onApps={(apps, selected) => {
+                        setGitHubApps(apps);
+                        if (selected !== undefined) setGitHubAppId(String(selected));
+                        else if (!apps.some((app) => String(app.app_id) === githubAppId))
+                          setGitHubAppId('');
+                      }}
+                    />
                     <form
                       className="library-fields"
                       onSubmit={(event) => void connect(event, 'github')}
                     >
+                      <label>
+                        使用的 GitHub App
+                        <select
+                          name="app_id"
+                          value={githubAppId}
+                          onChange={(event) => setGitHubAppId(event.target.value)}
+                        >
+                          <option value="">使用后台默认 App</option>
+                          {githubApps.map((app) => (
+                            <option key={app.app_id} value={app.app_id}>
+                              {app.name} ({app.app_id})
+                            </option>
+                          ))}
+                        </select>
+                      </label>
                       <label>
                         来源名称
                         <input name="name" required maxLength={150} />
