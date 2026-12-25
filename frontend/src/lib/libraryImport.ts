@@ -69,6 +69,9 @@ export const actionLabels = {
 export const messages: Record<string, string> = {
   authentication_required: '登录已过期，请重新登录。',
   access_denied: '只有管理员可以管理知识库资料。',
+  invalid_library: '请填写 1–100 个字符的知识库名称。',
+  library_creation_conflict: '此创建请求已用于另一知识库，请修改名称后重试。',
+  library_creation_disabled: '当前服务未启用创建知识库。',
   unsupported_file: '请选择文件名有效的 .md 或 .txt 文件。',
   duplicate_filename: '同一批次中有重复的文件名。',
   invalid_directory_path: '目录路径无效。',

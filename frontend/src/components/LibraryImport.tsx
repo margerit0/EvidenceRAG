@@ -39,6 +39,7 @@ import {
 } from '../lib/libraryImport';
 import { LibraryDocumentContent } from './LibraryDocumentContent';
 import { LibraryRollbackPreview } from './LibraryRollbackPreview';
+import { LibraryCreation, type CreatedLibrary } from './LibraryCreation';
 import { DirectoryIngestion } from './DirectoryIngestion';
 import { KnowledgeCorrections } from './KnowledgeCorrections';
 import {
@@ -80,6 +81,7 @@ export function LibraryWorkspace({
   onQuickAnswer,
   onInvestigate,
   onSignOut,
+  onLibraryCreated,
 }: {
   preferredLibrary?: string;
   username: string;
@@ -87,6 +89,7 @@ export function LibraryWorkspace({
   onQuickAnswer?: () => void;
   onInvestigate?: () => void;
   onSignOut: () => void;
+  onLibraryCreated?: (id: string) => void;
 }) {
   const [theme, toggleTheme] = useTheme();
   return (
@@ -143,15 +146,27 @@ export function LibraryWorkspace({
             </Button>
           </div>
         </aside>
-        <LibraryImportForm preferredLibrary={preferredLibrary} />
+        <LibraryImportForm
+          preferredLibrary={preferredLibrary}
+          onLibraryCreated={onLibraryCreated}
+        />
       </div>
     </>
   );
 }
 
-function LibraryImportForm({ preferredLibrary }: { preferredLibrary?: string }) {
+function LibraryImportForm({
+  preferredLibrary,
+  onLibraryCreated,
+}: {
+  preferredLibrary?: string;
+  onLibraryCreated?: (id: string) => void;
+}) {
   const [libraries, setLibraries] = useState<z.infer<typeof librarySchema>[]>();
   const [library, setLibrary] = useState('');
+  const [canCreateLibrary, setCanCreateLibrary] = useState(false);
+  const [creatingLibrary, setCreatingLibrary] = useState(false);
+  const catalogGeneration = useRef(0);
   const [status, setStatus] = useState<z.infer<typeof statusSchema>>();
   const [statusPending, setStatusPending] = useState(false);
   const [draft, setDraft] = useState<Draft>();
@@ -183,11 +198,20 @@ function LibraryImportForm({ preferredLibrary }: { preferredLibrary?: string }) 
 
   useEffect(() => {
     const controller = new AbortController();
-    void importRequest(z.object({ libraries: z.array(librarySchema) }), '', {
-      signal: controller.signal,
-    })
-      .then(({ libraries: choices }) => {
-        if (controller.signal.aborted) return;
+    const generation = ++catalogGeneration.current;
+    void importRequest(
+      z.object({
+        libraries: z.array(librarySchema),
+        create_library: z.boolean().optional(),
+      }),
+      '',
+      {
+        signal: controller.signal,
+      },
+    )
+      .then(({ libraries: choices, create_library }) => {
+        if (controller.signal.aborted || generation !== catalogGeneration.current) return;
+        setCanCreateLibrary(Boolean(create_library));
         setLibraries(choices);
         setStatusPending(choices.length > 0);
         setLibrary(
@@ -195,7 +219,7 @@ function LibraryImportForm({ preferredLibrary }: { preferredLibrary?: string }) 
         );
       })
       .catch((err: unknown) => {
-        if (!controller.signal.aborted)
+        if (!controller.signal.aborted && generation === catalogGeneration.current)
           setError(err instanceof ApiError ? err.message : '知识库列表暂时不可用。');
       });
     return () => controller.abort();
@@ -361,7 +385,7 @@ function LibraryImportForm({ preferredLibrary }: { preferredLibrary?: string }) 
     }
   }
 
-  const locked = Boolean(busy || directoryBusy);
+  const locked = Boolean(busy || directoryBusy || creatingLibrary);
   const unavailable = locked || statusPending;
   const isolated = Boolean(status?.isolated);
   const libraryName = libraries?.find((item) => item.id === library)?.name;
@@ -393,6 +417,28 @@ function LibraryImportForm({ preferredLibrary }: { preferredLibrary?: string }) 
   function showUpload() {
     setUploadMode(canUseDirectory ? 'folder' : 'text');
     navigate('upload');
+  }
+
+  function selectLibrary(id: string) {
+    setStatus(undefined);
+    setLibrary(id);
+    setFiles([]);
+    setBatchContext('');
+    setNotice(undefined);
+    setDraftReturn('overview');
+    refresh();
+  }
+
+  function libraryCreated(created: CreatedLibrary) {
+    catalogGeneration.current++;
+    setLibraries((choices) =>
+      [...(choices ?? []).filter((item) => item.id !== created.id), created].sort((left, right) =>
+        left.name.localeCompare(right.name),
+      ),
+    );
+    selectLibrary(created.id);
+    setNotice(`已创建 ${created.name}，仅你可访问。`);
+    onLibraryCreated?.(created.id);
   }
 
   const tabs = (
@@ -478,21 +524,20 @@ function LibraryImportForm({ preferredLibrary }: { preferredLibrary?: string }) 
             batchContext && <p>{batchContext}</p>}
         </div>
         <div className="library-actions">
+          {section === 'overview' && canCreateLibrary && (
+            <LibraryCreation
+              disabled={Boolean(busy || directoryBusy)}
+              onBusy={setCreatingLibrary}
+              onCreated={libraryCreated}
+            />
+          )}
           {section === 'overview' && libraries?.length ? (
             <>
               <select
                 aria-label="切换知识库"
                 value={library}
                 disabled={locked}
-                onChange={(event) => {
-                  setStatus(undefined);
-                  setLibrary(event.target.value);
-                  setFiles([]);
-                  setBatchContext('');
-                  setNotice(undefined);
-                  setDraftReturn('overview');
-                  refresh();
-                }}
+                onChange={(event) => selectLibrary(event.target.value)}
               >
                 {libraries.map((item) => (
                   <option key={item.id} value={item.id}>
@@ -556,7 +601,9 @@ function LibraryImportForm({ preferredLibrary }: { preferredLibrary?: string }) 
         </p>
       )}
       {!libraries && !error && <p role="status">正在读取知识库…</p>}
-      {libraries?.length === 0 && <p>请先配置一个受控知识库。</p>}
+      {libraries?.length === 0 && (
+        <p>{canCreateLibrary ? '点击“新建知识库”开始管理资料。' : '请先配置一个受控知识库。'}</p>
+      )}
       {library && statusPending && !error && (
         <p className="library-message" role="status">
           正在读取版本…

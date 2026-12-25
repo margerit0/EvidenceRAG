@@ -9,7 +9,7 @@ from __future__ import annotations
 import threading
 import time
 import uuid
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Container, Mapping
 from contextlib import suppress
 from dataclasses import asdict, dataclass, field
 from typing import Any, Protocol
@@ -350,9 +350,11 @@ class InvestigationExecutor:
         admission: Admission,
         *,
         historical_profile: Callable[[str, str | None, str], InvestigationProfile] | None = None,
+        library_ids: Container[str] | None = None,
     ):
         self.store, self.profiles, self.admission = store, dict(profiles), admission
         self.historical_profile = historical_profile
+        self.library_ids = library_ids
         self.owner = uuid.uuid4().hex
         self.stop = threading.Event()
         self.lock = threading.Lock()
@@ -404,12 +406,16 @@ class InvestigationExecutor:
             if self.stop.is_set():
                 break
             profile = self.profiles.get(row["library_id"])
-            if profile is None:
+            if profile is None and (
+                self.library_ids is None or row["library_id"] not in self.library_ids
+            ):
                 continue
             if self.historical_profile:
                 profile = self.historical_profile(
                     row["library_id"], row["library_release"], row["snapshot"]
                 )
+            if profile is None:
+                continue
             if not self.admission.try_acquire():
                 break
             run_id = row["id"]

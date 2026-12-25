@@ -550,10 +550,15 @@ def create_app(  # noqa: PLR0912, PLR0915
         quick_answers = QuickAnswers(shared.identity.database)
         install_quick_answer_details(app, shared, quick_answers)
         if shared.library_imports is not None:
+            from zhrag.library_catalog import LibraryCatalog  # noqa: PLC0415
             from zhrag.service.library_imports import install_library_imports  # noqa: PLC0415
 
             install_library_imports(
-                app, shared.library_imports, set(shared.libraries), shared.directory_ingestion
+                app,
+                shared.library_imports,
+                shared.libraries,
+                shared.directory_ingestion,
+                catalog=shared.libraries if isinstance(shared.libraries, LibraryCatalog) else None,
             )
         from zhrag.service.investigation_scope import historical_profile  # noqa: PLC0415
 
@@ -573,6 +578,7 @@ def create_app(  # noqa: PLR0912, PLR0915
                 profiles,
                 app.state.admission,
                 historical_profile=resolve_profile,
+                library_ids=shared.libraries,
             )
             app.state.investigations = executor
             install_investigations(app, executor, shared)

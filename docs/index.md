@@ -19,7 +19,7 @@
 | [飞书只读接入](../openspec/specs/feishu-ingestion/spec.md) | 核对 Wiki 子树或云盘文件夹，按清单和下载进度恢复采集。 |
 | [图片与扫描件识别](../openspec/specs/ocr/spec.md) | 区分 PDF 本地识别和独立图片的云端异步任务。 |
 | [多格式解析](../openspec/specs/document-parsing/spec.md) | 将目录资料转换成可定位的证据，保留原件的结构和数值语义。 |
-| [知识库发布](../openspec/specs/library-management/spec.md) | 让管理员在切换生效版本前核对变化。 |
+| [知识库发布](../openspec/specs/library-management/spec.md) | 在网页创建独立受限库，并在切换生效版本前核对变化。 |
 | [共享访问控制](../openspec/specs/access-control/spec.md) | 限制账号可读取的知识库与个人调查。 |
 | [管理审计](../openspec/specs/audit/spec.md) | 保证授权管理动作及其审计记录一致。 |
 | [调查工作台](../openspec/specs/workbench/spec.md) | 让使用者按事件查看每次工具调用与决策。 |

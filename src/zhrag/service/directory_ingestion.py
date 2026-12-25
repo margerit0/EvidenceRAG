@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+from collections.abc import Collection
 from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 from fastapi import FastAPI, Path, Request, Response
@@ -126,7 +127,7 @@ def install_directory_ingestion(
     app: FastAPI,
     directories: DirectoryIngestion,
     imports: LibraryImports,
-    libraries: set[str],
+    libraries: Collection[str],
     prepare_draft: Callable[
         [Request, Principal, str, str, Callable[[], ImportDraft]], Awaitable[dict[str, Any]]
     ],
