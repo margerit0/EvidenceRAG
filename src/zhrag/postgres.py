@@ -23,6 +23,7 @@ _MIGRATIONS = (
     "010_knowledge_corrections.sql",
     "011_cross_library_searches.sql",
     "012_investigation_libraries.sql",
+    "013_github_app_credentials.sql",
 )
 
 

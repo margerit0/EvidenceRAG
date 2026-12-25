@@ -191,7 +191,7 @@ class DirectoryIngestion:
             isolated = library_isolated(db, library)
             github = list(
                 db.execute(
-                    """SELECT g.source_id,s.name,g.owner,g.repository,g.branch,g.directory,
+                    """SELECT g.source_id,s.name,g.owner,g.repository,g.branch,g.directory,g.app_id,
                     g.interval_seconds,g.last_checked,g.error,g.isolated,g.access_rechecked,
                     b.remote_commit AS captured_commit,p.remote_commit AS published_commit,
                     g.last_batch AS batch,

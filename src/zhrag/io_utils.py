@@ -27,8 +27,10 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shutil
 import sqlite3
+import subprocess
 import tempfile
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager, suppress
@@ -52,6 +54,52 @@ __all__ = [
 ]
 
 ENCODING = "utf-8"
+
+
+def ensure_private_directory(path: Path) -> None:
+    """Restrict a service-owned secrets directory before creating sensitive files."""
+    path.mkdir(parents=True, exist_ok=True)
+    if os.name != "nt":
+        path.chmod(0o700)
+        return
+    try:
+        _restrict_windows_directory(path)
+    except subprocess.SubprocessError:
+        raise OSError("Cannot restrict private storage permissions") from None
+
+
+def _restrict_windows_directory(path: Path) -> None:
+    identity = subprocess.run(
+        ["whoami", "/user", "/fo", "csv", "/nh"],
+        capture_output=True,
+        check=True,
+        timeout=10,
+    )
+    sid = re.search(rb"S-1-5-(?:[0-9]+-)*[0-9]+", identity.stdout)
+    if sid is None:
+        raise OSError("Cannot identify service account for private storage")
+    subprocess.run(
+        [
+            "icacls",
+            str(path),
+            "/inheritance:r",
+            "/grant:r",
+            f"*{sid[0].decode('ascii')}:(OI)(CI)F",
+            "*S-1-5-18:(OI)(CI)F",
+        ],
+        capture_output=True,
+        check=True,
+        timeout=10,
+    )
+
+
+def create_private_bytes(path: Path, raw: bytes) -> None:
+    """Publish a private file atomically, retaining an existing writer's file."""
+    ensure_private_directory(path.parent)
+    with staged_binary(path.parent) as (staged, stream):
+        stream.write(raw)
+        seal_binary(stream)
+        publish_binary(staged, path)
 
 
 @contextmanager
