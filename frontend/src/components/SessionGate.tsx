@@ -1,9 +1,8 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
-import { Layers2 } from 'lucide-react';
 import { ApiError } from '../lib/api';
 import { getSession, signIn, signOut, type Session } from '../lib/session';
 import { Button } from './ui';
-import { AppearanceToggle } from './AppearanceToggle';
+import { SessionLayout } from '../shanlan/Session';
 import { LibraryImportButton } from './LibraryImport';
 
 export type WorkbenchSession = {
@@ -143,47 +142,38 @@ export function SessionGate({
   }
 
   return (
-    <>
-      <div className="glacier-wallpaper" aria-hidden="true" />
-      <main className="session-shell">
-        <section className="session-panel" aria-labelledby="session-title">
-          <AppearanceToggle />
-          <span className="brand-mark">
-            <Layers2 size={22} strokeWidth={1.7} />
-          </span>
-          <h1 id="session-title">登录 RAG 工作台</h1>
-          {error && <p role="alert">{error}</p>}
-          {session === undefined || busy ? (
-            <p role="status">{session === undefined ? '正在验证会话…' : '正在处理…'}</p>
-          ) : retryLogout ? (
-            <Button type="button" onClick={() => void logout()}>
-              重试退出
-            </Button>
-          ) : (
-            <form onSubmit={(event) => void login(event)}>
-              <label htmlFor="session-username">用户名</label>
-              <input
-                id="session-username"
-                name="username"
-                autoComplete="username"
-                maxLength={64}
-                required
-              />
-              <label htmlFor="session-password">密码</label>
-              <input
-                id="session-password"
-                name="password"
-                type="password"
-                autoComplete="current-password"
-                maxLength={256}
-                required
-              />
-              <Button type="submit">登录</Button>
-            </form>
-          )}
-        </section>
-      </main>
-    </>
+    <SessionLayout label="session-title">
+      <h1 id="session-title">登录 RAG 工作台</h1>
+      {error && <p role="alert">{error}</p>}
+      {session === undefined || busy ? (
+        <p role="status">{session === undefined ? '正在验证会话…' : '正在处理…'}</p>
+      ) : retryLogout ? (
+        <Button type="button" onClick={() => void logout()}>
+          重试退出
+        </Button>
+      ) : (
+        <form onSubmit={(event) => void login(event)}>
+          <label htmlFor="session-username">用户名</label>
+          <input
+            id="session-username"
+            name="username"
+            autoComplete="username"
+            maxLength={64}
+            required
+          />
+          <label htmlFor="session-password">密码</label>
+          <input
+            id="session-password"
+            name="password"
+            type="password"
+            autoComplete="current-password"
+            maxLength={256}
+            required
+          />
+          <Button type="submit">登录</Button>
+        </form>
+      )}
+    </SessionLayout>
   );
 }
 
@@ -195,22 +185,13 @@ export function LibraryAccess({
   onManageLibrary: () => void;
 }) {
   return (
-    <>
-      <div className="glacier-wallpaper" aria-hidden="true" />
-      <main className="session-shell">
-        <section className="session-panel" aria-labelledby="access-title">
-          <AppearanceToggle />
-          <span className="brand-mark">
-            <Layers2 size={22} strokeWidth={1.7} />
-          </span>
-          <h1 id="access-title">知识库访问</h1>
-          <p>{scope.session.user.username} 当前没有可访问的知识库。</p>
-          {scope.session.library_imports && <LibraryImportButton onClick={onManageLibrary} />}
-          <Button variant="outline" onClick={scope.onSignOut}>
-            退出登录
-          </Button>
-        </section>
-      </main>
-    </>
+    <SessionLayout label="access-title">
+      <h1 id="access-title">知识库访问</h1>
+      <p>{scope.session.user.username} 当前没有可访问的知识库。</p>
+      {scope.session.library_imports && <LibraryImportButton onClick={onManageLibrary} />}
+      <Button variant="outline" onClick={scope.onSignOut}>
+        退出登录
+      </Button>
+    </SessionLayout>
   );
 }

@@ -32,7 +32,8 @@ test('appearance toggles in place even when storage is disabled', async ({ page 
   const node = page.locator('.flow-node').first();
   const original = await node.evaluate((el) => getComputedStyle(el).backgroundColor);
   await page.getByRole('button', { name: '切换到山岚主题' }).click();
-  await expect(node).not.toHaveCSS('background-color', original);
+  await expect(page.getByRole('heading', { name: '调查记录' })).toBeVisible();
+  await expect(node).toHaveCount(0);
   await page.getByRole('button', { name: '切换到冰川主题' }).click();
   await expect(node).toHaveCSS('background-color', original);
 });

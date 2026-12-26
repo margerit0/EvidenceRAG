@@ -38,12 +38,14 @@ export function InvestigationControls({
   readOnly,
   onPending,
   onAccessLost,
+  chat = false,
 }: {
   run: Run;
   onRun: (run: Run) => void;
   readOnly: boolean;
   onPending: (pending: boolean) => void;
   onAccessLost?: () => void;
+  chat?: boolean;
 }) {
   const [text, setText] = useState('');
   const [pending, setPending] = useState(false);
@@ -122,7 +124,36 @@ export function InvestigationControls({
             void act('supplement');
           }}
         >
-          <ClarificationPreview items={state.response.clarification_preview} />
+          {chat && state.response.clarification_preview?.length ? (
+            <div className="sl-choices">
+              <strong>初步检索结果</strong>
+              {state.response.clarification_preview.map(({ label, summary }, index) => {
+                const lines = text.split('\n');
+                const checked = lines.includes(label);
+                const next = checked
+                  ? lines.filter((line) => line !== label).join('\n')
+                  : [...lines.filter((line) => line !== ''), label].join('\n');
+                return (
+                  <button
+                    key={index}
+                    type="button"
+                    aria-pressed={checked}
+                    disabled={pending || readOnly || next.length > 2000}
+                    onClick={() => setText(next)}
+                  >
+                    <span>{index + 1}</span>
+                    <span>
+                      {label}
+                      <small>{summary}</small>
+                    </span>
+                    {checked ? '✓' : '＋'}
+                  </button>
+                );
+              })}
+            </div>
+          ) : (
+            <ClarificationPreview items={state.response.clarification_preview} />
+          )}
           <label htmlFor={`supplement-${run.id}`}>{state.clarification}</label>
           <textarea
             id={`supplement-${run.id}`}
@@ -134,6 +165,17 @@ export function InvestigationControls({
             disabled={pending || readOnly}
             placeholder="可以选多个方向，也可以说“所有”或“我也不知道”"
           />
+          {chat && !!state.response.clarification_preview?.length && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              disabled={pending || readOnly}
+              onClick={() => setText('全部查证')}
+            >
+              全部查证
+            </Button>
+          )}
           <Button type="submit" size="sm" disabled={pending || readOnly || !text.trim()}>
             提交补充并继续
           </Button>

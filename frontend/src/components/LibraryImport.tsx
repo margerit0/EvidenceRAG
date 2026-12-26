@@ -30,6 +30,7 @@ import { z } from 'zod';
 import { ApiError } from '../lib/api';
 import {
   actionLabels,
+  statusSchema,
   draftSchema,
   importRequest,
   messages,
@@ -55,18 +56,11 @@ import {
 } from './LibraryLayout';
 import { useTheme } from '../lib/theme';
 import { Button } from './ui';
-import { AppearanceToggle } from './AppearanceToggle';
+import { Chrome } from '../shanlan/Navigation';
+import { AppearanceToggle, useShanlan } from './AppearanceToggle';
 import './library.css';
 
 const librarySchema = z.object({ id: z.string(), name: z.string() });
-const statusSchema = z.object({
-  current: releaseSchema,
-  documents: z.array(z.object({ id: z.string(), name: z.string(), chunks: z.number() })),
-  drafts: z.array(draftSchema),
-  directory_ingestion: z.boolean().optional(),
-  isolated: z.boolean().optional(),
-});
-
 export function LibraryImportButton({ onClick }: { onClick: () => void }) {
   return (
     <Button variant="ghost" size="sm" onClick={onClick}>
@@ -93,61 +87,71 @@ export function LibraryWorkspace({
   onLibraryCreated?: (id: string) => void;
 }) {
   const [theme, toggleTheme] = useTheme();
+  const shanlan = useShanlan();
   return (
     <>
-      <div className="glacier-wallpaper" aria-hidden="true" />
-      <div className="app-shell library-shell">
-        <header className="topbar">
-          <div className="wordmark">
-            <Button className="brand-home" variant="ghost" onClick={onBack} aria-label="返回工作台">
-              <span className="brand-mark">
-                <Layers2 size={22} strokeWidth={1.7} />
-              </span>
-              RAG
-            </Button>
-            <span className="wordmark-divider" />
-            <span className="breadcrumb">
-              工作空间 <ChevronRight size={12} /> 资料管理
-            </span>
-          </div>
-          <div className="topbar-actions">
-            <AppearanceToggle />
-            <span className="session-user">{username}</span>
-            {onQuickAnswer && (
-              <Button variant="ghost" size="sm" onClick={onQuickAnswer}>
-                快速问答
-              </Button>
-            )}
-            <span className="library-current">
-              <FolderCog size={15} /> 资料管理
-            </span>
-            <Button variant="ghost" size="sm" onClick={onSignOut}>
-              <LogOut size={15} /> 退出登录
-            </Button>
-          </div>
-        </header>
-        <aside className="rail" aria-label="工作台导航">
-          <div className="rail-top">
-            {onInvestigate && (
-              <Button variant="ghost" size="icon" aria-label="文档调查" onClick={onInvestigate}>
-                <Network size={20} />
-              </Button>
-            )}
-            <span className="button button-icon rail-active" title="资料管理">
-              <FolderCog size={19} aria-hidden="true" />
-            </span>
-          </div>
-          <div className="rail-bottom">
-            <Button
-              variant="ghost"
-              size="icon"
-              aria-label={theme === 'light' ? '切换深色' : '切换浅色'}
-              onClick={toggleTheme}
-            >
-              {theme === 'light' ? <Moon size={18} /> : <Sun size={18} />}
-            </Button>
-          </div>
-        </aside>
+      {!shanlan && <div className="glacier-wallpaper" aria-hidden="true" />}
+      <div className={shanlan ? 'sl-stage' : 'app-shell library-shell'}>
+        {!shanlan && (
+          <>
+            <header className="topbar">
+              <div className="wordmark">
+                <Button
+                  className="brand-home"
+                  variant="ghost"
+                  onClick={onBack}
+                  aria-label="返回工作台"
+                >
+                  <span className="brand-mark">
+                    <Layers2 size={22} strokeWidth={1.7} />
+                  </span>
+                  RAG
+                </Button>
+                <span className="wordmark-divider" />
+                <span className="breadcrumb">
+                  工作空间 <ChevronRight size={12} /> 资料管理
+                </span>
+              </div>
+              <div className="topbar-actions">
+                <AppearanceToggle />
+                <span className="session-user">{username}</span>
+                {onQuickAnswer && (
+                  <Button variant="ghost" size="sm" onClick={onQuickAnswer}>
+                    快速问答
+                  </Button>
+                )}
+                <span className="library-current">
+                  <FolderCog size={15} /> 资料管理
+                </span>
+                <Button variant="ghost" size="sm" onClick={onSignOut}>
+                  <LogOut size={15} /> 退出登录
+                </Button>
+              </div>
+            </header>
+            <aside className="rail" aria-label="工作台导航">
+              <div className="rail-top">
+                {onInvestigate && (
+                  <Button variant="ghost" size="icon" aria-label="文档调查" onClick={onInvestigate}>
+                    <Network size={20} />
+                  </Button>
+                )}
+                <span className="button button-icon rail-active" title="资料管理">
+                  <FolderCog size={19} aria-hidden="true" />
+                </span>
+              </div>
+              <div className="rail-bottom">
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  aria-label={theme === 'light' ? '切换深色' : '切换浅色'}
+                  onClick={toggleTheme}
+                >
+                  {theme === 'light' ? <Moon size={18} /> : <Sun size={18} />}
+                </Button>
+              </div>
+            </aside>
+          </>
+        )}
         <LibraryImportForm
           preferredLibrary={preferredLibrary}
           onLibraryCreated={onLibraryCreated}
@@ -164,6 +168,7 @@ function LibraryImportForm({
   preferredLibrary?: string;
   onLibraryCreated?: (id: string) => void;
 }) {
+  const shanlan = useShanlan();
   const [libraries, setLibraries] = useState<z.infer<typeof librarySchema>[]>();
   const [library, setLibrary] = useState('');
   const [canCreateLibrary, setCanCreateLibrary] = useState(false);
@@ -497,25 +502,35 @@ function LibraryImportForm({
     </nav>
   );
 
-  return (
-    <main className="library-main" aria-label="资料管理">
-      <div className="page-heading library-heading">
+  const tabBar = shanlan ? null : tabs;
+  const upload = (
+    <Button disabled={!status || unavailable || isolated} onClick={showUpload}>
+      <FolderUp size={16} /> 上传资料
+    </Button>
+  );
+  const content = (
+    <main className={shanlan ? 'sl-library' : 'library-main'} aria-label="资料管理">
+      <div className={shanlan ? 'sl-library-title' : 'page-heading library-heading'}>
         <div>
-          <div className="section-kicker">
-            {section === 'overview'
-              ? '知识库资料管理'
-              : libraryName +
-                ' / ' +
-                (section === 'sources' ||
-                section === 'difference' ||
-                (section === 'publish' && draftReturn === 'difference')
-                  ? '来源更新'
-                  : '资料管理')}
-          </div>
+          {!shanlan && (
+            <div className="section-kicker">
+              {section === 'overview'
+                ? '知识库资料管理'
+                : libraryName +
+                  ' / ' +
+                  (section === 'sources' ||
+                  section === 'difference' ||
+                  (section === 'publish' && draftReturn === 'difference')
+                    ? '来源更新'
+                    : '资料管理')}
+            </div>
+          )}
           <h1 ref={heading} tabIndex={-1}>
             {titles[section]}
           </h1>
-          {section === 'overview' && <p>新调查使用当前生效版本，历史调查与引用保留当时的版本。</p>}
+          {!shanlan && section === 'overview' && (
+            <p>新调查使用当前生效版本，历史调查与引用保留当时的版本。</p>
+          )}
           {section === 'upload' && <p>选择资料后，先检查解析结果，再决定是否发布。</p>}
           {(section === 'batch' || section === 'difference') && batchContext && (
             <p>{batchContext}</p>
@@ -526,6 +541,11 @@ function LibraryImportForm({
             batchContext && <p>{batchContext}</p>}
         </div>
         <div className="library-actions">
+          {shanlan && current && section === 'overview' && (
+            <span className="sl-release">
+              {current.version ? '生效版本 ' + current.version : '尚未发布'}
+            </span>
+          )}
           {section === 'overview' && canCreateLibrary && (
             <LibraryCreation
               disabled={Boolean(busy || directoryBusy)}
@@ -547,9 +567,7 @@ function LibraryImportForm({
                   </option>
                 ))}
               </select>
-              <Button disabled={!status || unavailable || isolated} onClick={showUpload}>
-                <FolderUp size={16} /> 上传资料
-              </Button>
+              {!shanlan && upload}
             </>
           ) : (
             section !== 'overview' && (
@@ -587,6 +605,9 @@ function LibraryImportForm({
           )}
         </div>
       </div>
+      {shanlan && status && ['overview', 'sources', 'corrections'].includes(section) && (
+        <div className="sl-tabs">{tabs}</div>
+      )}
       {notice && (
         <p className="library-message" role="status">
           {notice}
@@ -641,12 +662,12 @@ function LibraryImportForm({
         <div className="library-grid">
           <LibraryPane
             icon={Files}
-            title="文档目录"
+            title={shanlan ? '已发布文档' : '文档目录'}
             label="已发布资料"
             meta={isolated ? undefined : status.documents.length + ' 份文档'}
           >
             <div className="library-toolbar">
-              {tabs}
+              {tabBar}
               <Button size="sm" variant="ghost" disabled={locked} onClick={refresh}>
                 <RotateCw size={14} /> 刷新
               </Button>
@@ -773,9 +794,15 @@ function LibraryImportForm({
               </>
             ) : (
               <>
-                <VersionCard version={current.version} />
+                {!shanlan && <VersionCard version={current.version} />}
                 <div className="library-body">
-                  <h3>{current.version ? '已发布版本' : '等待首次发布'}</h3>
+                  <h3>
+                    {current.version
+                      ? shanlan
+                        ? '当前版本 ' + current.version
+                        : '已发布版本'
+                      : '等待首次发布'}
+                  </h3>
                   <p className="muted">{libraryName}</p>
                   <LibraryFacts
                     items={[
@@ -827,7 +854,7 @@ function LibraryImportForm({
           onBusy={setDirectoryBusy}
           view={section}
           showFolder={folder}
-          tabs={tabs}
+          tabs={tabBar}
           uploadTabs={uploadTabs}
           onView={navigate}
           onBatchContext={setBatchContext}
@@ -1040,6 +1067,14 @@ function LibraryImportForm({
         <p role="status">当前没有待发布草稿。</p>
       )}
     </main>
+  );
+  return (
+    <>
+      {shanlan && (
+        <Chrome page="library" action={section === 'overview' && !!libraries?.length && upload} />
+      )}
+      {content}
+    </>
   );
 }
 function newVersion() {

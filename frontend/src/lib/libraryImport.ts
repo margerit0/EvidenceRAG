@@ -34,6 +34,14 @@ export const releaseSchema = z.object({
 });
 export type LibraryRelease = z.infer<typeof releaseSchema>;
 
+export const statusSchema = z.object({
+  current: releaseSchema,
+  documents: z.array(z.object({ id: z.string(), name: z.string(), chunks: z.number() })),
+  drafts: z.array(draftSchema),
+  directory_ingestion: z.boolean().optional(),
+  isolated: z.boolean().optional(),
+});
+
 export const documentContentSchema = z.object({
   id: z.string(),
   name: z.string(),
