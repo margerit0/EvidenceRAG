@@ -1,0 +1,41 @@
+.session-panel .appearance-toggle {
+  justify-self: end;
+  grid-area: 1 / 1;
+}
+.session-panel .brand-mark {
+  grid-area: 1 / 1;
+}
+
+.quick-shell .appearance-toggle {
+  margin-left: auto;
+  margin-right: 12px;
+}
+@media (max-width: 760px) {
+  .quick-shell .topbar {
+    flex-wrap: wrap;
+  }
+  .quick-shell .appearance-toggle {
+    margin-right: 0;
+  }
+  .quick-shell .topbar-actions {
+    flex-basis: 100%;
+    justify-content: space-between;
+  }
+}
+@media (max-width: 520px) {
+  .quick-shell .topbar-actions .button {
+    padding-inline: 5px;
+  }
+}
+@media (max-width: 389px) {
+  .quick-shell .topbar-actions .button svg {
+    display: none;
+  }
+}
+@media (min-width: 761px) and (max-width: 1050px) {
+  .topbar .topbar-actions {
+    gap: 5px;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+}

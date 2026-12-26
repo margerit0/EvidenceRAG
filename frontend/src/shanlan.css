@@ -1,0 +1,219 @@
+/* 山岚 · 秋山古塔. Keep the existing light/dark mode independent. */
+:root[data-appearance='shanlan'] {
+  --bg: #f6f6f3;
+  --surface: #fff;
+  --surface-subtle: #f7f7f5;
+  --surface-raised: var(--surface);
+  --hover: #f1f1ee;
+  --line: #e7e7e3;
+  --line-strong: #cdcec7;
+  --text: #252724;
+  --muted: #696c67;
+  --secondary: #484b48;
+  --brand: #bb4021;
+  --brand-hover: #9c351a;
+  --brand-soft: #fbece5;
+  --on-brand: #fff;
+  --action-bg: #d34a26;
+  --action-hover: #b93e1e;
+  --action-text: #fff;
+  --action-border: transparent;
+  --selection-bg: var(--brand-soft);
+  --selection-text: var(--brand);
+  --selection-border: var(--brand);
+  --success: #31775f;
+  --warning: #92610d;
+  --danger: #ac303c;
+  --graph-line: #b7bcb4;
+  --graph-dot: #dcded7;
+  --graph-visited: var(--success);
+  --shadow: 0 10px 38px #211b110c, 0 3px 7px #34250b06;
+  --glass-rim: #dedfd9;
+  --glass-highlight: transparent;
+  --glass-window: var(--bg);
+  --glass-panel: var(--surface);
+  --glass-conversation: var(--surface);
+  --glass-node: var(--surface);
+  --glass-popup: var(--surface);
+  --glass-blur: 0px;
+  --glass-shadow: 0 2px 6px #26291504;
+
+  &[data-theme='dark'] {
+    --bg: #171918;
+    --surface: #1e201f;
+    --surface-subtle: #181a19;
+    --hover: #303330;
+    --line: #393d3a;
+    --line-strong: #555b56;
+    --text: #f2f0eb;
+    --muted: #aaaea7;
+    --secondary: #d5d5cf;
+    --brand: #ff9878;
+    --brand-hover: #ffb59d;
+    --brand-soft: #462e25;
+    --on-brand: #261b17;
+    --success: #83cbad;
+    --warning: #efbf7e;
+    --danger: #ffa69e;
+    --graph-line: #68716a;
+    --graph-dot: #363b37;
+    --glass-rim: #424744;
+    --shadow: 0 8px 26px #0002;
+    --glass-shadow: 0 0 transparent;
+  }
+
+  .glacier-wallpaper,
+  .app-shell::before,
+  .brand-mark svg {
+    display: none;
+  }
+
+  .app-shell {
+    width: 100%;
+    max-width: none;
+    min-height: 100dvh;
+    margin: 0;
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+  }
+  .topbar,
+  .rail {
+    background: var(--surface);
+    border-radius: 0;
+  }
+  .rail {
+    top: 0;
+    height: calc(100dvh - 72px);
+  }
+  .brand-mark {
+    border: none;
+    background: url('./assets/shanlan-mark.svg') center / contain no-repeat;
+    box-shadow: none;
+  }
+  .button,
+  .select-trigger,
+  .rail .button-icon,
+  .tabs-trigger {
+    border-radius: 9px;
+  }
+  .button-primary {
+    background: var(--action-bg);
+    box-shadow: none;
+  }
+  .button-primary:hover:not(:disabled) {
+    background: var(--action-hover);
+  }
+  .rail .rail-active,
+  .tabs-trigger[data-state='active'],
+  .library-current {
+    color: var(--brand);
+    background: var(--brand-soft);
+    border-color: transparent;
+    box-shadow: none;
+  }
+  .conversation-pane,
+  .execution-pane,
+  .inspector-slot,
+  .flow-node,
+  .input-wrap,
+  .select-content {
+    border-radius: 15px;
+  }
+  .input-wrap {
+    background: var(--surface);
+    border-color: var(--line-strong);
+    box-shadow: var(--shadow);
+  }
+  .input-wrap:focus-within {
+    border-color: var(--brand);
+  }
+
+  :is(.page-heading, .quick-heading, .session-shell) {
+    isolation: isolate;
+    background: var(--bg);
+  }
+  :is(.page-heading, .quick-heading, .session-shell)::before {
+    content: '';
+    pointer-events: none;
+    background: url('./assets/autumn-pagoda.webp') center / contain no-repeat;
+    mask-image:
+      linear-gradient(to right, transparent, black 22% 78%, transparent),
+      linear-gradient(to top, transparent, black 14% 94%, transparent);
+    mask-composite: intersect;
+    mix-blend-mode: multiply;
+  }
+  &[data-theme='dark'] :is(.page-heading, .quick-heading, .session-shell)::before {
+    filter: invert(1) hue-rotate(180deg);
+    mix-blend-mode: screen;
+    opacity: 0.72;
+  }
+  .session-shell {
+    position: relative;
+  }
+  .session-shell::before {
+    position: absolute;
+    z-index: -1;
+    width: 100%;
+    aspect-ratio: 6;
+    inset: auto 0 0;
+  }
+  .quick-shell {
+    --bg: var(--surface);
+    background: var(--surface);
+    --glass-window: var(--surface);
+  }
+  .quick-main {
+    min-height: calc(100dvh - 72px);
+  }
+  .quick-heading {
+    min-height: 84px;
+  }
+  /* Let long library names and toolbars take priority over the landscape. */
+  @media (min-width: 761px) {
+    :is(.page-heading, .quick-heading) > :first-child {
+      order: -1;
+    }
+    :is(.page-heading, .quick-heading)::before {
+      align-self: center;
+      flex: 1;
+      max-width: 600px;
+      aspect-ratio: 6;
+      margin-inline: auto;
+    }
+  }
+  .quick-main:has(.quick-empty) {
+    justify-content: center;
+    padding-bottom: 12vh;
+  }
+  .quick-main:has(.quick-empty) .quick-heading::before {
+    order: -2;
+    flex: 0 0 100%;
+    max-width: none;
+    aspect-ratio: 6;
+  }
+  .quick-conversation:has(.quick-empty) {
+    flex: none;
+  }
+  .quick-empty {
+    margin: 0;
+    text-align: left;
+    color: var(--muted);
+  }
+  .quick-composer textarea {
+    min-height: 85px;
+  }
+
+  @media (min-width: 1181px) and (max-height: 840px) {
+    .page-heading::before {
+      max-width: 400px;
+    }
+  }
+  @media (max-width: 760px) {
+    .quick-heading::before,
+    .page-heading::before {
+      width: 100%;
+      aspect-ratio: 6;
+    }
+  }
+}

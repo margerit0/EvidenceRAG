@@ -56,6 +56,42 @@ async function sharedPage(page: Page) {
   await expect(page.getByRole('heading', { name: '快速问答', exact: true })).toBeVisible();
 }
 
+test('appearance follows shared views without losing the draft or color mode', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await sharedPage(page);
+  const shanlan = page.getByRole('button', { name: '切换到山岚主题' });
+  const glacier = page.getByRole('button', { name: '切换到冰川主题' });
+  const draft = page.getByRole('textbox', { name: '问答问题' });
+  await draft.fill('未提交的问题');
+  await shanlan.click();
+  await expect(draft).toHaveValue('未提交的问题');
+  await expect(page.locator('.glacier-wallpaper')).toBeHidden();
+  const scene = await page
+    .locator('.quick-heading')
+    .evaluate((heading) => getComputedStyle(heading, '::before').backgroundImage);
+  expect(scene).toContain('autumn-pagoda');
+  for (const name of ['跨库搜索', '快速问答', '文档调查', '资料管理']) {
+    await page.getByRole('button', { name, exact: true }).click();
+    await expect(glacier).toBeInViewport();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(
+      true,
+    );
+  }
+  await page.getByRole('button', { name: '切换深色' }).click();
+  await glacier.click();
+  await page.getByRole('button', { name: '快速问答', exact: true }).click();
+  await expect(page.locator('.glacier-wallpaper')).toBeVisible();
+  await expect(draft).toHaveValue('未提交的问题');
+  await shanlan.click();
+  await page.reload();
+  await expect(glacier).toBeVisible();
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+  await glacier.click();
+  await page.reload();
+  await expect(shanlan).toBeVisible();
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+});
+
 test('quick answers clear while waiting and restore the same request after failure', async ({
   page,
 }) => {

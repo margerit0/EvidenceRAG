@@ -16,6 +16,13 @@
       } catch {
         document.documentElement.dataset.theme = 'light';
       }
+      try {
+        if (localStorage.getItem('zhrag-appearance') === 'shanlan') {
+          document.documentElement.dataset.appearance = 'shanlan';
+        }
+      } catch {
+        // The default glacier appearance needs no stored preference.
+      }
     </script>
   </head>
   <body>
