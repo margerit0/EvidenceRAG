@@ -25,6 +25,7 @@ _MIGRATIONS = (
     "012_investigation_libraries.sql",
     "013_github_app_credentials.sql",
     "014_web_libraries.sql",
+    "015_feishu_app_credentials.sql",
 )
 
 

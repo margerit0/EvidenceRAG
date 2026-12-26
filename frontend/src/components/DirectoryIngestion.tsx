@@ -34,6 +34,7 @@ import {
 } from './LibraryLayout';
 import { Button } from './ui';
 import { GitHubAppSettings, type GitHubAppProfile } from './GitHubAppSettings';
+import { FeishuAppSettings, type FeishuAppProfile } from './FeishuAppSettings';
 
 const sourceSchema = z.object({ id: z.string(), name: z.string() });
 const githubSourceSchema = z.object({
@@ -65,6 +66,8 @@ const feishuSourceSchema = githubSourceSchema
     queued: true,
   })
   .extend({
+    app_id: z.string().optional(),
+    use_saved_app: z.boolean().default(false),
     kind: z.enum(['wiki', 'drive']),
     captured_revision: z.string().nullable(),
     published_revision: z.string().nullable(),
@@ -216,6 +219,8 @@ export function DirectoryIngestion({
   const [connecting, setConnecting] = useState(false);
   const [githubApps, setGitHubApps] = useState<GitHubAppProfile[]>([]);
   const [githubAppId, setGitHubAppId] = useState('');
+  const [feishuApps, setFeishuApps] = useState<FeishuAppProfile[]>([]);
+  const [feishuAppId, setFeishuAppId] = useState('');
   const [selection, setSelection] = useState<Selection>();
   useEffect(() => {
     setSelection(undefined);
@@ -470,7 +475,7 @@ export function DirectoryIngestion({
               repository_id: Number(config.repository_id),
               app_id: config.app_id ? Number(config.app_id) : null,
             }
-          : {};
+          : { use_saved_app: true };
       await request(
         prefix + '/' + provider + '/' + (sourceId.current ??= newId()),
         post({
@@ -721,6 +726,16 @@ export function DirectoryIngestion({
                 <section aria-label="飞书接入">
                   <details>
                     <summary>连接飞书资料</summary>
+                    <FeishuAppSettings
+                      prefix={prefix}
+                      disabled={unavailable}
+                      onApps={(apps, selected) => {
+                        setFeishuApps(apps);
+                        if (selected !== undefined) setFeishuAppId(selected);
+                        else if (!apps.some((app) => app.app_id === feishuAppId))
+                          setFeishuAppId('');
+                      }}
+                    />
                     <form
                       className="library-fields"
                       onSubmit={(event) => void connect(event, 'feishu')}
@@ -737,13 +752,21 @@ export function DirectoryIngestion({
                         </select>
                       </label>
                       <label>
-                        应用 ID
-                        <input
+                        使用的飞书应用
+                        <select
                           name="app_id"
-                          pattern="[A-Za-z0-9_\u002D]+"
-                          maxLength={128}
+                          value={feishuAppId}
+                          onChange={(event) => setFeishuAppId(event.target.value)}
                           required
-                        />
+                          disabled={unavailable}
+                        >
+                          <option value="">请选择已保存的应用</option>
+                          {feishuApps.map((app) => (
+                            <option key={app.app_id} value={app.app_id}>
+                              {app.app_id}
+                            </option>
+                          ))}
+                        </select>
                       </label>
                       <label>
                         根节点或文件夹 Token
@@ -839,6 +862,20 @@ export function DirectoryIngestion({
                       inspected.item.error_path + ' · '}
                     {messages[inspected.item.error] ?? inspected.item.error}
                   </p>
+                )}
+                {inspected.provider === 'feishu' && inspected.item.app_id && (
+                  <FeishuAppSettings
+                    key={prefix + '/' + inspected.item.source_id}
+                    prefix={prefix}
+                    disabled={unavailable}
+                    source={{
+                      id: inspected.item.source_id,
+                      app_id: inspected.item.app_id,
+                      use_saved_app: inspected.item.use_saved_app,
+                    }}
+                    onApps={() => {}}
+                    onBound={() => setRevision((value) => value + 1)}
+                  />
                 )}
                 {inspected.provider === 'feishu' &&
                   !blocked &&

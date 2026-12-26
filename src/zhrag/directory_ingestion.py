@@ -212,7 +212,8 @@ class DirectoryIngestion:
                     item["batch"] = None
             feishu = list(
                 db.execute(
-                    """SELECT f.source_id,s.name,f.kind,f.interval_seconds,f.last_checked,
+                    """SELECT f.source_id,s.name,f.kind,f.interval_seconds,f.last_checked,f.app_id,
+                    f.credential_app_id IS NOT NULL AS use_saved_app,
                     f.error,f.error_step,f.error_path,f.isolated,f.access_rechecked,
                     b.remote_commit AS captured_revision,p.remote_commit AS published_revision,
                     f.last_batch AS batch, f.next_check <= clock_timestamp() AS queued,
