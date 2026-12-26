@@ -117,12 +117,26 @@ DOCX 和 XLSX 显示对应的标题、段落、表格或单元格范围，并提
 GitHub 表单中的「GitHub App 配置」可填写 App ID 并上传 GitHub 下载的 `.pem` 私钥，点击「验证并保存 App」。
 后台核对应用身份后加密保存，网页只显示应用名称、编号和保存状态。连接仓库时在「使用的 GitHub App」选择已保存应用；
 应用凭据只供当前知识库使用。私钥更新验证失败时保留原配置。已有来源未绑定 App 的，继续使用部署环境中的默认 App。
+飞书表单中的「飞书应用配置」直接填写 App ID 和 App Secret，点击「验证并保存飞书应用」。
+这两个值从飞书开发者后台的「凭证与基础信息」复制，无需制作或上传凭据文件。验证通过后后台加密保存 Secret，
+网页清空密码框并自动选中该应用；更新验证失败时保留原配置。连接资料时选择本库已保存的应用，填写 Wiki 根节点
+或云盘文件夹 Token、租户文档域名。仍需在飞书为应用授予目标根节点的阅读权限；同步只遍历该根节点及其子树。
+旧来源未绑定网页应用的继续使用环境配置。轮换 Secret 后，绑定来源在下一轮采集加载新凭证，无需重启。
+已有来源（包括隔离来源）可在快照检查器填写同一 App ID 的 Secret，验证保存后点击「将应用用于此来源」。
+然后点击「重新核对权限」或「立即核对」；隔离来源核对成功后仍需确认恢复访问。配置不会改变根节点或 App ID。
 远端批次有解析失败项时无法跳过。先解决失败项，再核对完整的移除清单。
 可点击「立即核对」，通过「查看最新差异」检查新增、更新、移除和跳过的资料，再准备并确认发布。
 
 核对中断和恢复条件见 [GitHub 规格](../openspec/specs/github-ingestion/spec.md)与[飞书规格](../openspec/specs/feishu-ingestion/spec.md)。
 应用和 worker 配置见[知识接入部署](managed-pilot-deployment.md#知识接入部署)，发布前抽查原件及
 来源撤权后的操作见[试点资料负责人操作说明](knowledge-ingestion-pilot-operations.md)。
+
+飞书凭证配置接口为 `GET /api/admin/directory-ingestion/{library}/feishu-apps` 和
+`PUT /api/admin/directory-ingestion/{library}/feishu-apps/{app_id}`，保存请求只包含 `app_secret`。
+返回值只包含 `app_id` 和 `updated_at`，列表以 `apps` 包装。登记飞书来源时设置 `use_saved_app: true`
+以绑定本库已保存的应用；省略该字段保留旧环境配置行为。接口仅允许本库已授权管理员使用。
+已有来源通过 `POST /api/admin/directory-ingestion/{library}/feishu/{source}/app` 显式绑定其 App ID 对应的本库凭证，
+无需请求体；采集租约有效时返回 `feishu_source_busy`，绑定不会自动核对或解除隔离。
 
 ## 草稿、回滚和恢复
 

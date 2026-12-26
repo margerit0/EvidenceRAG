@@ -12,6 +12,7 @@ from starlette.concurrency import run_in_threadpool
 
 from zhrag.directory_ingestion import MAX_DIRECTORY_FILES, DirectoryIngestion, UploadFile
 from zhrag.feishu_app import FeishuApp, FeishuScope
+from zhrag.feishu_credentials import MAX_APP_SECRET_LENGTH
 from zhrag.feishu_ingestion import FeishuIngestion
 from zhrag.github_app import GitHubApp, GitHubScope
 from zhrag.github_credentials import MAX_PRIVATE_KEY_BYTES
@@ -62,6 +63,12 @@ class FeishuInput(SourceInput):
     web_host: Annotated[str, Field(min_length=1, max_length=80)]
     interval_seconds: Annotated[int, Field(strict=True, ge=60, le=86400)] = 300
     readers_confirmed: Literal[True]
+    use_saved_app: Annotated[bool, Field(strict=True)] = False
+
+
+class FeishuCredentialsInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    app_secret: Annotated[str, Field(min_length=1, max_length=MAX_APP_SECRET_LENGTH, repr=False)]
 
 
 class FileInput(BaseModel):
@@ -292,6 +299,24 @@ def _install_feishu(
 ) -> None:
     feishu = FeishuIngestion(directories, FeishuApp.from_environment())
 
+    @app.get(prefix + "/feishu-apps")
+    def feishu_apps(request: Request, library: str) -> dict[str, Any]:
+        return {"apps": feishu.credentials.catalog(actor_for(request, library), library)}
+
+    @app.put(prefix + "/feishu-apps/{app_id}")
+    async def feishu_app_save(
+        request: Request,
+        library: str,
+        app_id: Annotated[str, Path(pattern=r"^[A-Za-z0-9_-]{1,128}$")],
+    ) -> dict[str, Any]:
+        actor = await run_in_threadpool(actor_for, request, library)
+        body = await _body(
+            request, FeishuCredentialsInput, "invalid_feishu_credentials", limit=4096
+        )
+        return await run_in_threadpool(
+            feishu.credentials.save, actor, library, app_id, body.app_secret
+        )
+
     @app.post(prefix + "/feishu/{source}", status_code=204)
     async def feishu_create(request: Request, library: str, source: Identifier) -> None:
         actor = await run_in_threadpool(actor_for, request, library)
@@ -301,7 +326,14 @@ def _install_feishu(
         except ValueError:
             raise ImportErrorResponse("invalid_feishu_scope") from None
         await run_in_threadpool(
-            feishu.create, actor, library, source, body.name, scope, interval=body.interval_seconds
+            feishu.create,
+            actor,
+            library,
+            source,
+            body.name,
+            scope,
+            interval=body.interval_seconds,
+            use_saved_app=body.use_saved_app,
         )
 
     @app.post(prefix + "/feishu/{source}/{action}", status_code=204)
@@ -309,6 +341,10 @@ def _install_feishu(
         request: Request,
         library: str,
         source: Identifier,
-        action: Literal["sync", "isolate", "restore"],
+        action: Literal["sync", "isolate", "restore", "app"],
     ) -> None:
-        feishu.command(actor_for(request, library), library, source, action)
+        actor = actor_for(request, library)
+        if action == "app":
+            feishu.bind_app(actor, library, source)
+        else:
+            feishu.command(actor, library, source, action)

@@ -204,6 +204,10 @@ class FeishuApp:
             self._expires = time.monotonic() + max(0, expiry - 30)
         return self._token
 
+    def verify(self) -> None:
+        """Validate app credentials without returning an access token."""
+        self._access_token(self.app_id)
+
     def _get(
         self,
         scope: FeishuScope,

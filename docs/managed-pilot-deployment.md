@@ -46,7 +46,7 @@ $python = '.venv/Scripts/python.exe'
 ## 知识接入部署
 
 为试点单独配置 PostgreSQL、Milvus 数据库或实例和持久化原件目录。在仓库根安装 service、milvus
-和 ingestion 所需依赖，构建前端，应用迁移 001–014。创建受限目标库并显式授予试点员工和资料管理员
+和 ingestion 所需依赖，构建前端，应用迁移 001–015。创建受限目标库并显式授予试点员工和资料管理员
 成员权限。权限与接入范围核对见[资料负责人操作说明](knowledge-ingestion-pilot-operations.md)。
 
 ```powershell
@@ -77,8 +77,12 @@ npm.cmd --prefix frontend run build
   可通过 `ZHRAG_GITHUB_CREDENTIALS_DIR` 指定位置；Web 和 worker 必须共享同一凭据目录。
   首次保存自动创建受限目录，POSIX 使用 0700/0600，Windows 仅授予运行账号和 SYSTEM。
   部署升级保留该目录，并与数据库分别备份。已有密文的解密密钥缺失时，恢复原密钥再使用；系统不会创建替代密钥。
-  飞书应用使用 `ZHRAG_FEISHU_APP_ID` 和
-  `ZHRAG_FEISHU_APP_SECRET`。只授权需接入的仓库、Wiki 或云盘范围。
+  飞书应用可在网页直接填写并验证 App ID / App Secret，按库保存密文并绑定来源。
+  解密密钥默认位于 `<原件目录名>-feishu-credentials/encryption.key`，
+  可用 `ZHRAG_FEISHU_CREDENTIALS_DIR` 指定共享目录；Web 和 worker 使用相同路径，升级保留并独立备份。
+  文件权限和密钥丢失处理与 GitHub 相同。轮换后下一轮采集加载新凭证，不会自动解除来源隔离。
+  未绑定网页应用的旧来源继续使用 `ZHRAG_FEISHU_APP_ID` 和 `ZHRAG_FEISHU_APP_SECRET`。
+  只授权需接入的仓库、Wiki 或云盘范围。
   两个连接器默认每五分钟核对，也可在工作台手动触发。
 - 上线前复核当前服务配置的嵌入、重排和回答端点。原件、备份、私钥与连接凭据各自保管。
   真实接入前先按[试点操作说明](knowledge-ingestion-pilot-operations.md)确认授权和外发范围，按来源记录核对结果。

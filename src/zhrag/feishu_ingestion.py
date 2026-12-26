@@ -24,6 +24,7 @@ from zhrag.directory_ingestion import (
 )
 from zhrag.directory_parsers import SUPPORTED_SUFFIXES
 from zhrag.feishu_app import FeishuApp, FeishuError, FeishuScope, identifier, mapping, page
+from zhrag.feishu_credentials import FeishuCredentials
 from zhrag.identity import AuditEvent, Principal, require_library, require_session
 from zhrag.investigation_store import InvestigationStore, fingerprint
 from zhrag.io_utils import publish_binary, seal_binary, staged_binary
@@ -67,6 +68,7 @@ class FeishuIngestion:
     def __init__(self, directory: DirectoryIngestion, app: FeishuApp):
         self.directory, self.app = directory, app
         self.database = directory.registry.database
+        self.credentials = FeishuCredentials(self.database, directory.originals)
 
     def create(
         self,
@@ -77,6 +79,7 @@ class FeishuIngestion:
         scope: FeishuScope,
         *,
         interval: int,
+        use_saved_app: bool = False,
     ) -> None:
         name = _component(name)
         with self.database.transaction() as db:
@@ -87,25 +90,41 @@ class FeishuIngestion:
             require_library(db, actor.id, library)
             if not policy or policy["all_users"]:
                 raise ImportErrorResponse("feishu_private_library_required", 409)
+            credential_app_id = scope.app_id if use_saved_app else None
+            if (
+                use_saved_app
+                and not db.execute(
+                    "SELECT 1 FROM feishu_apps WHERE library_id=%s AND app_id=%s",
+                    (library, scope.app_id),
+                ).fetchone()
+            ):
+                raise ImportErrorResponse("feishu_app_not_configured", 409)
             cursor = db.execute(
                 "INSERT INTO directory_sources VALUES (%s,%s,%s) ON CONFLICT DO NOTHING",
                 (library, source, name),
             )
             if not cursor.rowcount:
                 former = db.execute(
-                    """SELECT s.name,f.app_id,f.kind,f.root_token,f.web_host,f.interval_seconds
+                    """SELECT s.name,f.app_id,f.kind,f.root_token,f.web_host,f.interval_seconds,
+                    f.credential_app_id
                     FROM directory_sources s JOIN feishu_sources f
                     ON (f.library_id,f.source_id)=(s.library_id,s.id)
                     WHERE s.library_id=%s AND s.id=%s""",
                     (library, source),
                 ).fetchone()
-                if former != {"name": name, **asdict(scope), "interval_seconds": interval}:
+                if former != {
+                    "name": name,
+                    **asdict(scope),
+                    "interval_seconds": interval,
+                    "credential_app_id": credential_app_id,
+                }:
                     raise ImportErrorResponse("idempotency_conflict", 409)
                 return
             db.execute(
                 """INSERT INTO feishu_sources
-                (library_id,source_id,actor_id,app_id,kind,root_token,web_host,interval_seconds)
-                VALUES (%s,%s,%s,%s,%s,%s,%s,%s)""",
+                (library_id,source_id,actor_id,app_id,kind,root_token,web_host,interval_seconds,
+                credential_app_id)
+                VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
                 (
                     library,
                     source,
@@ -115,9 +134,43 @@ class FeishuIngestion:
                     scope.root_token,
                     scope.web_host,
                     interval,
+                    credential_app_id,
                 ),
             )
             _audit(db, (library, source), "create", actor.id)
+
+    def bind_app(self, actor: Principal, library: str, source: str) -> None:
+        """Explicitly bind an existing source without changing its access state or scope."""
+        with self.database.transaction() as db:
+            require_session(db, actor, admin=True)
+            policy = db.execute(
+                "SELECT all_users FROM libraries WHERE id=%s FOR UPDATE", (library,)
+            ).fetchone()
+            require_library(db, actor.id, library, allow_isolated=True)
+            if not policy or policy["all_users"]:
+                raise ImportErrorResponse("feishu_private_library_required", 409)
+            row = db.execute(
+                """SELECT app_id,credential_app_id,lease_until > clock_timestamp() AS checking
+                FROM feishu_sources WHERE library_id=%s AND source_id=%s FOR UPDATE""",
+                (library, source),
+            ).fetchone()
+            if row is None:
+                raise ImportErrorResponse("feishu_source_not_found", 404)
+            if row["checking"]:
+                raise ImportErrorResponse("feishu_source_busy", 409)
+            if not db.execute(
+                "SELECT 1 FROM feishu_apps WHERE library_id=%s AND app_id=%s",
+                (library, row["app_id"]),
+            ).fetchone():
+                raise ImportErrorResponse("feishu_app_not_configured", 409)
+            if row["credential_app_id"] == row["app_id"]:
+                return
+            db.execute(
+                """UPDATE feishu_sources SET credential_app_id=app_id,
+                checkpoint=NULL,access_rechecked=false WHERE library_id=%s AND source_id=%s""",
+                (library, source),
+            )
+            _audit(db, (library, source), "configure_app", actor.id)
 
     def command(self, actor: Principal, library: str, source: str, action: str) -> None:
         key = (library, source)
@@ -218,7 +271,13 @@ class FeishuIngestion:
             return False
         try:
             try:
-                self._reconcile(row)
+                collector = self
+                if row["credential_app_id"] is not None:
+                    collector = FeishuIngestion(
+                        self.directory,
+                        self.credentials.app(row["library_id"], row["credential_app_id"]),
+                    )
+                collector._reconcile(row)
             except (FeishuError, ImportErrorResponse, ValueError, OSError) as exc:
                 self._failed(row, self._error(exc))
         except _LeaseLost:
