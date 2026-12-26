@@ -65,7 +65,9 @@ import {
 } from './lib/api';
 import { playDemo, scenarios, resumableDemo, advanceDemo, type ScenarioId } from './lib/demo';
 import { useTheme } from './lib/theme';
-import { AppearanceToggle } from './components/AppearanceToggle';
+import { InvestigationHome, RunBanner } from './shanlan/Investigation';
+import { Chrome, Navigation, type Page, type Timeline } from './shanlan/Navigation';
+import { AppearanceToggle, useShanlan } from './components/AppearanceToggle';
 import {
   actionNames,
   retryStatus,
@@ -159,6 +161,8 @@ function SharedWorkbench({ scope }: { scope: WorkbenchSession }) {
     if (location.hash === '#investigation') return 'investigation';
     return location.hash === '#cross-library' ? 'cross-library' : '';
   });
+  const [folded, fold] = useState(false);
+  const [requestedRun, requestRun] = useState<string>();
   const [management, setManagement] = useState<{ library: string; trigger: HTMLElement | null }>();
   const [investigationLibrary, setInvestigationLibrary] = useState('__all__');
   const managing = Boolean(management && scope.session.library_imports);
@@ -173,6 +177,7 @@ function SharedWorkbench({ scope }: { scope: WorkbenchSession }) {
 
   function show(next: SharedLocation) {
     setSharedLocation(next);
+    if (next !== 'investigation') requestRun(undefined);
     setView(next);
   }
 
@@ -196,8 +201,23 @@ function SharedWorkbench({ scope }: { scope: WorkbenchSession }) {
     requestAnimationFrame(() => management?.trigger?.focus());
   }
 
+  function go(page: Page, run?: Timeline['items'][number]) {
+    if (page === 'library') {
+      if (scope.session.library_imports) openManagement();
+      return;
+    }
+    if (managing) setManagement(undefined);
+    if (page === 'investigation' && run) {
+      setInvestigationLibrary(run.library ?? '__all__');
+      requestRun(run.id);
+    }
+    show(page);
+  }
+
   return (
-    <>
+    <Navigation.Provider
+      value={{ scope: viewScope, active: managing ? 'library' : view, go, folded, fold }}
+    >
       {scope.libraryId ? (
         <>
           <div hidden={!!view || managing}>
@@ -223,6 +243,8 @@ function SharedWorkbench({ scope }: { scope: WorkbenchSession }) {
             <div hidden={managing}>
               <Workbench
                 key={investigationLibrary}
+                requestedRun={requestedRun}
+                onRequestedRunHandled={() => requestRun(undefined)}
                 shared={{
                   ...viewScope,
                   libraryId: investigationLibrary,
@@ -262,19 +284,25 @@ function SharedWorkbench({ scope }: { scope: WorkbenchSession }) {
           }
         />
       )}
-    </>
+    </Navigation.Provider>
   );
 }
 
 function Workbench({
+  requestedRun,
+  onRequestedRunHandled,
   shared,
   onQuickAnswer,
   onManageLibrary,
 }: {
+  requestedRun?: string;
+  onRequestedRunHandled?: () => void;
   shared?: WorkbenchSession;
   onQuickAnswer?: () => void;
   onManageLibrary?: () => void;
 }) {
+  const shanlan = useShanlan();
+  const [chat, setChat] = useState(true);
   const [theme, toggleTheme] = useTheme();
   const [mode, setMode] = useState(() => {
     if (shared) return 'live';
@@ -296,6 +324,7 @@ function Workbench({
   const [investigationSource, setInvestigationSource] = useState<InvestigationSource>();
   const [runs, setRuns] = useState<Run[]>([]);
   const [selectedRun, setSelectedRun] = useState<string>();
+  const [historyReady, setHistoryReady] = useState(false);
   const [selectedCall, setSelectedCall] = useState<string>();
   const [detailTab, setDetailTab] = useState('step');
   const [inspectorOpen, setInspectorOpen] = useState(false);
@@ -429,9 +458,13 @@ function Workbench({
         } catch {
           /* optional preference */
         }
-        setSelectedRun(
-          (previous) => previous ?? items.find((item) => item.id === preferred)?.id ?? items[0]?.id,
-        );
+        setHistoryReady(true);
+        if (!requestedRun && (!shanlan || !shared)) {
+          setSelectedRun(
+            (previous) =>
+              previous ?? items.find((item) => item.id === preferred)?.id ?? items[0]?.id,
+          );
+        }
       })
       .catch((error) => {
         if (controller.signal.aborted) return;
@@ -440,6 +473,16 @@ function Workbench({
       });
     return () => controller.abort();
   }, [mode, caps?.agent_persistence, connectionAttempt, libraryId]);
+  // Only open a sidebar selection once the current library's authorized list has loaded.
+  useEffect(() => {
+    if (!historyReady || !requestedRun) return;
+    if (runs.some((run) => run.id === requestedRun)) {
+      setSelectedRun(requestedRun);
+      setSelectedCall(undefined);
+      setSourceId(undefined);
+    } else setCreateError('暂时无法打开这条调查，请刷新记录。');
+    onRequestedRunHandled?.();
+  }, [historyReady, requestedRun, runs, onRequestedRunHandled]);
   useEffect(() => {
     if (mode !== 'live' || !selectedRun || !current?.persistent) return;
     const controller = new AbortController();
@@ -707,210 +750,307 @@ function Workbench({
       setCopied(false);
     }
   }
+  const scopeControl = shared ? (
+    <Select
+      label="知识库"
+      value={shared.libraryId}
+      onChange={shared.setLibraryId}
+      disabled={busy}
+      options={[
+        { value: '__all__', label: '所有知识库' },
+        ...shared.session.libraries.map((item) => ({
+          value: item.id,
+          label: item.name,
+        })),
+      ]}
+    />
+  ) : (
+    <Select
+      label="运行模式"
+      value={mode}
+      onChange={(value) => {
+        setMode(value);
+        if (value === 'live') setQuery('');
+      }}
+      disabled={busy}
+      options={[
+        { value: 'demo', label: '模拟演示' },
+        { value: 'live', label: '连接服务' },
+      ]}
+    />
+  );
+  const connectionNote = (
+    <span
+      className={`connection-note ${connection === 'ready' && mode === 'live' ? 'is-ready' : ''}`}
+    >
+      <span className="tiny-dot" />
+      {mode === 'demo'
+        ? '原创合成数据 · 无 API 调用'
+        : connection === 'ready'
+          ? '服务已连接'
+          : connection === 'connecting'
+            ? '正在检查服务'
+            : connection === 'disabled'
+              ? 'Agent 尚未启用'
+              : '未连接到本地服务'}
+      {mode === 'live' && ['offline', 'disabled'].includes(connection) && (
+        <button
+          type="button"
+          className="reconnect"
+          onClick={() => setConnectionAttempt((n) => n + 1)}
+        >
+          重新检查
+        </button>
+      )}
+    </span>
+  );
+  const scenarioControl = mode === 'demo' && (
+    <div className="scenario-control">
+      <span>演示场景</span>
+      <Select
+        label="演示场景"
+        value={scenario}
+        disabled={busy}
+        onChange={(value) => {
+          setScenario(value as ScenarioId);
+          setQuery(scenarios.find((s) => s.id === value)!.question);
+        }}
+        options={scenarios.map((s) => ({ value: s.id, label: s.name }))}
+      />
+    </div>
+  );
+  const sourceControl = shared && shared.libraryId !== '__all__' && caps?.agent_persistence && (
+    <InvestigationSourcePicker
+      libraryId={shared.libraryId}
+      selected={investigationSource}
+      disabled={busy || connection !== 'ready'}
+      onSelect={setInvestigationSource}
+      onAccessLost={shared.onAccessLost}
+    />
+  );
+  const modelControl = mode === 'live' && !!caps?.agent_models.length && (
+    <div className="model-control">
+      <Select
+        label="调查模型"
+        value={model}
+        displayValue={
+          selectedModel?.name === 'DeepSeek V4.1 Flash' ? 'DeepSeek' : selectedModel?.name
+        }
+        side="top"
+        onChange={setModel}
+        disabled={busy || answerEntering || connection !== 'ready'}
+        options={caps.agent_models.map((option) => ({
+          value: option.id,
+          label: option.name,
+        }))}
+      />
+    </div>
+  );
+  const cannotStart =
+    !query.trim() || busy || (mode === 'live' && (connection !== 'ready' || !modelReady));
+  const history: Timeline = {
+    items: runs,
+    disabled: busy && !current?.persistent,
+    select: (run) => {
+      setSelectedRun(run.id);
+      setSelectedCall(undefined);
+      setSourceId(undefined);
+    },
+  };
+  if (shanlan && !current) {
+    return (
+      <InvestigationHome
+        history={history}
+        query={query}
+        edit={setQuery}
+        mode={!shared && scopeControl}
+        library={shared && scopeControl}
+        scenario={scenarioControl}
+        model={modelControl}
+        source={sourceControl}
+        connection={connectionNote}
+        demo={mode === 'demo'}
+        busy={busy}
+        disabled={cannotStart}
+        error={createError}
+        start={start}
+        fresh={fresh}
+      />
+    );
+  }
   return (
     <MotionConfig reducedMotion="user">
       <TooltipProvider delayDuration={250}>
-        <div className="glacier-wallpaper" aria-hidden="true" />
-        <div className="app-shell">
-          <header className="topbar">
-            <div className="wordmark">
-              <a href="/workbench/" className="brand-home" aria-label="RAG 工作台首页">
-                <Brand />
-                <span>RAG</span>
-              </a>
-              <span className="wordmark-divider" />
-              <span className="breadcrumb">
-                工作空间 <ChevronRight size={12} /> 文档调查
-              </span>
-            </div>
-            <div className="topbar-actions">
-              <AppearanceToggle />
-              {shared ? (
-                <>
-                  <span className="session-user">{shared.session.user.username}</span>
-                  <Button variant="ghost" size="sm" onClick={onQuickAnswer}>
-                    快速问答
-                  </Button>
-                  {shared.session.library_imports && onManageLibrary && (
-                    <LibraryImportButton onClick={onManageLibrary} />
-                  )}
-                  <Button variant="ghost" size="sm" onClick={shared.onSignOut}>
-                    退出登录
-                  </Button>
-                </>
-              ) : (
-                <span className="topbar-note">
-                  <span className="tiny-dot" /> 本地工作空间
-                </span>
-              )}
-              <Button variant="outline" aria-label="新调查" disabled={busy} onClick={fresh}>
-                <Plus size={15} /> 新调查
-              </Button>
-            </div>
-          </header>
-          <aside className="rail" aria-label="工作台导航">
-            <div className="rail-top">
-              <Tip label="文档调查">
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  className="rail-active"
-                  aria-label="文档调查"
-                  onClick={() => document.getElementById('query')?.focus()}
-                >
-                  <Network size={20} />
-                </Button>
-              </Tip>
-              <Dialog
-                title="调查历史"
-                description={
-                  caps?.agent_persistence
-                    ? '服务端保留调查与引用；选择后加载历史并重新连接进度。列表展示最近 100 次调查。'
-                    : '保留最近 10 次运行。模拟记录只存在当前页面内，刷新后清空。'
-                }
-                trigger={
-                  <Button variant="ghost" size="icon" aria-label="运行历史">
-                    <History size={19} />
-                  </Button>
-                }
-              >
-                <div className="history-list">
-                  {runs.length ? (
-                    runs.map((run) => (
-                      <DialogClose key={run.id} asChild>
-                        <button
-                          className={`history-item ${current?.id === run.id ? 'selected' : ''}`}
-                          disabled={busy && !current?.persistent}
-                          onClick={() => {
-                            setSelectedRun(run.id);
-                            setSelectedCall(undefined);
-                            setSourceId(undefined);
-                          }}
-                        >
-                          <span>
-                            <span className="history-query">{run.query}</span>
-                            <span className="history-meta">
-                              {timeLabel(run)} ·{' '}
-                              {run.demo ? '模拟演示' : (run.modelName ?? '服务运行')}
-                            </span>
-                          </span>
-                          <Status state={run.state} />
-                        </button>
-                      </DialogClose>
-                    ))
-                  ) : (
-                    <p className="empty-copy">发起一次调查后，在这里查看执行记录。</p>
-                  )}
-                </div>
-              </Dialog>
-            </div>
-            <div className="rail-bottom">
-              <Tip label={theme === 'light' ? '切换深色' : '切换浅色'}>
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  aria-label={theme === 'light' ? '切换深色' : '切换浅色'}
-                  onClick={toggleTheme}
-                >
-                  {theme === 'light' ? <Moon size={18} /> : <Sun size={18} />}
-                </Button>
-              </Tip>
-              <Dialog
-                title="让每一步调查，都有据可查"
-                description="RAG · 中文文档调查工作台"
-                trigger={
-                  <Button variant="ghost" size="icon" aria-label="关于工作台">
-                    <CircleHelp size={19} />
-                  </Button>
-                }
-              >
-                <div className="about-list">
-                  <p>
-                    <Workflow size={18} />
-                    <span>
-                      查看 Agent 如何搜索、读取并补充证据。节点代表动作类型，时间线保留每次调用。
-                    </span>
-                  </p>
-                  <p>
-                    <ShieldCheck size={18} />
-                    <span>
-                      页面展示执行记录与引用，不展示模型内部思考。答案格式校验通过，也不等于事实经过独立验证。
-                    </span>
-                  </p>
-                  <p>
-                    <Layers2 size={18} />
-                    <span>
-                      模拟演示使用原创合成资料，按选定脚本播放，不分析输入问题。连接服务后，点击开始才会发起真实调查。
-                    </span>
-                  </p>
-                </div>
-              </Dialog>
-              <span className="rail-avatar">ZH</span>
-            </div>
-          </aside>
-          <div className="workspace">
-            <main>
-              <div className="page-heading">
-                <div>
-                  <div className="section-kicker">文档调查工作台</div>
-                  <h1>每一步，都看得见。</h1>
-                  <p>从一个问题开始，让答案与证据相连。</p>
-                </div>
-                <div className="mode-control">
-                  {shared ? (
-                    <Select
-                      label="知识库"
-                      value={shared.libraryId}
-                      onChange={shared.setLibraryId}
-                      disabled={busy}
-                      options={[
-                        { value: '__all__', label: '所有知识库' },
-                        ...shared.session.libraries.map((item) => ({
-                          value: item.id,
-                          label: item.name,
-                        })),
-                      ]}
-                    />
-                  ) : (
-                    <Select
-                      label="运行模式"
-                      value={mode}
-                      onChange={(value) => {
-                        setMode(value);
-                        if (value === 'live') setQuery('');
-                      }}
-                      disabled={busy}
-                      options={[
-                        { value: 'demo', label: '模拟演示' },
-                        { value: 'live', label: '连接服务' },
-                      ]}
-                    />
-                  )}
-                  <span
-                    className={`connection-note ${connection === 'ready' && mode === 'live' ? 'is-ready' : ''}`}
-                  >
-                    <span className="tiny-dot" />
-                    {mode === 'demo'
-                      ? '原创合成数据 · 无 API 调用'
-                      : connection === 'ready'
-                        ? '服务已连接'
-                        : connection === 'connecting'
-                          ? '正在检查服务'
-                          : connection === 'disabled'
-                            ? 'Agent 尚未启用'
-                            : '未连接到本地服务'}
-                    {mode === 'live' && ['offline', 'disabled'].includes(connection) && (
-                      <button
-                        type="button"
-                        className="reconnect"
-                        onClick={() => setConnectionAttempt((n) => n + 1)}
-                      >
-                        重新检查
-                      </button>
-                    )}
+        {!shanlan && <div className="glacier-wallpaper" aria-hidden="true" />}
+        <div className={shanlan ? 'sl-stage sl-flow' : 'app-shell'}>
+          {shanlan ? (
+            <Chrome page="investigation" flow history={history} mode={!shared && scopeControl} />
+          ) : (
+            <>
+              <header className="topbar">
+                <div className="wordmark">
+                  <a href="/workbench/" className="brand-home" aria-label="RAG 工作台首页">
+                    <Brand />
+                    <span>RAG</span>
+                  </a>
+                  <span className="wordmark-divider" />
+                  <span className="breadcrumb">
+                    工作空间 <ChevronRight size={12} /> 文档调查
                   </span>
                 </div>
-              </div>
+                <div className="topbar-actions">
+                  <AppearanceToggle />
+                  {shared ? (
+                    <>
+                      <span className="session-user">{shared.session.user.username}</span>
+                      <Button variant="ghost" size="sm" onClick={onQuickAnswer}>
+                        快速问答
+                      </Button>
+                      {shared.session.library_imports && onManageLibrary && (
+                        <LibraryImportButton onClick={onManageLibrary} />
+                      )}
+                      <Button variant="ghost" size="sm" onClick={shared.onSignOut}>
+                        退出登录
+                      </Button>
+                    </>
+                  ) : (
+                    <span className="topbar-note">
+                      <span className="tiny-dot" /> 本地工作空间
+                    </span>
+                  )}
+                  <Button variant="outline" aria-label="新调查" disabled={busy} onClick={fresh}>
+                    <Plus size={15} /> 新调查
+                  </Button>
+                </div>
+              </header>
+              <aside className="rail" aria-label="工作台导航">
+                <div className="rail-top">
+                  <Tip label="文档调查">
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      className="rail-active"
+                      aria-label="文档调查"
+                      onClick={() => document.getElementById('query')?.focus()}
+                    >
+                      <Network size={20} />
+                    </Button>
+                  </Tip>
+                  <Dialog
+                    title="调查历史"
+                    description={
+                      caps?.agent_persistence
+                        ? '服务端保留调查与引用；选择后加载历史并重新连接进度。列表展示最近 100 次调查。'
+                        : '保留最近 10 次运行。模拟记录只存在当前页面内，刷新后清空。'
+                    }
+                    trigger={
+                      <Button variant="ghost" size="icon" aria-label="运行历史">
+                        <History size={19} />
+                      </Button>
+                    }
+                  >
+                    <div className="history-list">
+                      {runs.length ? (
+                        runs.map((run) => (
+                          <DialogClose key={run.id} asChild>
+                            <button
+                              className={`history-item ${current?.id === run.id ? 'selected' : ''}`}
+                              disabled={history.disabled}
+                              onClick={() => history.select(run)}
+                            >
+                              <span>
+                                <span className="history-query">{run.query}</span>
+                                <span className="history-meta">
+                                  {timeLabel(run)} ·{' '}
+                                  {run.demo ? '模拟演示' : (run.modelName ?? '服务运行')}
+                                </span>
+                              </span>
+                              <Status state={run.state} />
+                            </button>
+                          </DialogClose>
+                        ))
+                      ) : (
+                        <p className="empty-copy">发起一次调查后，在这里查看执行记录。</p>
+                      )}
+                    </div>
+                  </Dialog>
+                </div>
+                <div className="rail-bottom">
+                  <Tip label={theme === 'light' ? '切换深色' : '切换浅色'}>
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      aria-label={theme === 'light' ? '切换深色' : '切换浅色'}
+                      onClick={toggleTheme}
+                    >
+                      {theme === 'light' ? <Moon size={18} /> : <Sun size={18} />}
+                    </Button>
+                  </Tip>
+                  <Dialog
+                    title="让每一步调查，都有据可查"
+                    description="RAG · 中文文档调查工作台"
+                    trigger={
+                      <Button variant="ghost" size="icon" aria-label="关于工作台">
+                        <CircleHelp size={19} />
+                      </Button>
+                    }
+                  >
+                    <div className="about-list">
+                      <p>
+                        <Workflow size={18} />
+                        <span>
+                          查看 Agent
+                          如何搜索、读取并补充证据。节点代表动作类型，时间线保留每次调用。
+                        </span>
+                      </p>
+                      <p>
+                        <ShieldCheck size={18} />
+                        <span>
+                          页面展示执行记录与引用，不展示模型内部思考。答案格式校验通过，也不等于事实经过独立验证。
+                        </span>
+                      </p>
+                      <p>
+                        <Layers2 size={18} />
+                        <span>
+                          模拟演示使用原创合成资料，按选定脚本播放，不分析输入问题。连接服务后，点击开始才会发起真实调查。
+                        </span>
+                      </p>
+                    </div>
+                  </Dialog>
+                  <span className="rail-avatar">ZH</span>
+                </div>
+              </aside>
+            </>
+          )}
+          <div className={shanlan ? 'sl-board' : 'workspace'}>
+            <main>
+              {shanlan && current ? (
+                <RunBanner
+                  run={current}
+                  library={
+                    shared &&
+                    (shared.libraryId === '__all__'
+                      ? '所有知识库'
+                      : shared.session.libraries.find((l) => l.id === shared.libraryId)?.name)
+                  }
+                  status={<Status state={current.state} />}
+                  busy={busy}
+                  fresh={fresh}
+                  stop={() => abortRef.current?.abort()}
+                />
+              ) : (
+                <div className="page-heading">
+                  <div>
+                    <div className="section-kicker">文档调查工作台</div>
+                    <h1>每一步，都看得见。</h1>
+                    <p>从一个问题开始，让答案与证据相连。</p>
+                  </div>
+                  <div className="mode-control">
+                    {scopeControl}
+                    {connectionNote}
+                  </div>
+                </div>
+              )}
               {current && (
                 <div
                   className={`mobile-progress ${current.state === 'running' ? 'is-running' : ''}`}
@@ -942,13 +1082,37 @@ function Workbench({
               <div
                 className={`workbench ${inspectorOpen ? 'inspector-open' : 'inspector-collapsed'}`}
               >
-                <section className="conversation-pane" aria-label="问题与答案">
-                  <div className="pane-heading">
-                    <span>
-                      <FileSearch size={16} /> 调查任务
-                    </span>
-                    <span className="subtle-number">01</span>
-                  </div>
+                <section
+                  className={shanlan && chat ? 'conversation-pane sl-chat' : 'conversation-pane'}
+                  aria-label="问题与答案"
+                >
+                  {shanlan ? (
+                    <div className="pane-heading">
+                      <span>
+                        <FileText size={16} />
+                        {chat ? '对话记录' : '调查报告'}
+                      </span>
+                      <div className="sl-view-switch">
+                        {['对话版', '原版'].map((label, i) => (
+                          <button
+                            key={label}
+                            type="button"
+                            aria-pressed={chat === (i === 0)}
+                            onClick={() => setChat(i === 0)}
+                          >
+                            {label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="pane-heading">
+                      <span>
+                        <FileSearch size={16} /> 调查任务
+                      </span>
+                      <span className="subtle-number">01</span>
+                    </div>
+                  )}
                   <div className="conversation-scroll">
                     {current ? (
                       <>
@@ -962,7 +1126,7 @@ function Workbench({
                         <h2 className="submitted-query">{current.query}</h2>
                         <div className="answer-heading">
                           <Brand small />
-                          <span>RAG</span>
+                          <span>{shanlan && chat ? '调查助手' : 'RAG'}</span>
                           <span className="answer-heading-line" />
                         </div>
                         <div className="answer-status" aria-live="polite">
@@ -972,6 +1136,7 @@ function Workbench({
                           <InvestigationControls
                             key={`${current.id}:${current.durable.wait_id ?? ''}`}
                             run={current}
+                            chat={shanlan && chat}
                             readOnly={!current.demo && mode !== 'live'}
                             onRun={acceptPersistent}
                             onAccessLost={shared?.onAccessLost}
@@ -1125,124 +1290,87 @@ function Workbench({
                       </div>
                     )}
                   </div>
-                  <form
-                    ref={formRef}
-                    className="composer"
-                    onSubmit={(event) => {
-                      event.preventDefault();
-                      void start();
-                    }}
-                  >
-                    {mode === 'demo' && (
-                      <div className="scenario-control">
-                        <span>演示场景</span>
-                        <Select
-                          label="演示场景"
-                          value={scenario}
-                          disabled={busy}
-                          onChange={(value) => {
-                            setScenario(value as ScenarioId);
-                            setQuery(scenarios.find((s) => s.id === value)!.question);
-                          }}
-                          options={scenarios.map((s) => ({ value: s.id, label: s.name }))}
-                        />
-                      </div>
-                    )}
-                    {shared && shared.libraryId !== '__all__' && caps?.agent_persistence && (
-                      <InvestigationSourcePicker
-                        libraryId={shared.libraryId}
-                        selected={investigationSource}
-                        disabled={busy || connection !== 'ready'}
-                        onSelect={setInvestigationSource}
-                        onAccessLost={shared.onAccessLost}
-                      />
-                    )}
-                    <div className="input-wrap">
-                      <label className="sr-only" htmlFor="query">
-                        调查问题
-                      </label>
-                      <textarea
-                        id="query"
-                        value={query}
-                        onChange={(event) => setQuery(event.target.value)}
-                        disabled={busy}
-                        maxLength={2000}
-                        placeholder="描述你想调查的问题…"
-                        rows={3}
-                        onKeyDown={(event) => {
-                          if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
-                            event.preventDefault();
-                            formRef.current?.requestSubmit();
-                          }
-                        }}
-                      />
-                      <div
-                        className={`composer-actions ${mode === 'live' && caps?.agent_models.length ? 'has-model' : ''}`}
-                      >
-                        <span className={`input-hint ${query.length > 1800 ? 'is-count' : ''}`}>
-                          {query.length > 1800 ? `${query.length}/2000` : '⌘ / Ctrl + Enter'}
-                        </span>
-                        {mode === 'live' && !!caps?.agent_models.length && (
-                          <div className="model-control">
-                            <Select
-                              label="调查模型"
-                              value={model}
-                              displayValue={
-                                selectedModel?.name === 'DeepSeek V4.1 Flash'
-                                  ? 'DeepSeek'
-                                  : selectedModel?.name
-                              }
-                              side="top"
-                              onChange={setModel}
-                              disabled={busy || answerEntering || connection !== 'ready'}
-                              options={caps.agent_models.map((option) => ({
-                                value: option.id,
-                                label: option.name,
-                              }))}
-                            />
-                          </div>
-                        )}
-                        {busy && !current?.durable ? (
-                          <Button
-                            variant="outline"
-                            size="sm"
-                            type="button"
-                            onClick={(event) => {
-                              event.preventDefault();
-                              abortRef.current?.abort();
-                            }}
-                          >
-                            <Square size={11} /> 停止
-                          </Button>
-                        ) : (
-                          <Button
-                            type="submit"
-                            size="sm"
-                            disabled={
-                              !query.trim() ||
-                              busy ||
-                              (mode === 'live' && (connection !== 'ready' || !modelReady))
-                            }
-                          >
-                            {mode === 'demo' ? '运行演示' : '开始调查'}
-                            <ArrowUp size={14} />
-                          </Button>
-                        )}
-                      </div>
+                  {shanlan && chat && !query ? (
+                    <div className="sl-flow-actions">
+                      {scenarioControl || modelControl || connectionNote}
+                      {!shared && scopeControl}
+                      {createError && (
+                        <p className="outcome-copy" role="alert">
+                          {createError}
+                        </p>
+                      )}
                     </div>
-                    <p className="composer-note">
-                      {mode === 'demo'
-                        ? '按所选脚本演示交互，不分析输入问题。'
-                        : selectedModel
-                          ? `使用 ${selectedModel.name} 调查，切换仅对新运行生效。`
-                          : '发起后将使用已配置的模型与检索服务。'}
-                    </p>
-                    {createError && (
-                      <p className="outcome-copy" role="alert">
-                        {createError}
+                  ) : (
+                    <form
+                      ref={formRef}
+                      className="composer"
+                      onSubmit={(event) => {
+                        event.preventDefault();
+                        void start();
+                      }}
+                    >
+                      {scenarioControl}
+                      {sourceControl}
+                      <div className="input-wrap">
+                        <label className="sr-only" htmlFor="query">
+                          调查问题
+                        </label>
+                        <textarea
+                          id="query"
+                          value={query}
+                          onChange={(event) => setQuery(event.target.value)}
+                          disabled={busy}
+                          maxLength={2000}
+                          placeholder="描述你想调查的问题…"
+                          rows={3}
+                          onKeyDown={(event) => {
+                            if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
+                              event.preventDefault();
+                              formRef.current?.requestSubmit();
+                            }
+                          }}
+                        />
+                        <div
+                          className={`composer-actions ${mode === 'live' && caps?.agent_models.length ? 'has-model' : ''}`}
+                        >
+                          <span className={`input-hint ${query.length > 1800 ? 'is-count' : ''}`}>
+                            {query.length > 1800 ? `${query.length}/2000` : '⌘ / Ctrl + Enter'}
+                          </span>
+                          {modelControl}
+                          {busy && !current?.durable ? (
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              type="button"
+                              onClick={(event) => {
+                                event.preventDefault();
+                                abortRef.current?.abort();
+                              }}
+                            >
+                              <Square size={11} /> 停止
+                            </Button>
+                          ) : (
+                            <Button type="submit" size="sm" disabled={cannotStart}>
+                              {mode === 'demo' ? '运行演示' : '开始调查'}
+                              <ArrowUp size={14} />
+                            </Button>
+                          )}
+                        </div>
+                      </div>
+                      <p className="composer-note">
+                        {mode === 'demo'
+                          ? '按所选脚本演示交互，不分析输入问题。'
+                          : selectedModel
+                            ? `使用 ${selectedModel.name} 调查，切换仅对新运行生效。`
+                            : '发起后将使用已配置的模型与检索服务。'}
                       </p>
-                    )}
-                  </form>
+                      {createError && (
+                        <p className="outcome-copy" role="alert">
+                          {createError}
+                        </p>
+                      )}
+                    </form>
+                  )}
                 </section>
                 <section
                   ref={executionRef}
@@ -1694,20 +1822,22 @@ function Workbench({
                   </div>
                 </Inspector>
               </div>
-              <footer className="workspace-footer">
-                <span>
-                  <Brand small /> 让答案有依据，让过程可解释。
-                </span>
-                <span>
-                  {shared
-                    ? 'SHARED SERVICE'
-                    : mode === 'demo'
-                      ? 'DEMO / SYNTHETIC DATA'
-                      : 'LOCAL / CONNECTED SERVICE'}
-                  <span className="footer-divider" />
-                  RAG Workbench
-                </span>
-              </footer>
+              {!shanlan && (
+                <footer className="workspace-footer">
+                  <span>
+                    <Brand small /> 让答案有依据，让过程可解释。
+                  </span>
+                  <span>
+                    {shared
+                      ? 'SHARED SERVICE'
+                      : mode === 'demo'
+                        ? 'DEMO / SYNTHETIC DATA'
+                        : 'LOCAL / CONNECTED SERVICE'}
+                    <span className="footer-divider" />
+                    RAG Workbench
+                  </span>
+                </footer>
+              )}
             </main>
           </div>
         </div>

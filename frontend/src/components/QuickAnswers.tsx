@@ -13,7 +13,9 @@ import {
 import { LibraryImportButton } from './LibraryImport';
 import type { WorkbenchSession } from './SessionGate';
 import { Button, Dialog, Select } from './ui';
-import { AppearanceToggle } from './AppearanceToggle';
+import { Chrome, Logo } from '../shanlan/Navigation';
+import { HomeIntro, Note, Suggestions, QuickBox, submitOnEnter } from '../shanlan/Home';
+import { AppearanceToggle, useShanlan } from './AppearanceToggle';
 import './quick-answers.css';
 
 type Turn = { question: string; answer: QuickAnswer };
@@ -156,6 +158,7 @@ export function QuickAnswers({
   onInvestigate: () => void;
   onManageLibrary: () => void;
 }) {
+  const shanlan = useShanlan();
   const [turns, setTurns] = useState<Turn[]>([]);
   const [question, setQuestion] = useState('');
   const [pending, setPending] = useState('');
@@ -228,94 +231,152 @@ export function QuickAnswers({
     input.current?.focus();
   }
 
+  function edit(value: string) {
+    if (submission.current?.query !== value.trim()) submission.current = null;
+    setQuestion(value);
+  }
+  const home = !turns.length && !pending;
+  const picker = (
+    <Select
+      label="知识库"
+      value={scope.libraryId}
+      onChange={scope.setLibraryId}
+      options={scope.session.libraries.map((library) => ({
+        value: library.id,
+        label: library.name,
+      }))}
+    />
+  );
+  const field = (
+    <textarea
+      ref={input}
+      aria-label="问答问题"
+      value={question}
+      readOnly={!!pending}
+      maxLength={2000}
+      placeholder={
+        turns.length ? '继续追问…' : shanlan ? '输入你的问题，按 Enter 发送…' : '输入你想查的问题…'
+      }
+      onChange={(event) => edit(event.target.value)}
+      onKeyDown={submitOnEnter}
+    />
+  );
+  const sendLabel = turns.length ? '发送追问' : '发送问题';
+  const disabled = !question.trim() || !!pending || connection !== 'ready';
+
   return (
     <>
-      <div className="glacier-wallpaper" aria-hidden="true" />
-      <div className="app-shell quick-shell">
-        <header className="topbar">
-          <a href="/workbench/" className="brand-home" aria-label="RAG 工作台首页">
-            <span className="brand-mark">
-              <Layers2 size={22} strokeWidth={1.7} />
-            </span>
-            <span>RAG</span>
-          </a>
-          <AppearanceToggle />
-          <div className="topbar-actions">
-            <Button size="sm" variant="ghost" onClick={onCrossSearch}>
-              <Search size={15} /> 跨库搜索
-            </Button>
-            <Button size="sm" variant="ghost" onClick={onInvestigate}>
-              <Network size={15} /> 文档调查
-            </Button>
-            {scope.session.library_imports && <LibraryImportButton onClick={onManageLibrary} />}
-            <span className="session-user">{scope.session.user.username}</span>
-            <Button size="sm" variant="ghost" onClick={scope.onSignOut}>
-              退出登录
-            </Button>
-          </div>
-        </header>
-        <main className="quick-main">
-          <div className="quick-heading">
-            <h1>快速问答</h1>
-            <div className="quick-tools">
-              <Select
-                label="知识库"
-                value={scope.libraryId}
-                onChange={scope.setLibraryId}
-                options={scope.session.libraries.map((library) => ({
-                  value: library.id,
-                  label: library.name,
-                }))}
-              />
-              <Button variant="outline" disabled={!!pending} onClick={newConversation}>
-                <Plus size={15} /> 新会话
+      {!shanlan && <div className="glacier-wallpaper" aria-hidden="true" />}
+      <div className={shanlan ? 'sl-stage' : 'app-shell quick-shell'}>
+        {shanlan ? (
+          <Chrome
+            page=""
+            action={
+              <button
+                className="sl-outline"
+                type="button"
+                disabled={!!pending}
+                onClick={newConversation}
+              >
+                <Plus size={16} />
+                新会话
+              </button>
+            }
+          />
+        ) : (
+          <header className="topbar">
+            <a href="/workbench/" className="brand-home" aria-label="RAG 工作台首页">
+              <span className="brand-mark">
+                <Layers2 size={22} strokeWidth={1.7} />
+              </span>
+              <span>RAG</span>
+            </a>
+            <AppearanceToggle />
+            <div className="topbar-actions">
+              <Button size="sm" variant="ghost" onClick={onCrossSearch}>
+                <Search size={15} /> 跨库搜索
+              </Button>
+              <Button size="sm" variant="ghost" onClick={onInvestigate}>
+                <Network size={15} /> 文档调查
+              </Button>
+              {scope.session.library_imports && <LibraryImportButton onClick={onManageLibrary} />}
+              <span className="session-user">{scope.session.user.username}</span>
+              <Button size="sm" variant="ghost" onClick={scope.onSignOut}>
+                退出登录
               </Button>
             </div>
-          </div>
-          <div className="quick-conversation">
-            {!turns.length && !pending && connection === 'ready' && (
-              <p className="quick-empty">从所选知识库提问，答案下方可以打开原文和提交反馈。</p>
-            )}
-            {turns.map(({ question: asked, answer }) => (
-              <article key={answer.turn_id} className="quick-turn" aria-label={asked}>
-                <h2>{asked}</h2>
-                <div className="quick-response">
-                  {answer.status === 'answered' ? (
-                    answer.blocks.map((block, index) => (
-                      <p key={index}>
-                        {block.text}{' '}
-                        {block.citations.map((id) => (
-                          <Citation
-                            key={id}
-                            id={id}
-                            turnId={answer.turn_id}
-                            onAccessLost={scope.onAccessLost}
-                          />
-                        ))}
-                      </p>
-                    ))
-                  ) : (
-                    <p>{answer.message}</p>
-                  )}
-                  <footer className="quick-turn-footer">
-                    <small>{answer.total_seconds.toFixed(1)} 秒</small>
-                    {answer.status === 'answered' && (
-                      <AnswerFeedback answer={answer} onAccessLost={scope.onAccessLost} />
+          </header>
+        )}
+        <main className={shanlan ? (home ? 'sl-home' : 'sl-thread') : 'quick-main'}>
+          {shanlan ? (
+            home && (
+              <HomeIntro
+                title={`你好，${scope.session.user.username}`}
+                description="今天想从知识库里了解什么？"
+              />
+            )
+          ) : (
+            <div className="quick-heading">
+              <h1>快速问答</h1>
+              <div className="quick-tools">
+                {picker}
+                <Button variant="outline" disabled={!!pending} onClick={newConversation}>
+                  <Plus size={15} /> 新会话
+                </Button>
+              </div>
+            </div>
+          )}
+          {(!shanlan || !home) && (
+            <div className="quick-conversation">
+              {!shanlan && !turns.length && !pending && connection === 'ready' && (
+                <p className="quick-empty">从所选知识库提问，答案下方可以打开原文和提交反馈。</p>
+              )}
+              {turns.map(({ question: asked, answer }) => (
+                <article key={answer.turn_id} className="quick-turn" aria-label={asked}>
+                  <h2>{asked}</h2>
+                  <div className="quick-response">
+                    {shanlan && <Logo />}
+                    {answer.status === 'answered' ? (
+                      answer.blocks.map((block, index) => (
+                        <p key={index}>
+                          {block.text}{' '}
+                          {block.citations.map((id) => (
+                            <Citation
+                              key={id}
+                              id={id}
+                              turnId={answer.turn_id}
+                              onAccessLost={scope.onAccessLost}
+                            />
+                          ))}
+                        </p>
+                      ))
+                    ) : (
+                      <p>{answer.message}</p>
                     )}
-                  </footer>
-                </div>
-              </article>
-            ))}
-            {pending && (
-              <article className="quick-turn">
-                <h2>{pending}</h2>
-                <div className="quick-response" role="status">
-                  正在检索资料并生成答案…
-                </div>
-              </article>
-            )}
-          </div>
-          <form className="quick-composer" ref={composer} onSubmit={(event) => void submit(event)}>
+                    <footer className="quick-turn-footer">
+                      <small>{answer.total_seconds.toFixed(1)} 秒</small>
+                      {answer.status === 'answered' && (
+                        <AnswerFeedback answer={answer} onAccessLost={scope.onAccessLost} />
+                      )}
+                    </footer>
+                  </div>
+                </article>
+              ))}
+              {pending && (
+                <article className="quick-turn">
+                  <h2>{pending}</h2>
+                  <div className="quick-response" role="status">
+                    正在检索资料并生成答案…
+                  </div>
+                </article>
+              )}
+            </div>
+          )}
+          <form
+            className={shanlan ? (home ? 'sl-narrow' : 'sl-narrow sl-dock') : 'quick-composer'}
+            ref={composer}
+            onSubmit={submit}
+          >
             {error && (
               <p role="alert" className="quick-error">
                 {error}
@@ -339,39 +400,37 @@ export function QuickAnswers({
                 </Button>
               </p>
             )}
-            <div className="input-wrap">
-              <textarea
-                ref={input}
-                aria-label="问答问题"
-                value={question}
-                readOnly={!!pending}
-                maxLength={2000}
-                placeholder={turns.length ? '继续追问…' : '输入你想查的问题…'}
-                onChange={(event) => {
-                  const value = event.target.value;
-                  if (submission.current?.query !== value.trim()) submission.current = null;
-                  setQuestion(value);
-                }}
-                onKeyDown={(event) => {
-                  if (
-                    event.key === 'Enter' &&
-                    !event.shiftKey &&
-                    !event.nativeEvent.isComposing &&
-                    event.keyCode !== 229
-                  ) {
-                    event.preventDefault();
-                    event.currentTarget.form?.requestSubmit();
-                  }
+
+            {shanlan ? (
+              <QuickBox
+                home={home}
+                field={field}
+                picker={picker}
+                scope={scope}
+                disabled={disabled}
+                sendLabel={sendLabel}
+              />
+            ) : (
+              <div className="input-wrap">
+                {field}
+                <Button type="submit" disabled={disabled}>
+                  <ArrowUp size={16} /> {sendLabel}
+                </Button>
+              </div>
+            )}
+            {shanlan && !home && <Note />}
+          </form>
+          {shanlan && home && (
+            <>
+              <Suggestions
+                choose={(text) => {
+                  edit(text);
+                  input.current?.focus();
                 }}
               />
-              <Button
-                type="submit"
-                disabled={!question.trim() || !!pending || connection !== 'ready'}
-              >
-                <ArrowUp size={16} /> {turns.length ? '发送追问' : '发送问题'}
-              </Button>
-            </div>
-          </form>
+              <Note />
+            </>
+          )}
         </main>
       </div>
     </>

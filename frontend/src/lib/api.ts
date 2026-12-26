@@ -34,6 +34,8 @@ const sourceSearchSchema = z.object({
   passages: z.array(
     z.object({
       source_key: z.string().min(1),
+      text: z.string().optional(),
+      text_truncated: z.boolean().optional(),
       metadata: z.object({
         path: z.string().optional().catch(undefined),
         source_url: z.string().optional().catch(undefined),
@@ -44,11 +46,7 @@ const sourceSearchSchema = z.object({
 
 export type InvestigationSource = { key: string; label: string };
 
-export async function findInvestigationSources(
-  libraryId: string,
-  query: string,
-  signal: AbortSignal,
-): Promise<InvestigationSource[]> {
+export async function searchPassages(libraryId: string, query: string, signal: AbortSignal) {
   const response = await fetch('/api/search', {
     method: 'POST',
     signal,
@@ -58,7 +56,15 @@ export async function findInvestigationSources(
   });
   if (!response.ok)
     throw new ApiError('source_search_failed', '无法查找来源，请稍后重试。', response.status);
-  const { passages } = sourceSearchSchema.parse(await response.json());
+  return sourceSearchSchema.parse(await response.json()).passages;
+}
+
+export async function findInvestigationSources(
+  libraryId: string,
+  query: string,
+  signal: AbortSignal,
+): Promise<InvestigationSource[]> {
+  const passages = await searchPassages(libraryId, query, signal);
   const sources = new Map<string, InvestigationSource>();
   for (const { source_key: key, metadata } of passages) {
     if (sources.has(key)) continue;

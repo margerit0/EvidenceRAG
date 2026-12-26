@@ -15,7 +15,17 @@ export default defineConfig({
     sourcemap: false,
     rollupOptions: {
       output: {
-        manualChunks: { graph: ['@xyflow/react'], motion: ['motion/react'], schema: ['zod'] },
+        manualChunks: {
+          controls: [
+            '@radix-ui/react-dialog',
+            '@radix-ui/react-select',
+            '@radix-ui/react-tabs',
+            '@radix-ui/react-tooltip',
+          ],
+          graph: ['@xyflow/react'],
+          motion: ['motion/react'],
+          schema: ['zod'],
+        },
       },
     },
   },

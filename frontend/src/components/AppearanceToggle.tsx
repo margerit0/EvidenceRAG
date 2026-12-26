@@ -26,8 +26,12 @@ function toggleAppearance() {
   window.dispatchEvent(new Event('zhrag-appearance-change'));
 }
 
+export function useShanlan() {
+  return useSyncExternalStore(subscribe, isShanlan);
+}
+
 export function AppearanceToggle() {
-  const shanlan = useSyncExternalStore(subscribe, isShanlan);
+  const shanlan = useShanlan();
   const target = shanlan ? '冰川' : '山岚';
   const Icon = shanlan ? Snowflake : Mountain;
   return (

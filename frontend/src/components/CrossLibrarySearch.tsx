@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { ExternalLink, Layers2, Search } from 'lucide-react';
+import { ChevronDown, ExternalLink, Layers2, LibraryBig, Search } from 'lucide-react';
 import { ApiError, capabilities } from '../lib/api';
 import {
   hitPath,
@@ -14,7 +14,9 @@ import { safeSourceUrl } from '../lib/model';
 import { LibraryImportButton } from './LibraryImport';
 import type { WorkbenchSession } from './SessionGate';
 import { Button, Dialog } from './ui';
-import { AppearanceToggle } from './AppearanceToggle';
+import { Chrome } from '../shanlan/Navigation';
+import { SearchHome, Note, submitOnEnter } from '../shanlan/Home';
+import { AppearanceToggle, useShanlan } from './AppearanceToggle';
 import './quick-answers.css';
 import './cross-library.css';
 
@@ -104,6 +106,9 @@ export function CrossLibrarySearch({
   onQuickAnswer: () => void;
   onManageLibrary: () => void;
 }) {
+  const shanlan = useShanlan();
+  const input = useRef<HTMLTextAreaElement>(null);
+  const [filter, setFilter] = useState('');
   const { libraries } = scope.session;
   const [selected, setSelected] = useState(() =>
     libraries.slice(0, MAX_LIBRARIES).map(({ id }) => id),
@@ -129,6 +134,17 @@ export function CrossLibrarySearch({
     };
   }, []);
 
+  function clearResults() {
+    setResults(undefined);
+    setAnswer(undefined);
+    setError('');
+    setFilter('');
+  }
+  function edit(text: string) {
+    setQuery(text);
+    clearResults();
+  }
+
   async function run(kind: 'search' | 'answer') {
     if (request.current || (kind === 'answer' && !results)) return;
     const controller = new AbortController();
@@ -136,7 +152,10 @@ export function CrossLibrarySearch({
     setPending(kind);
     setError('');
     setAnswer(undefined);
-    if (kind === 'search') setResults(undefined);
+    if (kind === 'search') {
+      setResults(undefined);
+      setFilter('');
+    }
     try {
       if (kind === 'answer' && results) {
         const output = await synthesize(results.search_id, controller.signal);
@@ -158,6 +177,203 @@ export function CrossLibrarySearch({
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (query.trim() && selected.length) void run('search');
+  }
+
+  const choices = (
+    <fieldset disabled={!!pending}>
+      <legend>搜索范围{libraries.length > MAX_LIBRARIES ? '（最多选 6 个库）' : ''}</legend>
+      <div className="cross-search-libraries">
+        {libraries.map(({ id, name }) => (
+          <label key={id}>
+            <input
+              type="checkbox"
+              checked={selected.includes(id)}
+              disabled={selected.length === MAX_LIBRARIES && !selected.includes(id)}
+              onChange={(event) => {
+                setSelected(
+                  event.target.checked ? [...selected, id] : selected.filter((item) => item !== id),
+                );
+                clearResults();
+              }}
+            />
+            {name}
+          </label>
+        ))}
+      </div>
+    </fieldset>
+  );
+  const output = (
+    <>
+      {pending === 'search' && <p role="status">正在检索所选知识库…</p>}
+      {error && (
+        <p role="alert" className="quick-error">
+          {error}
+        </p>
+      )}
+      {results && (
+        <section className="cross-search-results" aria-labelledby="cross-results-title">
+          <div className="quick-heading">
+            <h2 id="cross-results-title">原文命中（{results.hits.length}）</h2>
+            {!!results.hits.length && (
+              <Button
+                variant="outline"
+                disabled={!!pending || generationEnabled === false}
+                onClick={() => void run('answer')}
+              >
+                生成综合回答
+              </Button>
+            )}
+          </div>
+          {results.unpublished_library_ids.length > 0 && (
+            <p role="status">
+              尚未发布资料：
+              {libraries
+                .filter(({ id }) => results.unpublished_library_ids.includes(id))
+                .map(({ name }) => name)
+                .join('、')}
+            </p>
+          )}
+          {!results.hits.length && <p role="status">所选知识库没有返回原文命中。</p>}
+          {!!results.hits.length && generationEnabled === false && (
+            <p role="status">服务尚未启用综合回答。</p>
+          )}
+          {pending === 'answer' && <p role="status">正在根据原文命中生成回答…</p>}
+          {answer && (
+            <section className="quick-response" aria-label="综合回答">
+              <h3>综合回答</h3>
+              {answer.status === 'answered' ? (
+                answer.blocks.map((block, index) => (
+                  <p key={index}>
+                    {block.text}{' '}
+                    {block.citations.map((id) => (
+                      <HitLink
+                        key={id}
+                        id={id}
+                        searchId={results.search_id}
+                        citation
+                        onAccessLost={scope.onAccessLost}
+                      />
+                    ))}
+                  </p>
+                ))
+              ) : (
+                <p>{answer.message}</p>
+              )}
+            </section>
+          )}
+          {shanlan && !!results.hits.length && (
+            <div className="sl-shortcuts">
+              <button
+                type="button"
+                className="sl-quiet"
+                aria-pressed={!filter}
+                onClick={() => setFilter('')}
+              >
+                全部
+              </button>
+              {libraries
+                .filter((item) => results.hits.some((h) => h.library_id === item.id))
+                .map((item) => (
+                  <button
+                    type="button"
+                    key={item.id}
+                    className="sl-quiet"
+                    aria-pressed={filter === item.id}
+                    onClick={() => setFilter(item.id)}
+                  >
+                    {item.name}
+                  </button>
+                ))}
+            </div>
+          )}
+          <ol className="cross-search-hits">
+            {results.hits
+              .filter((hit) => !shanlan || !filter || hit.library_id === filter)
+              .map((hit) => (
+                <li key={hit.id} className="quick-response">
+                  <div className="cross-hit-library">{hit.library_name}</div>
+                  <h3>{hit.title}</h3>
+                  {hit.path && hit.path !== hit.title && (
+                    <div className="cross-hit-library">{hit.path}</div>
+                  )}
+                  <p className="cross-hit-text">
+                    {hit.text}
+                    {hit.text_truncated ? '…' : ''}
+                  </p>
+                  <div>
+                    <HitLink
+                      id={hit.id}
+                      searchId={results.search_id}
+                      onAccessLost={scope.onAccessLost}
+                    />
+                  </div>
+                </li>
+              ))}
+          </ol>
+        </section>
+      )}
+    </>
+  );
+  if (shanlan) {
+    const compact = !!results || !!pending;
+    return (
+      <div className="sl-stage">
+        <Chrome page="cross-library" />
+        <main className={compact ? 'sl-thread' : 'sl-home'}>
+          <SearchHome
+            compact={compact}
+            choose={(term) => {
+              edit(term);
+              input.current?.focus();
+            }}
+          >
+            <form className="sl-narrow" onSubmit={submit}>
+              <div className={compact ? 'sl-box sl-compact' : 'sl-box'}>
+                <textarea
+                  ref={input}
+                  aria-label="搜索词"
+                  placeholder="输入关键词，查找多个知识库中的原文…"
+                  maxLength={2000}
+                  value={query}
+                  readOnly={!!pending}
+                  onChange={(e) => edit(e.target.value)}
+                  onKeyDown={submitOnEnter}
+                />
+                <div className="sl-between">
+                  <Dialog
+                    className="sl-dialog"
+                    title="搜索范围"
+                    description="可选择最多 6 个已授权知识库。"
+                    trigger={
+                      <button type="button" className="sl-pick" disabled={!!pending}>
+                        <LibraryBig size={17} />
+                        已选 {selected.length} 个库
+                        <ChevronDown size={14} />
+                      </button>
+                    }
+                  >
+                    {choices}
+                  </Dialog>
+                  <div className="sl-tools">
+                    {!compact && <small>Shift + Enter 换行</small>}
+                    <button
+                      type="submit"
+                      className="sl-send"
+                      disabled={!selected.length || !query.trim() || !!pending}
+                      aria-label="搜索原文"
+                    >
+                      <Search size={22} />
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </form>
+          </SearchHome>
+          <div className="sl-narrow sl-results">{output}</div>
+          <Note />
+        </main>
+      </div>
+    );
   }
 
   return (
@@ -188,31 +404,7 @@ export function CrossLibrarySearch({
             <h1>跨库搜索</h1>
           </div>
           <form className="cross-search-form" onSubmit={submit}>
-            <fieldset disabled={!!pending}>
-              <legend>搜索范围{libraries.length > MAX_LIBRARIES ? '（最多选 6 个库）' : ''}</legend>
-              <div className="cross-search-libraries">
-                {libraries.map(({ id, name }) => (
-                  <label key={id}>
-                    <input
-                      type="checkbox"
-                      checked={selected.includes(id)}
-                      disabled={selected.length === MAX_LIBRARIES && !selected.includes(id)}
-                      onChange={(event) => {
-                        setSelected(
-                          event.target.checked
-                            ? [...selected, id]
-                            : selected.filter((item) => item !== id),
-                        );
-                        setResults(undefined);
-                        setAnswer(undefined);
-                        setError('');
-                      }}
-                    />
-                    {name}
-                  </label>
-                ))}
-              </div>
-            </fieldset>
+            {choices}
             <div className="cross-search-input">
               <input
                 type="search"
@@ -221,99 +413,14 @@ export function CrossLibrarySearch({
                 maxLength={2000}
                 value={query}
                 readOnly={!!pending}
-                onChange={(event) => {
-                  setQuery(event.target.value);
-                  setResults(undefined);
-                  setAnswer(undefined);
-                  setError('');
-                }}
+                onChange={(event) => edit(event.target.value)}
               />
               <Button type="submit" disabled={!selected.length || !query.trim() || !!pending}>
                 <Search size={16} /> 搜索原文
               </Button>
             </div>
           </form>
-          {pending === 'search' && <p role="status">正在检索所选知识库…</p>}
-          {error && (
-            <p role="alert" className="quick-error">
-              {error}
-            </p>
-          )}
-          {results && (
-            <section className="cross-search-results" aria-labelledby="cross-results-title">
-              <div className="quick-heading">
-                <h2 id="cross-results-title">原文命中（{results.hits.length}）</h2>
-                {!!results.hits.length && (
-                  <Button
-                    variant="outline"
-                    disabled={!!pending || generationEnabled === false}
-                    onClick={() => void run('answer')}
-                  >
-                    生成综合回答
-                  </Button>
-                )}
-              </div>
-              {results.unpublished_library_ids.length > 0 && (
-                <p role="status">
-                  尚未发布资料：
-                  {libraries
-                    .filter(({ id }) => results.unpublished_library_ids.includes(id))
-                    .map(({ name }) => name)
-                    .join('、')}
-                </p>
-              )}
-              {!results.hits.length && <p role="status">所选知识库没有返回原文命中。</p>}
-              {!!results.hits.length && generationEnabled === false && (
-                <p role="status">服务尚未启用综合回答。</p>
-              )}
-              {pending === 'answer' && <p role="status">正在根据原文命中生成回答…</p>}
-              {answer && (
-                <section className="quick-response" aria-label="综合回答">
-                  <h3>综合回答</h3>
-                  {answer.status === 'answered' ? (
-                    answer.blocks.map((block, index) => (
-                      <p key={index}>
-                        {block.text}{' '}
-                        {block.citations.map((id) => (
-                          <HitLink
-                            key={id}
-                            id={id}
-                            searchId={results.search_id}
-                            citation
-                            onAccessLost={scope.onAccessLost}
-                          />
-                        ))}
-                      </p>
-                    ))
-                  ) : (
-                    <p>{answer.message}</p>
-                  )}
-                </section>
-              )}
-              <ol className="cross-search-hits">
-                {results.hits.map((hit) => (
-                  <li key={hit.id} className="quick-response">
-                    <div className="cross-hit-library">{hit.library_name}</div>
-                    <h3>{hit.title}</h3>
-                    {hit.path && hit.path !== hit.title && (
-                      <div className="cross-hit-library">{hit.path}</div>
-                    )}
-                    <p className="cross-hit-text">
-                      {hit.text}
-                      {hit.text_truncated ? '…' : ''}
-                    </p>
-                    <div>
-                      <HitLink
-                        id={hit.id}
-                        searchId={results.search_id}
-                        onAccessLost={scope.onAccessLost}
-                      />
-                    </div>
-                  </li>
-                ))}
-              </ol>
-            </section>
-          )}
+          {output}
         </main>
       </div>
     </>
