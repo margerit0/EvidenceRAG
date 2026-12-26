@@ -14,6 +14,7 @@ import {
   Workflow,
 } from 'lucide-react';
 import { Dialog, DialogClose } from '../components/ui';
+import { LibraryPermissions } from '../components/LibraryPermissions';
 import { useMediaQuery } from '../lib/useMediaQuery';
 import type { WorkbenchSession } from '../components/SessionGate';
 import { listRuns } from '../lib/api';
@@ -216,6 +217,9 @@ export function Chrome({
         </button>
       ))}
       {scope?.libraryId && <Documents scope={scope} />}
+      {scope && user?.is_admin && !scope.session.library_imports && (
+        <LibraryPermissions library={scope.libraryId} username={user.username} />
+      )}
     </nav>
   );
   const account =

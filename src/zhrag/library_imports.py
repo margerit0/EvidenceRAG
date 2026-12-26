@@ -272,7 +272,7 @@ class LibraryImports:
             require_session(db, actor, admin=True)
             return list(
                 db.execute(
-                    "SELECT id, name FROM libraries WHERE id=ANY(%s) AND ("
+                    "SELECT id, name FROM libraries WHERE id=ANY(%s) AND (all_users OR "
                     "NOT EXISTS (SELECT 1 FROM web_libraries w WHERE w.library_id=libraries.id) "
                     "OR EXISTS (SELECT 1 FROM library_members m WHERE m.library_id=libraries.id "
                     "AND m.user_id=%s)) ORDER BY name, id",

@@ -11,7 +11,7 @@ import {
   type CrossLibraryResults,
 } from '../lib/cross-library';
 import { safeSourceUrl } from '../lib/model';
-import { LibraryImportButton } from './LibraryImport';
+import { LibraryAdminButton } from './LibraryImport';
 import type { WorkbenchSession } from './SessionGate';
 import { Button, Dialog } from './ui';
 import { Chrome } from '../shanlan/Navigation';
@@ -392,7 +392,7 @@ export function CrossLibrarySearch({
             <Button size="sm" variant="ghost" onClick={onQuickAnswer}>
               快速问答
             </Button>
-            {scope.session.library_imports && <LibraryImportButton onClick={onManageLibrary} />}
+            <LibraryAdminButton scope={scope} onClick={onManageLibrary} />
             <span className="session-user">{scope.session.user.username}</span>
             <Button size="sm" variant="ghost" onClick={scope.onSignOut}>
               退出登录

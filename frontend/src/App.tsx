@@ -46,7 +46,7 @@ import { Inspector } from './components/Inspector';
 import { DecisionDetails } from './components/DecisionDetails';
 import { RetryDetails } from './components/RetryDetails';
 import { LibraryAccess, SessionGate, type WorkbenchSession } from './components/SessionGate';
-import { LibraryImportButton, LibraryWorkspace } from './components/LibraryImport';
+import { LibraryAdminButton, LibraryWorkspace } from './components/LibraryImport';
 import { ClarificationPreview, InvestigationControls } from './components/InvestigationControls';
 import { InvestigationSourcePicker } from './components/InvestigationSourcePicker';
 import { ExecutionGraph } from './components/ExecutionGraph';
@@ -906,8 +906,8 @@ function Workbench({
                       <Button variant="ghost" size="sm" onClick={onQuickAnswer}>
                         快速问答
                       </Button>
-                      {shared.session.library_imports && onManageLibrary && (
-                        <LibraryImportButton onClick={onManageLibrary} />
+                      {onManageLibrary && (
+                        <LibraryAdminButton scope={shared} onClick={onManageLibrary} />
                       )}
                       <Button variant="ghost" size="sm" onClick={shared.onSignOut}>
                         退出登录
