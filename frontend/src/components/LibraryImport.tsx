@@ -55,6 +55,7 @@ import {
 } from './LibraryLayout';
 import { useTheme } from '../lib/theme';
 import { Button } from './ui';
+import { AppearanceToggle } from './AppearanceToggle';
 import './library.css';
 
 const librarySchema = z.object({ id: z.string(), name: z.string() });
@@ -110,6 +111,7 @@ export function LibraryWorkspace({
             </span>
           </div>
           <div className="topbar-actions">
+            <AppearanceToggle />
             <span className="session-user">{username}</span>
             {onQuickAnswer && (
               <Button variant="ghost" size="sm" onClick={onQuickAnswer}>

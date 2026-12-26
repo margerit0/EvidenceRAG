@@ -3,6 +3,7 @@ import { Layers2 } from 'lucide-react';
 import { ApiError } from '../lib/api';
 import { getSession, signIn, signOut, type Session } from '../lib/session';
 import { Button } from './ui';
+import { AppearanceToggle } from './AppearanceToggle';
 import { LibraryImportButton } from './LibraryImport';
 
 export type WorkbenchSession = {
@@ -146,6 +147,7 @@ export function SessionGate({
       <div className="glacier-wallpaper" aria-hidden="true" />
       <main className="session-shell">
         <section className="session-panel" aria-labelledby="session-title">
+          <AppearanceToggle />
           <span className="brand-mark">
             <Layers2 size={22} strokeWidth={1.7} />
           </span>
@@ -197,6 +199,7 @@ export function LibraryAccess({
       <div className="glacier-wallpaper" aria-hidden="true" />
       <main className="session-shell">
         <section className="session-panel" aria-labelledby="access-title">
+          <AppearanceToggle />
           <span className="brand-mark">
             <Layers2 size={22} strokeWidth={1.7} />
           </span>

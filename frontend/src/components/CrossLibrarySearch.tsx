@@ -14,6 +14,7 @@ import { safeSourceUrl } from '../lib/model';
 import { LibraryImportButton } from './LibraryImport';
 import type { WorkbenchSession } from './SessionGate';
 import { Button, Dialog } from './ui';
+import { AppearanceToggle } from './AppearanceToggle';
 import './quick-answers.css';
 import './cross-library.css';
 
@@ -170,6 +171,7 @@ export function CrossLibrarySearch({
             </span>
             <span>RAG</span>
           </a>
+          <AppearanceToggle />
           <div className="topbar-actions">
             <Button size="sm" variant="ghost" onClick={onQuickAnswer}>
               快速问答

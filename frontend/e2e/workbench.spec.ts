@@ -6,6 +6,37 @@ test.beforeEach(async ({ page }) => {
   await page.route('**/api/**', (route) => route.abort());
 });
 
+test('an unknown appearance falls back to glacier without resetting dark mode', async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    localStorage.setItem('zhrag-appearance', 'unknown');
+    localStorage.setItem('zhrag-theme', 'dark');
+  });
+  await page.goto('/workbench/');
+  await expect(page.locator('.glacier-wallpaper')).toBeVisible();
+  await page.getByRole('button', { name: '切换到山岚主题' }).click();
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+  await expect(page.locator('.glacier-wallpaper')).toBeHidden();
+});
+
+test('appearance toggles in place even when storage is disabled', async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(window, 'localStorage', {
+      get() {
+        throw new DOMException('Storage blocked', 'SecurityError');
+      },
+    });
+  });
+  await page.goto('/workbench/');
+  const node = page.locator('.flow-node').first();
+  const original = await node.evaluate((el) => getComputedStyle(el).backgroundColor);
+  await page.getByRole('button', { name: '切换到山岚主题' }).click();
+  await expect(node).not.toHaveCSS('background-color', original);
+  await page.getByRole('button', { name: '切换到冰川主题' }).click();
+  await expect(node).toHaveCSS('background-color', original);
+});
+
 test('desktop composition, dark theme persistence, and no horizontal overflow', async ({
   page,
 }, info) => {

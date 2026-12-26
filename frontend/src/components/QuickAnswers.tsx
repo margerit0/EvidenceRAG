@@ -13,6 +13,7 @@ import {
 import { LibraryImportButton } from './LibraryImport';
 import type { WorkbenchSession } from './SessionGate';
 import { Button, Dialog, Select } from './ui';
+import { AppearanceToggle } from './AppearanceToggle';
 import './quick-answers.css';
 
 type Turn = { question: string; answer: QuickAnswer };
@@ -238,6 +239,7 @@ export function QuickAnswers({
             </span>
             <span>RAG</span>
           </a>
+          <AppearanceToggle />
           <div className="topbar-actions">
             <Button size="sm" variant="ghost" onClick={onCrossSearch}>
               <Search size={15} /> 跨库搜索

@@ -65,6 +65,7 @@ import {
 } from './lib/api';
 import { playDemo, scenarios, resumableDemo, advanceDemo, type ScenarioId } from './lib/demo';
 import { useTheme } from './lib/theme';
+import { AppearanceToggle } from './components/AppearanceToggle';
 import {
   actionNames,
   retryStatus,
@@ -723,6 +724,7 @@ function Workbench({
               </span>
             </div>
             <div className="topbar-actions">
+              <AppearanceToggle />
               {shared ? (
                 <>
                   <span className="session-user">{shared.session.user.username}</span>
