@@ -30,6 +30,62 @@ async function assertSearch(request: APIRequestContext, url: string, library: st
   expect(result.timings.sparse_search_seconds).toBeGreaterThan(0);
 }
 
+test('administrator can share a library, restrict it and replace its members', async ({
+  page,
+  request: reader,
+}) => {
+  const { url, start, stop } = backend(
+    reader,
+    'scripts/serve_identity_demo.py',
+    ['--schema', `zhrag_demo_${randomUUID().replaceAll('-', '')}`],
+    8015,
+  );
+  try {
+    await start();
+    await page.goto(url + '/');
+    await signIn(page, 'pilot-admin');
+    const login = await reader.post(url + '/api/session/login', {
+      data: { username: 'pilot-a', password },
+    });
+    expect(login.status()).toBe(200);
+    const search = async () =>
+      (
+        await reader.post(url + '/api/search', {
+          data: { query: question, library_id: 'team-handbook' },
+        })
+      ).status();
+    expect(await search()).toBe(403);
+    const open = page.getByRole('button', { name: '权限管理' });
+    await open.click();
+    const dialog = page.getByRole('dialog', { name: '知识库权限' });
+    const select = dialog.getByRole('combobox');
+    const save = async () => {
+      await dialog.getByRole('button', { name: '保存权限' }).click();
+      await expect(dialog.getByRole('status')).toHaveText('权限已保存');
+    };
+    await select.selectOption('team-handbook');
+    await expect(dialog.getByRole('checkbox', { name: /pilot-b/ })).toBeChecked();
+    await dialog.getByRole('radio', { name: '所有用户' }).check();
+    await save();
+    expect(await search()).toBe(200);
+    await dialog.getByRole('radio', { name: '仅限成员' }).check();
+    await save();
+    expect(await search()).toBe(403);
+    await dialog.getByRole('checkbox', { name: /pilot-b/ }).uncheck();
+    await dialog.getByRole('searchbox').fill('pilot-a');
+    await dialog.getByRole('checkbox', { name: /pilot-a / }).check();
+    await save();
+    expect(await search()).toBe(200);
+    await page.keyboard.press('Escape');
+    await open.click();
+    await select.selectOption('team-handbook');
+    await expect(dialog.getByRole('checkbox', { name: /pilot-a / })).toBeChecked();
+    await expect(dialog.getByRole('checkbox', { name: /pilot-b/ })).not.toBeChecked();
+  } finally {
+    await stop();
+  }
+});
+
 test('cross-library search shows excerpts before synthesis and clears revoked evidence', async ({
   page,
   request: admin,

@@ -10,7 +10,7 @@ import {
   type QuickAnswer,
   type QuickCitation,
 } from '../lib/quick-answers';
-import { LibraryImportButton } from './LibraryImport';
+import { LibraryAdminButton } from './LibraryImport';
 import type { WorkbenchSession } from './SessionGate';
 import { Button, Dialog, Select } from './ui';
 import { Chrome, Logo } from '../shanlan/Navigation';
@@ -299,7 +299,7 @@ export function QuickAnswers({
               <Button size="sm" variant="ghost" onClick={onInvestigate}>
                 <Network size={15} /> 文档调查
               </Button>
-              {scope.session.library_imports && <LibraryImportButton onClick={onManageLibrary} />}
+              <LibraryAdminButton scope={scope} onClick={onManageLibrary} />
               <span className="session-user">{scope.session.user.username}</span>
               <Button size="sm" variant="ghost" onClick={scope.onSignOut}>
                 退出登录

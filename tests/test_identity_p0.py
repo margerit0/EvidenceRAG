@@ -12,6 +12,8 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
+from zhrag.identity import IdentityStore
+from zhrag.investigation_store import InvestigationStore, LeaseLost
 from zhrag.postgres import Postgres
 from zhrag.service.identity_demo import (
     PILOT_A,
@@ -408,6 +410,118 @@ def test_library_scope_and_shared_investigation_routes(pg_database: Postgres) ->
                 == 404
             )
         assert a.delete(b_path).status_code == 404
+
+
+def test_edit_library_access_and_reject_stale_or_unauthorized_writes(pg_database: Postgres) -> None:
+    ids = seed_pilot(pg_database)
+    IdentityStore(pg_database).create_library("elsewhere", "Other deployment")
+    app = create_pilot_app(pg_database, ORIGIN)
+    path = f"/api/admin/libraries/{TEAM_LIBRARY}/access"
+    before = {"all_users": False, "member_ids": [ids[PILOT_B]]}
+    opened = {**before, "all_users": True}
+    change = {**opened, "expected": before}
+    with (
+        TestClient(app, base_url=ORIGIN) as admin,
+        TestClient(app, base_url=ORIGIN) as a,
+        TestClient(app, base_url=ORIGIN) as b,
+    ):
+        assert admin.put(path, json=change).status_code == 401
+        assert login(admin, PILOT_ADMIN).status_code == 200
+        assert login(a, PILOT_A).status_code == 200
+        assert a.get("/api/admin/access").status_code == 403
+        assert a.put(path, json=change).status_code == 403
+        assert admin.put(path, json={**change, "all_users": "false"}).status_code == 422
+        assert admin.put("/api/admin/libraries/elsewhere/access", json=change).status_code == 404
+        assert admin.put(path, json={**change, "member_ids": ["f" * 32]}).status_code == 404
+        assert a.post("/api/search", json=payload(TEAM_LIBRARY)).status_code == 403
+        response = admin.put(path, json=change)
+        assert response.status_code == 204
+        assert b.post("/api/search", json=payload(TEAM_LIBRARY)).status_code == 401
+        assert login(b, PILOT_B).status_code == 200
+        assert a.post("/api/search", json=payload(TEAM_LIBRARY)).status_code == 200
+        access = admin.get("/api/admin/access").json()
+        assert {item["id"] for item in access["libraries"]} == {PUBLIC_LIBRARY, TEAM_LIBRARY}
+        assert all(
+            item["all_users"] and not item["restricted_only"] for item in access["libraries"]
+        )
+        assert access["memberships"] == [{"library_id": TEAM_LIBRARY, "user_id": ids[PILOT_B]}]
+        assert admin.put(path, json=change).json()["code"] == "stale_library_access"
+        limited = {"all_users": False, "member_ids": [ids[PILOT_A]], "expected": opened}
+        with pg_database.transaction() as db:
+            db.execute(
+                "ALTER TABLE audit_events ADD CONSTRAINT simulated_write_failure "
+                "CHECK (action <> 'library.restrict') NOT VALID"
+            )
+        assert admin.put(path, json=limited).status_code == 503
+        assert admin.get("/api/admin/access").json() == access
+        with pg_database.transaction() as db:
+            db.execute("ALTER TABLE audit_events DROP CONSTRAINT simulated_write_failure")
+        saved = admin.put(path, json=limited)
+        assert saved.status_code == 204
+        assert b.post("/api/search", json=payload(TEAM_LIBRARY)).status_code == 403
+        assert a.post("/api/search", json=payload(TEAM_LIBRARY)).status_code == 200
+        assert admin.post("/api/search", json=payload(TEAM_LIBRARY)).status_code == 403
+        assert b.get("/api/session").json()["libraries"] == [
+            {"id": PUBLIC_LIBRARY, "name": "全员资料库"}
+        ]
+        events = admin.get("/api/admin/audit", params={"library_id": TEAM_LIBRARY}).json()["events"]
+        assert {
+            (e["action"], e["subject_user_id"])
+            for e in events
+            if e["request_id"] == saved.headers["X-Request-ID"]
+        } == {
+            ("library.restrict", None),
+            ("library.grant", ids[PILOT_A]),
+            ("library.revoke", ids[PILOT_B]),
+        }
+        assert any(
+            e["action"] == "library.open" and e["request_id"] == response.headers["X-Request-ID"]
+            for e in events
+        )
+        assert admin.put(path, json=change).status_code == 409  # Only the members changed.
+        assert admin.post(f"/api/admin/users/{ids[PILOT_B]}/disable").status_code == 204
+        disabled = {**before, "expected": {"all_users": False, "member_ids": [ids[PILOT_A]]}}
+        assert admin.put(path, json=disabled).json()["code"] == "disabled_library_member"
+        member = f"/api/admin/libraries/{TEAM_LIBRARY}/members/{ids[PILOT_B]}"
+        assert admin.put(member).status_code == 409
+
+
+def test_restricting_library_fences_only_nonmembers_across_scopes(pg_database: Postgres) -> None:
+    ids = seed_pilot(pg_database)
+    app = create_pilot_app(pg_database, ORIGIN)
+    store = InvestigationStore(pg_database)
+    path = f"/api/admin/libraries/{PUBLIC_LIBRARY}/access"
+    opened = {"all_users": True, "member_ids": []}
+    restricted = {"all_users": False, "member_ids": [ids[PILOT_B]]}
+    with TestClient(app, base_url=ORIGIN) as admin:
+        assert login(admin, PILOT_ADMIN).status_code == 200
+        member = f"/api/admin/libraries/{TEAM_LIBRARY}/members/{ids[PILOT_A]}"
+        assert admin.put(member).status_code == 204
+        runs = {}
+        for name in (PILOT_A, PILOT_B):
+            run = store.create(
+                "multi",
+                PILOT_QUESTION,
+                "model",
+                created_by=ids[name],
+                library_id=TEAM_LIBRARY,
+                profile="profile",
+                snapshot="snapshot",
+                settings={},
+                checkpoint={"phase": "start"},
+                libraries={key: ("snapshot", None) for key in (TEAM_LIBRARY, PUBLIC_LIBRARY)},
+            )
+            epoch = store.claim(run, "worker", "profile", "snapshot")
+            assert epoch is not None
+            runs[name] = (run, epoch)
+        assert admin.put(path, json={**restricted, "expected": opened}).status_code == 204
+        assert admin.put(path, json={**opened, "expected": restricted}).status_code == 204
+        run, epoch = runs[PILOT_A]
+        assert store.get(run)["reason"] == "access_revoked"
+        with pytest.raises(LeaseLost):
+            store.check_worker(run, "worker", epoch)
+        run, epoch = runs[PILOT_B]
+        store.check_worker(run, "worker", epoch)
 
 
 def test_management_rolls_back_with_audit_and_sessions_are_revocable(pg_database: Postgres) -> None:

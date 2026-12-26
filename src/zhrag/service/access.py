@@ -12,11 +12,11 @@ from urllib.parse import urlsplit
 from fastapi import FastAPI, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse
 from psycopg import Error as DatabaseError
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StrictBool
 from starlette.concurrency import run_in_threadpool
 
 from zhrag.agent import DocumentAgent
-from zhrag.identity import AccessDenied, AuditEvent, IdentityStore, Principal
+from zhrag.identity import AccessDenied, AuditEvent, IdentityStore, LibraryAccessConflict, Principal
 from zhrag.investigation_store import InvestigationStore
 from zhrag.retrieval.online import OnlineRetriever
 
@@ -108,6 +108,17 @@ class LoginRequest(BaseModel):
 
     username: Annotated[str, Field(min_length=1, max_length=64)]
     password: Annotated[str, Field(min_length=1, max_length=256, repr=False)]
+
+
+class LibraryPolicy(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    all_users: StrictBool
+    member_ids: set[Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")]]
+
+
+class EditLibraryAccess(LibraryPolicy):
+    expected: LibraryPolicy
 
 
 def principal(request: Request) -> Principal:
@@ -237,21 +248,49 @@ def install_access(app: FastAPI, shared: SharedService, store: InvestigationStor
         response.delete_cookie(_COOKIE, httponly=True, secure=secure, samesite="strict")
         return response
 
-    _install_administration(app, identity, store)
+    _install_administration(app, shared, store)
 
 
-def _install_administration(
-    app: FastAPI, identity: IdentityStore, store: InvestigationStore
-) -> None:
+def _install_administration(app: FastAPI, shared: SharedService, store: InvestigationStore) -> None:
+    identity = shared.identity
+
+    def library_admin(request: Request, library_id: str) -> Principal:
+        actor = principal(request)
+        if not actor.is_admin:
+            raise AccessDenied("administration")
+        if library_id not in shared.libraries:
+            raise AccessDenied("library", status=404)
+        return actor
+
+    @app.exception_handler(LibraryAccessConflict)
+    async def policy_conflict(request: Request, exc: LibraryAccessConflict) -> JSONResponse:
+        return JSONResponse({"code": str(exc)}, status_code=409)
+
     @app.get("/api/admin/access")
     def administration(request: Request) -> dict[str, list[dict[str, Any]]]:
-        return identity.administration(principal(request))
+        return identity.administration(principal(request), shared.libraries)
+
+    @app.put("/api/admin/libraries/{library_id}/access", status_code=204)
+    def edit_access(request: Request, library_id: str, payload: EditLibraryAccess) -> Response:
+        identity.set_library_access(
+            library_admin(request, library_id),
+            library_id,
+            all_users=payload.all_users,
+            members=payload.member_ids,
+            expected_all_users=payload.expected.all_users,
+            expected_members=payload.expected.member_ids,
+            request_id=correlation(request),
+            fence_nonmembers=lambda db, library: store.fence_library(
+                db, library, nonmembers_only=True
+            ),
+        )
+        return Response(status_code=204)
 
     @app.put("/api/admin/libraries/{library_id}/members/{user_id}", status_code=204)
     @app.delete("/api/admin/libraries/{library_id}/members/{user_id}", status_code=204)
     def membership(request: Request, library_id: str, user_id: str) -> Response:
         identity.set_membership(
-            principal(request),
+            library_admin(request, library_id),
             user_id,
             library_id,
             grant=request.method == "PUT",

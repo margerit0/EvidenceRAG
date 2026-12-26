@@ -94,6 +94,38 @@ test('creation failure preserves the name and reuses its request when retried', 
   expect(state.submissions[0]).toEqual(state.submissions[1]);
 });
 
+test('administrators without a readable library can still edit membership', async ({ page }) => {
+  const state = await openManagement(page, true);
+  await state.dialog.getByRole('button', { name: '关闭' }).click();
+  await page.route('**/api/admin/access', (route) =>
+    route.fulfill({
+      json: {
+        users: [{ id: 'synthetic-admin', username: 'admin', is_admin: true, enabled: true }],
+        libraries: [{ ...initial, all_users: false, restricted_only: false }],
+        memberships: [],
+      },
+    }),
+  );
+  await page.route('**/api/admin/libraries/synthetic/access', (route) => {
+    expect(route.request().postDataJSON()).toEqual({
+      expected: { all_users: false, member_ids: [] },
+      all_users: false,
+      member_ids: ['synthetic-admin'],
+    });
+    return route.fulfill({ status: 204 });
+  });
+  await page.route('**/api/admin/imports', (route) =>
+    route.fulfill({ json: { libraries: [initial], create_library: true } }),
+  );
+  await page.getByRole('button', { name: '权限管理' }).click();
+  const dialog = page.getByRole('dialog', { name: '知识库权限' });
+  await dialog.getByRole('checkbox', { name: /admin/ }).check();
+  await dialog.getByRole('button', { name: '保存权限' }).click();
+  await expect(dialog.getByRole('status')).toHaveText('权限已保存');
+  await dialog.getByRole('button', { name: '关闭' }).click();
+  await expect(page.getByLabel('切换知识库')).toHaveValue(initial.id);
+});
+
 test('an administrator can create the first accessible library', async ({ page }) => {
   const state = await openManagement(page, true);
   await state.dialog.getByRole('button', { name: '创建知识库', exact: true }).click();

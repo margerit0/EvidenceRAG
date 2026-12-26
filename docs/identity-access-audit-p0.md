@@ -2,7 +2,7 @@
 
 共享模式使用 PostgreSQL 保存本地账号、会话、知识库、成员授权、审计和持久调查。管理员通过受保护的 HTTP API 管理授权。普通用户只看自己创建且当前仍可访问的调查。全员库对每个有效登录账号开放，受限库要求显式授权。管理员角色也遵守这两条内容访问规则。
 
-启用受管网页导入的服务支持管理员 `POST /api/admin/imports` 创建知识库，提交 `name`（1–100 个字符）和 `request_id`（32 位小写十六进制）。创建事务同时保存受限库、授予创建者成员权限并记录 `library.create` 审计。同一管理员在同一部署重试相同标识和名称会复用结果；改换名称返回 `library_creation_conflict`。新库的资料管理与来源配置要求显式成员权限。
+启用受管网页导入的服务支持管理员 `POST /api/admin/imports` 创建知识库，提交 `name`（1–100 个字符）和 `request_id`（32 位小写十六进制）。创建事务同时保存受限库、授予创建者成员权限并记录 `library.create` 审计。同一管理员在同一部署重试相同标识和名称会复用结果，改换名称返回 `library_creation_conflict`。网页新库默认仅创建者可查询和管理资料，管理员可在创建后调整访问范围。
 
 每个知识库配置独立的 Milvus 物理集合和稀疏索引目录。后端校验请求的 `library_id` 后再选择检索器。dense、sparse、段落读取和重排使用该库的检索器，模型只接收该请求按授权取得的证据。旧 `/api/investigate` 和 `/api/investigate/stream` 保留请求级语义，也要求登录和选库。共享模式的根页面打开已构建的工作台。
 
@@ -56,16 +56,29 @@ uv run --extra service --extra milvus --with milvus-lite==3.2.0 python scripts/s
 
 ## 管理和审计
 
-通过 `POST /api/session/login` 提交 `{"username":"…","password":"…"}`，客户端保存响应的 HttpOnly 会话 Cookie。工作台代办登录、会话刷新和退出。`POST /api/session/logout` 作废该会话，停用账号作废其所有会话。管理员从 `GET /api/admin/access` 取得用户 ID、知识库 ID 和当前显式成员列表。
+通过 `POST /api/session/login` 提交 `{"username":"…","password":"…"}`，客户端保存响应的 HttpOnly 会话 Cookie。工作台代办登录、会话刷新和退出。`POST /api/session/logout` 作废该会话，停用账号作废其所有会话。管理员可在[权限管理](web-library-import.md#管理知识库权限)编辑授权，或从 `GET /api/admin/access` 取得账号、本部署挂载的知识库和显式成员列表。每个库的 `all_users` 表示是否对全部有效登录账号开放，`restricted_only` 表示存在要求受限访问的远端来源或应用凭据。
 
 | 方法与路径 | 作用 |
 | --- | --- |
+| `PUT /api/admin/libraries/{library_id}/access` | 一起保存全员标记与显式成员名单 |
 | `PUT /api/admin/libraries/{library_id}/members/{user_id}` | 授予访问 |
 | `DELETE /api/admin/libraries/{library_id}/members/{user_id}` | 撤销显式授权 |
 | `POST /api/admin/users/{user_id}/disable` | 停用账号 |
 | `GET /api/admin/audit?user_id=…` | 查该用户作为操作人或对象的审计 |
 | `GET /api/admin/audit?resource_type=library&resource_id=…` | 按资源查授权记录 |
 | `GET /api/admin/audit?library_id=…` | 查与该库关联的调查和授权操作 |
+
+保存时提交 `all_users`（布尔值）、`member_ids`（完整账号 ID 数组）和 `expected`（编辑前的这两个字段）。例如将一个没有显式成员的全员库收紧到一个账号时，请将下面的示例 ID 换成目标用户 ID。
+
+```json
+{
+  "all_users": false,
+  "member_ids": ["0123456789abcdef0123456789abcdef"],
+  "expected": {"all_users": true, "member_ids": []}
+}
+```
+
+成功返回 204。当前策略已变化、目标账号已停用或来源要求受限时返回 409，请重新读取授权。全员模式下仅撤销显式成员不会阻止该账号查询。范围变更分别记录 `library.open` 或 `library.restrict`，成员增减记录 `library.grant` 或 `library.revoke`。
 
 审计用响应头 `X-Request-ID` 关联请求。返回事件 ID、时间、动作、操作人、对象、资源和结果，可通过 `before` 向前翻页。审计字段排除凭据、问题、正文和模型载荷。授权变更、活动任务的租约废止和相应审计在同一事务内提交。
 

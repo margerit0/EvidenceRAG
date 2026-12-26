@@ -18,6 +18,15 @@ _SESSION_SECONDS = 12 * 3600
 _USERNAME = re.compile(r"[a-z0-9][a-z0-9_.-]{0,63}", re.ASCII)
 _LIBRARY_ID = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}", re.ASCII)
 _DUMMY_PASSWORD_HASH = f"{'00' * 16}:{'00' * 32}"
+_RESTRICTED_ONLY = """EXISTS (
+    SELECT 1 FROM remote_ingestion_sources WHERE library_id=libraries.id
+    UNION ALL SELECT 1 FROM github_apps WHERE library_id=libraries.id
+    UNION ALL SELECT 1 FROM feishu_apps WHERE library_id=libraries.id
+)"""
+
+
+class LibraryAccessConflict(Exception):
+    """The submitted policy no longer matches the library or its sources."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -287,30 +296,126 @@ class IdentityStore:
                 (actor.id,),
             ).fetchall()
 
-    def administration(self, actor: Principal) -> dict[str, list[dict[str, Any]]]:
+    def administration(
+        self, actor: Principal, libraries: Iterable[str]
+    ) -> dict[str, list[dict[str, Any]]]:
         with self.database.transaction() as db:
+            # Read the policy and its members from the same snapshot.
+            db.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
             require_session(db, actor, admin=True)
+            mounted = list(libraries)
             return {
                 "users": db.execute(
                     "SELECT id, username, enabled, is_admin FROM users ORDER BY username"
                 ).fetchall(),
                 "libraries": db.execute(
-                    "SELECT id, name, all_users FROM libraries ORDER BY id"
+                    f"SELECT id, name, all_users, {_RESTRICTED_ONLY} AS restricted_only "
+                    "FROM libraries WHERE id=ANY(%s) ORDER BY id",
+                    (mounted,),
                 ).fetchall(),
                 "memberships": db.execute(
-                    "SELECT library_id, user_id FROM library_members ORDER BY library_id, user_id"
+                    "SELECT library_id, user_id FROM library_members "
+                    "WHERE library_id=ANY(%s) ORDER BY library_id, user_id",
+                    (mounted,),
                 ).fetchall(),
             }
 
     @staticmethod
-    def _lock_administration(db: DatabaseSession, actor: Principal, subject: str) -> None:
+    def _lock_administration(db: DatabaseSession, actor: Principal, subjects: set[str]) -> set[str]:
         rows = db.execute(
-            "SELECT id FROM users WHERE id IN (%s, %s) ORDER BY id FOR UPDATE",
-            (actor.id, subject),
+            "SELECT id, enabled FROM users WHERE id=ANY(%s) ORDER BY id FOR UPDATE",
+            (sorted(subjects | {actor.id}),),
         ).fetchall()
         require_session(db, actor, admin=True)
-        if not any(row["id"] == subject for row in rows):
+        if not subjects <= {row["id"] for row in rows}:
             raise AccessDenied("user", status=404)
+        return {row["id"] for row in rows if row["enabled"]}
+
+    @staticmethod
+    def _write_member(
+        db: DatabaseSession,
+        actor: Principal,
+        subject: str,
+        library_id: str,
+        *,
+        grant: bool,
+        request_id: str,
+    ) -> None:
+        if grant:
+            db.execute(
+                "INSERT INTO library_members (user_id,library_id) VALUES (%s,%s) "
+                "ON CONFLICT DO NOTHING",
+                (subject, library_id),
+            )
+        else:
+            db.execute(
+                "DELETE FROM library_members WHERE user_id=%s AND library_id=%s",
+                (subject, library_id),
+            )
+        AuditEvent(
+            "library.grant" if grant else "library.revoke",
+            "library",
+            request_id,
+            library_id,
+            actor.id,
+            subject,
+            library_id=library_id,
+        ).write(db)
+
+    def set_library_access(
+        self,
+        actor: Principal,
+        library_id: str,
+        *,
+        all_users: bool,
+        members: set[str],
+        expected_all_users: bool,
+        expected_members: set[str],
+        request_id: str,
+        fence_nonmembers: Callable[[DatabaseSession, str], None],
+    ) -> None:
+        changed = members ^ expected_members
+        with self.database.transaction() as db:
+            enabled = self._lock_administration(db, actor, changed)
+            library = db.execute(
+                "SELECT all_users FROM libraries WHERE id=%s FOR NO KEY UPDATE", (library_id,)
+            ).fetchone()
+            if library is None:
+                raise AccessDenied("library", status=404)
+            # Re-read related rows after acquiring the lock shared with source registration.
+            current = {
+                row["user_id"]
+                for row in db.execute(
+                    "SELECT user_id FROM library_members WHERE library_id=%s", (library_id,)
+                )
+            }
+            if library["all_users"] != expected_all_users or current != expected_members:
+                raise LibraryAccessConflict("stale_library_access")
+            if not (members - current) <= enabled:
+                raise LibraryAccessConflict("disabled_library_member")
+            if (
+                all_users
+                and db.execute(
+                    f"SELECT 1 FROM libraries WHERE id=%s AND {_RESTRICTED_ONLY}", (library_id,)
+                ).fetchone()
+            ):
+                raise LibraryAccessConflict("restricted_library_required")
+            for subject in sorted(changed):
+                self._write_member(
+                    db, actor, subject, library_id, grant=subject in members, request_id=request_id
+                )
+            if all_users != expected_all_users:
+                db.execute("UPDATE libraries SET all_users=%s WHERE id=%s", (all_users, library_id))
+                AuditEvent(
+                    "library.open" if all_users else "library.restrict",
+                    "library",
+                    request_id,
+                    library_id,
+                    actor.id,
+                    library_id=library_id,
+                ).write(db)
+            if not all_users and (expected_all_users or current - members):
+                fence_nonmembers(db, library_id)
 
     def set_membership(
         self,
@@ -323,34 +428,17 @@ class IdentityStore:
         fence: Callable[[DatabaseSession, str, str | None], None],
     ) -> None:
         with self.database.transaction() as db:
-            self._lock_administration(db, actor, subject)
+            enabled = self._lock_administration(db, actor, {subject})
+            if grant and subject not in enabled:
+                raise LibraryAccessConflict("disabled_library_member")
             library = db.execute(
                 "SELECT all_users FROM libraries WHERE id=%s FOR SHARE", (library_id,)
             ).fetchone()
             if library is None:
                 raise AccessDenied("library", status=404)
-            if grant:
-                db.execute(
-                    "INSERT INTO library_members (user_id,library_id) VALUES (%s,%s) "
-                    "ON CONFLICT DO NOTHING",
-                    (subject, library_id),
-                )
-            else:
-                db.execute(
-                    "DELETE FROM library_members WHERE user_id=%s AND library_id=%s",
-                    (subject, library_id),
-                )
-                if not library["all_users"]:
-                    fence(db, subject, library_id)
-            AuditEvent(
-                "library.grant" if grant else "library.revoke",
-                "library",
-                request_id,
-                library_id,
-                actor.id,
-                subject,
-                library_id=library_id,
-            ).write(db)
+            self._write_member(db, actor, subject, library_id, grant=grant, request_id=request_id)
+            if not grant and not library["all_users"]:
+                fence(db, subject, library_id)
 
     def disable(
         self,
@@ -360,7 +448,7 @@ class IdentityStore:
         fence: Callable[[DatabaseSession, str, str | None], None],
     ) -> None:
         with self.database.transaction() as db:
-            self._lock_administration(db, actor, subject)
+            self._lock_administration(db, actor, {subject})
             db.execute("UPDATE users SET enabled=false WHERE id=%s", (subject,))
             db.execute("DELETE FROM sessions WHERE user_id=%s", (subject,))
             fence(db, subject, None)

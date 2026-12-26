@@ -41,6 +41,8 @@ import {
 import { LibraryDocumentContent } from './LibraryDocumentContent';
 import { LibraryRollbackPreview } from './LibraryRollbackPreview';
 import { LibraryCreation, type CreatedLibrary } from './LibraryCreation';
+import { LibraryPermissions } from './LibraryPermissions';
+import type { WorkbenchSession } from './SessionGate';
 import { DirectoryIngestion } from './DirectoryIngestion';
 import { KnowledgeCorrections } from './KnowledgeCorrections';
 import {
@@ -61,7 +63,16 @@ import { AppearanceToggle, useShanlan } from './AppearanceToggle';
 import './library.css';
 
 const librarySchema = z.object({ id: z.string(), name: z.string() });
-export function LibraryImportButton({ onClick }: { onClick: () => void }) {
+export function LibraryAdminButton({
+  scope,
+  onClick,
+}: {
+  scope: WorkbenchSession;
+  onClick: () => void;
+}) {
+  if (!scope.session.user.is_admin) return null;
+  if (!scope.session.library_imports)
+    return <LibraryPermissions library={scope.libraryId} username={scope.session.user.username} />;
   return (
     <Button variant="ghost" size="sm" onClick={onClick}>
       <FolderCog size={15} /> 资料管理
@@ -153,6 +164,7 @@ export function LibraryWorkspace({
           </>
         )}
         <LibraryImportForm
+          username={username}
           preferredLibrary={preferredLibrary}
           onLibraryCreated={onLibraryCreated}
         />
@@ -162,9 +174,11 @@ export function LibraryWorkspace({
 }
 
 function LibraryImportForm({
+  username,
   preferredLibrary,
   onLibraryCreated,
 }: {
+  username: string;
   preferredLibrary?: string;
   onLibraryCreated?: (id: string) => void;
 }) {
@@ -174,6 +188,7 @@ function LibraryImportForm({
   const [canCreateLibrary, setCanCreateLibrary] = useState(false);
   const [creatingLibrary, setCreatingLibrary] = useState(false);
   const catalogGeneration = useRef(0);
+  const [catalogRevision, setCatalogRevision] = useState(0);
   const [status, setStatus] = useState<z.infer<typeof statusSchema>>();
   const [statusPending, setStatusPending] = useState(false);
   const [draft, setDraft] = useState<Draft>();
@@ -230,7 +245,7 @@ function LibraryImportForm({
           setError(err instanceof ApiError ? err.message : '知识库列表暂时不可用。');
       });
     return () => controller.abort();
-  }, [preferredLibrary]);
+  }, [preferredLibrary, catalogRevision]);
 
   const path = '/' + encodeURIComponent(library);
   useEffect(() => {
@@ -545,6 +560,20 @@ function LibraryImportForm({
             <span className="sl-release">
               {current.version ? '生效版本 ' + current.version : '尚未发布'}
             </span>
+          )}
+          {section === 'overview' && (
+            <LibraryPermissions
+              library={library}
+              username={username}
+              disabled={locked}
+              onSaved={(visibilityChanged) => {
+                setNotice(undefined);
+                if (!visibilityChanged) return;
+                selectLibrary('');
+                setLibraries(undefined);
+                setCatalogRevision((value) => value + 1);
+              }}
+            />
           )}
           {section === 'overview' && canCreateLibrary && (
             <LibraryCreation

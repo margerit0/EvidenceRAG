@@ -286,15 +286,20 @@ class InvestigationStore:
         for row in rows:
             self._fence(db, row, "paused", "access_revoked")
 
-    def fence_library(self, db: DatabaseSession, library_id: str) -> None:
+    def fence_library(
+        self, db: DatabaseSession, library_id: str, *, nonmembers_only: bool = False
+    ) -> None:
         # The caller holds the library lock used by require_library.
         rows = db.execute(
             """SELECT * FROM runs WHERE (library_id=%s OR id IN (
                 SELECT run_id FROM investigation_libraries WHERE library_id=%s
             ))
+            AND (NOT %s OR NOT EXISTS (
+                SELECT 1 FROM library_members WHERE library_id=%s AND user_id=runs.created_by
+            ))
             AND status IN ('queued','resuming','running','pausing','cancelling')
             ORDER BY id FOR UPDATE""",
-            (library_id, library_id),
+            (library_id, library_id, nonmembers_only, library_id),
         ).fetchall()
         for row in rows:
             self._fence(db, row, "paused", "access_revoked")

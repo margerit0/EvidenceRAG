@@ -124,6 +124,40 @@ def test_live_admin_session_required(pg_database: Postgres, change: str) -> None
     assert list(catalog) == ["seed"]
 
 
+def test_web_library_access_editor_preserves_source_requirements(pg_database: Postgres) -> None:
+    identity, creator = _identity(pg_database)
+    catalog = _catalog(pg_database)
+    library = catalog.create(creator, "Test library", REQUEST)["id"]
+    imports = _imports(pg_database)
+    shared = SharedService(identity, catalog, ORIGIN, catalog.load, library_imports=imports)
+    app = create_app(catalog["seed"].retriever, shared=shared)
+    url = f"/api/admin/libraries/{library}/access"
+    private = {"all_users": False, "member_ids": [creator.id]}
+    opened = {**private, "all_users": True}
+    with TestClient(app, base_url=ORIGIN) as admin:
+        login = {"username": "other-admin", "password": PASSWORD}
+        assert admin.post("/api/session/login", json=login).status_code == 200
+
+        def available() -> bool:
+            choices = admin.get("/api/admin/imports").json()["libraries"]
+            return any(item["id"] == library for item in choices)
+
+        assert not available()
+        assert admin.put(url, json={**opened, "expected": private}).status_code == 204
+        assert available()
+        assert admin.put(url, json={**private, "expected": opened}).status_code == 204
+        assert not available()
+        with pg_database.transaction() as db:
+            db.execute(
+                "INSERT INTO feishu_apps (library_id,app_id,encrypted_app_secret) "
+                "VALUES (%s,'app','synthetic')",
+                (library,),
+            )
+        denied = admin.put(url, json={**opened, "expected": private})
+        assert denied.status_code == 409 and denied.json()["code"] == "restricted_library_required"
+        assert not available()
+
+
 def test_create_api_sources_membership_and_published_search(
     pg_database: Postgres, tmp_path: Path
 ) -> None:
@@ -172,6 +206,14 @@ def test_create_api_sources_membership_and_published_search(
         }
         assert client.post(github + "/github/" + "b" * 32, json=source).status_code == 204
         assert len(client.get(github).json()["github"]) == 1
+        access = client.get("/api/admin/access").json()
+        assert next(row for row in access["libraries"] if row["id"] == library)["restricted_only"]
+        policy = {"member_ids": [actor.id], "all_users": False}
+        denied = client.put(
+            f"/api/admin/libraries/{library}/access",
+            json={**policy, "all_users": True, "expected": policy},
+        )
+        assert denied.status_code == 409 and denied.json()["code"] == "restricted_library_required"
         search = {"query": "Synthetic document", "library_id": library}
         assert client.post("/api/search", json=search).status_code == 409
         imports.registry.switch(

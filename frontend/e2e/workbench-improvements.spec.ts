@@ -56,6 +56,59 @@ async function sharedPage(page: Page, admin = true) {
   await expect(page.getByRole('heading', { name: '快速问答', exact: true })).toBeVisible();
 }
 
+test('managed library permissions handle remote libraries and stale saves on a narrow screen', async ({
+  page,
+}, testInfo) => {
+  await sharedPage(page);
+  const access = {
+    users: [
+      { id: 'a', username: 'admin', enabled: true, is_admin: true },
+      { id: 'b', username: 'reader', enabled: true, is_admin: false },
+      { id: 'c', username: 'former', enabled: false, is_admin: false },
+    ],
+    libraries: [
+      { id: 'first', name: '合成一库', all_users: false, restricted_only: false },
+      { id: 'second', name: '合成二库', all_users: false, restricted_only: true },
+    ],
+    memberships: [{ library_id: 'first', user_id: 'a' }],
+  };
+  await page.route('**/api/admin/access', (route) => route.fulfill({ json: access }));
+  await page.route('**/api/admin/libraries/first/access', (route) => {
+    expect(route.request().postDataJSON()).toEqual({
+      all_users: true,
+      member_ids: ['a'],
+      expected: { all_users: false, member_ids: ['a'] },
+    });
+    access.memberships.push({ library_id: 'first', user_id: 'b' });
+    return route.fulfill({ status: 409, json: { code: 'stale_library_access' } });
+  });
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  await button('资料管理').click();
+  await button('权限管理').click();
+  const dialog = page.getByRole('dialog', { name: '知识库权限' });
+  const picker = dialog.getByRole('combobox');
+  const all = dialog.getByRole('radio', { name: '所有用户' });
+  await expect(picker).toHaveValue('first');
+  await expect(dialog.getByRole('checkbox', { name: /former/ })).toBeDisabled();
+  await page.screenshot({ path: testInfo.outputPath('permissions.png') });
+  await all.check();
+  await expect(picker).toBeDisabled();
+  await button('保存权限').click();
+  await expect(dialog.getByRole('alert')).toContainText('重新加载');
+  await button('重新加载').click();
+  await expect(dialog.getByRole('checkbox', { name: /reader/ })).toBeChecked();
+  await button('关闭').click();
+  await button('切换到山岚主题').click();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await button('权限管理').click();
+  await picker.selectOption('second');
+  await expect(all).toBeDisabled();
+  await expect(dialog).toContainText('GitHub 或飞书');
+  await expect(button('保存权限')).toBeInViewport();
+  expect(await dialog.evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true);
+  await page.screenshot({ path: testInfo.outputPath('permissions-mobile.png') });
+});
+
 test('appearance follows shared views without losing the draft or color mode', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await sharedPage(page);
@@ -391,6 +444,7 @@ test('Shanlan search preserves the scope, query and results across layouts', asy
 
 test('Shanlan closes access to document hits when membership changes', async ({ page }) => {
   await sharedPage(page, false);
+  await expect(page.getByRole('button', { name: '权限管理' })).toHaveCount(0);
   await page.route('**/api/search', (route) =>
     route.fulfill({
       json: { passages: [{ source_key: 'sample', metadata: {}, text: '第二库临时命中' }] },

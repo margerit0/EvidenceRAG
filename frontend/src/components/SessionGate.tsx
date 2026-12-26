@@ -3,7 +3,7 @@ import { ApiError } from '../lib/api';
 import { getSession, signIn, signOut, type Session } from '../lib/session';
 import { Button } from './ui';
 import { SessionLayout } from '../shanlan/Session';
-import { LibraryImportButton } from './LibraryImport';
+import { LibraryAdminButton } from './LibraryImport';
 
 export type WorkbenchSession = {
   session: Session;
@@ -188,7 +188,7 @@ export function LibraryAccess({
     <SessionLayout label="access-title">
       <h1 id="access-title">知识库访问</h1>
       <p>{scope.session.user.username} 当前没有可访问的知识库。</p>
-      {scope.session.library_imports && <LibraryImportButton onClick={onManageLibrary} />}
+      <LibraryAdminButton scope={scope} onClick={onManageLibrary} />
       <Button variant="outline" onClick={scope.onSignOut}>
         退出登录
       </Button>
