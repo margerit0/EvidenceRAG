@@ -601,11 +601,29 @@ button.library-row:hover {
   font: inherit;
 }
 
-.library-heading select,
 .library-toolbar select {
   width: auto;
   max-width: min(250px, 100%);
   font-size: 13px;
+}
+
+.library-switcher {
+  min-width: 0;
+  max-width: min(250px, 100%);
+  padding: 8px 13px;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.library-switcher > span:first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.library-switcher-options {
+  max-width: min(320px, var(--radix-select-content-available-width));
+  overflow-wrap: anywhere;
 }
 
 .library-main input[type='checkbox'] {
@@ -721,6 +739,14 @@ button.library-row:hover {
   color: var(--muted);
   font-size: 13px;
   overflow-wrap: anywhere;
+}
+
+.library-file-actions {
+  gap: 6px;
+}
+
+.library-file-actions .button-ghost {
+  padding-inline: 6px;
 }
 
 .library-parsed-text {

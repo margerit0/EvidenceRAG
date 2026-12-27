@@ -57,7 +57,7 @@ import {
   type LibraryView,
 } from './LibraryLayout';
 import { useTheme } from '../lib/theme';
-import { Button } from './ui';
+import { Button, Select } from './ui';
 import { Chrome } from '../shanlan/Navigation';
 import { AppearanceToggle, useShanlan } from './AppearanceToggle';
 import './library.css';
@@ -584,18 +584,15 @@ function LibraryImportForm({
           )}
           {section === 'overview' && libraries?.length ? (
             <>
-              <select
-                aria-label="切换知识库"
+              <Select
+                label="切换知识库"
+                className="library-switcher"
+                contentClassName="library-switcher-options"
                 value={library}
                 disabled={locked}
-                onChange={(event) => selectLibrary(event.target.value)}
-              >
-                {libraries.map((item) => (
-                  <option key={item.id} value={item.id}>
-                    {item.name}
-                  </option>
-                ))}
-              </select>
+                onChange={selectLibrary}
+                options={libraries.map((item) => ({ value: item.id, label: item.name }))}
+              />
               {!shanlan && upload}
             </>
           ) : (

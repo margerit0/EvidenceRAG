@@ -164,7 +164,8 @@ test('late App validation cannot populate a different library', async ({ page })
   const state = await openSettings(page, false, wait);
   await expect.poll(() => state.upload()).toEqual({ private_key: privateKey });
   await page.getByRole('button', { name: '返回资料库', exact: true }).click();
-  await page.getByLabel('切换知识库').selectOption('other');
+  await page.getByRole('combobox', { name: '切换知识库' }).click();
+  await page.getByRole('option', { name: '另一资料库' }).click();
   await page.getByRole('button', { name: '来源更新', exact: true }).click();
   await page.getByRole('button', { name: '连接来源', exact: true }).click();
   await page.getByText('连接 GitHub 仓库', { exact: true }).click();
