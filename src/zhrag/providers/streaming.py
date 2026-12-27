@@ -16,8 +16,10 @@ from urllib.parse import urlsplit
 from zhrag.generation_control import remaining_seconds
 from zhrag.providers.direct import DirectTransport
 from zhrag.providers.model_identity import model_names_match
+from zhrag.providers.responses import responses_reply
 
 STREAM_CONTRACT = "chat-sse-direct-v2"
+RESPONSES_STREAM_CONTRACT = "responses-sse-direct-completed-v1"
 STREAM_MAX_SECONDS = 600.0
 MAX_LINE_BYTES = 65_536
 
@@ -72,7 +74,9 @@ class StreamCollector:
     done: bool = False
     usage: dict[str, object] = field(default_factory=dict)
 
-    def feed(self, data: str) -> dict[str, int | str]:
+    def feed(self, data: str, *, event_type: str = "message") -> dict[str, int | str]:
+        if event_type not in {"message", ""}:
+            raise StreamProtocolError("error_event" if event_type == "error" else "event_type")
         if self.done:
             raise StreamProtocolError("after_finish")
         if data == "[DONE]":
@@ -159,14 +163,113 @@ class StreamCollector:
         ).encode("utf-8")
 
 
+_RESPONSES_EVENTS = frozenset(
+    {
+        "response.created",
+        "response.in_progress",
+        "response.output_item.added",
+        "response.output_item.done",
+        "response.content_part.added",
+        "response.content_part.done",
+        "response.output_text.delta",
+        "response.output_text.done",
+        "response.reasoning_text.delta",
+        "response.reasoning_text.done",
+        "response.reasoning_summary_text.delta",
+        "response.reasoning_summary_text.done",
+        "response.reasoning_summary_part.added",
+        "response.reasoning_summary_part.done",
+        "response.refusal.delta",
+        "response.refusal.done",
+        "response.completed",
+        "response.incomplete",
+        "response.failed",
+        "error",
+    }
+)
+
+
+@dataclass
+class ResponsesStreamCollector:
+    """Wait for an authoritative completed response; never publish deltas."""
+
+    model: str
+    done: bool = False
+    completed_response: dict[str, Any] | None = None
+
+    def feed(self, data: str, *, event_type: str = "message") -> dict[str, int | str]:
+        if self.done:
+            raise StreamProtocolError("after_finish")
+        try:
+            obj = json.loads(data, object_pairs_hook=_unique, parse_constant=_constant)
+        except (ValueError, RecursionError):
+            raise StreamProtocolError("json") from None
+        if not isinstance(obj, dict):
+            raise StreamProtocolError("object")
+        kind = self._check_event(obj, event_type)
+        response = obj.get("response")
+        if kind == "response.completed":
+            if not isinstance(response, dict):
+                raise StreamProtocolError("incomplete")
+            try:
+                reply = responses_reply(response)
+            except ValueError:
+                raise StreamProtocolError("finish") from None
+            if not model_names_match(self.model, reply.model):
+                raise StreamProtocolError("model")
+            self.completed_response = response
+            self.done = True
+        return {"event": "done" if self.done else "chunk", "content_chars": 0, "reasoning_chars": 0}
+
+    def _check_event(self, obj: dict[str, Any], event_type: str) -> str:
+        kind = obj.get("type")
+        if not isinstance(kind, str) or kind not in _RESPONSES_EVENTS:
+            raise StreamProtocolError("event_type")
+        if event_type not in {"message", "", kind}:
+            raise StreamProtocolError("event_type")
+        if kind in {"error", "response.failed", "response.incomplete"} or obj.get("error"):
+            raise StreamProtocolError("error_event")
+        if kind.startswith("response.refusal."):
+            raise StreamProtocolError("unsupported_delta")
+        response = obj.get("response")
+        if (
+            isinstance(response, dict)
+            and response.get("model") is not None
+            and not model_names_match(self.model, response["model"])
+        ):
+            raise StreamProtocolError("model")
+        item = obj.get("item")
+        if kind.startswith("response.output_item.") and (
+            not isinstance(item, dict) or item.get("type") not in {"message", "reasoning"}
+        ):
+            raise StreamProtocolError("unsupported_delta")
+        part = obj.get("part")
+        if kind.startswith("response.content_part.") and (
+            not isinstance(part, dict) or part.get("type") != "output_text"
+        ):
+            raise StreamProtocolError("unsupported_delta")
+        if kind.endswith(".delta") and not isinstance(obj.get("delta"), str):
+            raise StreamProtocolError("nontext")
+        return kind
+
+    def response(self) -> bytes:
+        if not self.done or self.completed_response is None:
+            raise StreamProtocolError("incomplete")
+        return json.dumps(self.completed_response, ensure_ascii=False).encode("utf-8")
+
+
 @dataclass(frozen=True)
 class StreamingTransport:
     timeout_seconds: float = 60.0
     max_response_bytes: int = 256 * 1024
     clock: Callable[[], float] = time.monotonic
     observe: Callable[[dict[str, int | float | str]], None] = lambda _event: None
+    provider: str = "openai-chat-completions"
+    response_model: str | None = None
 
     def __post_init__(self) -> None:
+        if self.provider not in {"openai-chat-completions", "openai-responses"}:
+            raise ValueError("unsupported stream provider")
         DirectTransport(self.timeout_seconds, self.max_response_bytes)
         if self.max_response_bytes > 256 * 1024:
             raise ValueError("stream response size exceeds limit")
@@ -225,7 +328,11 @@ class StreamingTransport:
                 )
             if "text/event-stream" not in (response.getheader("Content-Type") or "").lower():
                 raise StreamProtocolError("content_type")
-            collector = StreamCollector(payload["model"])
+            collector = (
+                ResponsesStreamCollector(self.response_model or payload["model"])
+                if self.provider == "openai-responses"
+                else StreamCollector(self.response_model or payload["model"])
+            )
             self._read(response, connection, collector, timeout, started)
             return collector.response()
         finally:
@@ -237,7 +344,7 @@ class StreamingTransport:
         self,
         response: http.client.HTTPResponse,
         connection: http.client.HTTPConnection,
-        collector: StreamCollector,
+        collector: StreamCollector | ResponsesStreamCollector,
         timeout: Callable[[], float],
         started: float,
     ) -> None:
@@ -263,10 +370,6 @@ class StreamingTransport:
                 event_type = text[6:].strip()
             elif not text:
                 if lines:
-                    if event_type not in {"message", ""}:
-                        raise StreamProtocolError(
-                            "error_event" if event_type == "error" else "event_type"
-                        )
-                    event = collector.feed("\n".join(lines))
+                    event = collector.feed("\n".join(lines), event_type=event_type)
                     self.observe({**event, "seconds": self.clock() - started, "bytes": size})
                 lines, event_type = [], "message"

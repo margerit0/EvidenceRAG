@@ -60,6 +60,19 @@ class ChatConfig:
     api_key: str
     base_url: str
     model: str
+    provider: str = "openai-chat-completions"
+    response_model: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.provider not in {"openai-chat-completions", "openai-responses"}:
+            raise ValueError("unsupported model provider")
+        if self.response_model is not None and (
+            not isinstance(self.response_model, str)
+            or not self.response_model.strip()
+            or self.response_model != self.response_model.strip()
+            or len(self.response_model) > 120
+        ):
+            raise ValueError("invalid response_model")
 
     @classmethod
     def from_env(cls, env: Mapping[str, str], *, model: str | None = None) -> ChatConfig:
@@ -81,6 +94,10 @@ class ChatConfig:
 
     @property
     def endpoint(self) -> str:
+        if self.provider == "openai-responses":
+            from zhrag.providers.responses import resolve_responses_url  # noqa: PLC0415
+
+            return resolve_responses_url(self.base_url)
         return resolve_chat_url(self.base_url)
 
 
@@ -116,6 +133,8 @@ class ChatClient:
     log: Callable[[str], None] = _flush_print
 
     def __post_init__(self) -> None:
+        if self.config.provider != "openai-chat-completions":
+            raise ValueError("chat client requires the chat-completions provider")
         if self.reasoning_effort is not None and self.reasoning_effort not in REASONING_EFFORTS:
             raise ValueError(
                 f"reasoning_effort must be one of {sorted(REASONING_EFFORTS)}, "

@@ -497,6 +497,7 @@ def create_app(  # noqa: PLR0912, PLR0915
         raise ValueError("the default agent must belong to the model choices")
     model_labels = {
         "deepseek-v4.1-flash": "DeepSeek V4.1 Flash",
+        "deepseek-v4.1-flash-1017": "DeepSeek V4.1 Flash 1017",
         "z-ai/glm-5.3": "GLM 5.3",
     }
     resolved_static = static_dir or Path(__file__).resolve().parent / "static"
