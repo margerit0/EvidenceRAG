@@ -12,6 +12,7 @@ from fastapi.testclient import TestClient
 from test_agent import ABSTAIN, ANSWER, READ, SEARCH, ScriptedGenerator
 from test_service import FakeRetriever
 from zhrag.agent import DocumentAgent
+from zhrag.investigation_executor import GenerationProvider
 from zhrag.service.app import create_app
 
 
@@ -73,6 +74,45 @@ def test_request_investigation_uses_only_the_selected_provider(route: str) -> No
     assert selected.queries and not default.queries
     assert client.post(route, json={"query": "q"}).is_success
     assert len(selected.queries) == len(default.queries) == 1
+
+
+@pytest.mark.parametrize("route", ["/api/investigate", "/api/investigate/stream"])
+def test_generation_provider_changes_only_the_selected_models_generator(route: str) -> None:
+    retriever = FakeRetriever()
+    default = ScriptedGenerator(SEARCH, ABSTAIN)
+    selected = ScriptedGenerator(SEARCH, ABSTAIN)
+    agent = DocumentAgent(retriever, default, "test-index")
+    client = TestClient(
+        create_app(
+            cast(Any, retriever),
+            agent=agent,
+            agent_models={"deepseek": agent, "grok": agent},
+            generation_providers={
+                "deepseek": {
+                    "siliconflow": GenerationProvider(
+                        "硅基流动",
+                        "DeepSeek Flash",
+                        lambda current: replace(current, generator=selected),
+                    )
+                }
+            },
+        )
+    )
+    models = client.get("/api/capabilities").json()["agent_models"]
+    assert models[0]["generation_providers"] == [
+        {"id": "siliconflow", "name": "硅基流动", "model_name": "DeepSeek Flash"}
+    ]
+    assert "generation_providers" not in models[1]
+    invalid = client.post(
+        route, json={"query": "q", "model": "grok", "generation_provider": "siliconflow"}
+    )
+    assert invalid.status_code == 422 and invalid.json()["code"] == "invalid_generation_provider"
+    assert not default.calls and not selected.calls and not retriever.queries
+    response = client.post(route, json={"query": "q", "generation_provider": "siliconflow"})
+    assert response.is_success and '"deepseek"' in response.text
+    assert len(selected.calls) == 2 and retriever.queries and not default.calls
+    assert client.post(route, json={"query": "q", "model": "deepseek"}).is_success
+    assert len(default.calls) == 2 and len(selected.calls) == 2
 
 
 def test_http_failure_preserves_evidence_and_releases_admission() -> None:

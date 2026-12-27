@@ -171,6 +171,7 @@ class InvestigationStore:
         source_key: str | None = None,
         libraries: Mapping[str, tuple[str, str | None]] | None = None,
         retrieval_provider: str | None = None,
+        generation_provider: str | None = None,
     ) -> str:
         scopes = dict(libraries or {library_id: (snapshot, library_release)})
         requested = {"query": query, "model": model, "library_id": library_id}
@@ -180,6 +181,8 @@ class InvestigationStore:
             requested["source_key"] = source_key
         if retrieval_provider is not None:
             requested["retrieval_provider"] = retrieval_provider
+        if generation_provider is not None:
+            requested["generation_provider"] = generation_provider
         request = json_text(requested)
         run_id = uuid.uuid4().hex
         with self.database.transaction() as db:
@@ -555,6 +558,7 @@ class InvestigationStore:
             require_session(db, actor)
             return db.execute(
                 """SELECT r.id, r.query, r.model, r.status, r.reason, r.created_at, r.version,
+                    r.settings::jsonb->>'generation_model_name' AS generation_model_name,
                     r.library_id, r.snapshot LIKE 'all-libraries:%%' AS all_libraries
                     FROM runs r JOIN libraries l ON l.id=r.library_id
                 WHERE r.created_by=%s AND (l.all_users OR EXISTS (

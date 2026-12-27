@@ -54,7 +54,7 @@ from zhrag.service.observability import profile_fingerprint
 from zhrag.store import MilvusConfig, MilvusStore
 
 if TYPE_CHECKING:
-    from zhrag.investigation_executor import RetrievalProvider
+    from zhrag.investigation_executor import GenerationProviders, RetrievalProvider
     from zhrag.providers.model_catalog import AgentModelCandidate
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -368,6 +368,29 @@ def _investigation_providers(args: argparse.Namespace) -> dict[str, RetrievalPro
 
     key = load_env(args.env).get("SILICONFLOW_API_KEY")
     return {"siliconflow": siliconflow_provider(key)} if key else {}
+
+
+def _investigation_generation_providers(
+    args: argparse.Namespace, models: Mapping[str, DocumentAgent]
+) -> GenerationProviders:
+    supported = {
+        "deepseek-v4.1-flash",
+        "deepseek-v4.1-flash-1017",
+        "deepseek-ai/deepseek-v4.1-flash",
+    }
+    deepseek = [model for model in models if model.lower() in supported]
+    if not deepseek:
+        return {}
+    from zhrag.providers.embedding import load_env  # noqa: PLC0415
+    from zhrag.service.investigation_providers import (  # noqa: PLC0415
+        siliconflow_generation_provider,
+    )
+
+    key = load_env(args.env).get("SILICONFLOW_API_KEY")
+    if not key:
+        return {}
+    provider = siliconflow_generation_provider(key)
+    return {model: {"siliconflow": provider} for model in deepseek}
 
 
 def _build_agent_models(
@@ -859,6 +882,7 @@ def _configure_app(args: argparse.Namespace, stack: ExitStack) -> tuple[ServiceI
             agent=next(iter(models.values()), None),
             agent_models=models,
             retrieval_providers=_investigation_providers(args),
+            generation_providers=_investigation_generation_providers(args, models),
             published_index_identity=snapshot,
         )
 
@@ -930,6 +954,7 @@ def _configure_app(args: argparse.Namespace, stack: ExitStack) -> tuple[ServiceI
         published_index_identity=primary.snapshot,
         shared=shared,
         retrieval_providers=_investigation_providers(args),
+        generation_providers=_investigation_generation_providers(args, primary.models),
     )
 
 

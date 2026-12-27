@@ -30,6 +30,16 @@ from zhrag.tokens import estimate_tokens
 type RetrievalProvider = Callable[[DocumentAgent], DocumentAgent]
 
 
+@dataclass(frozen=True)
+class GenerationProvider:
+    name: str
+    model_name: str
+    configure: Callable[[DocumentAgent], DocumentAgent]
+
+
+type GenerationProviders = Mapping[str, Mapping[str, GenerationProvider]]
+
+
 class Admission(Protocol):
     def try_acquire(self) -> bool: ...
     def release(self) -> None: ...
@@ -355,11 +365,13 @@ class InvestigationExecutor:
         historical_profile: Callable[[str, str | None, str], InvestigationProfile] | None = None,
         library_ids: Container[str] | None = None,
         retrieval_providers: Mapping[str, RetrievalProvider] | None = None,
+        generation_providers: GenerationProviders | None = None,
     ):
         self.store, self.profiles, self.admission = store, dict(profiles), admission
         self.historical_profile = historical_profile
         self.library_ids = library_ids
         self.retrieval_providers = dict(retrieval_providers or {})
+        self.generation_providers = dict(generation_providers or {})
         self.owner = uuid.uuid4().hex
         self.stop = threading.Event()
         self.lock = threading.Lock()
@@ -530,12 +542,38 @@ class InvestigationExecutor:
     def _saved_agent(
         self, profile: InvestigationProfile, row: dict[str, Any]
     ) -> DocumentAgent | None:
-        agent = profile.models.get(row["model"])
-        provider = json.loads(row["request"]).get("retrieval_provider")
-        if provider is None or agent is None:
-            return agent
-        configure = self.retrieval_providers.get(provider)
-        return configure(agent) if configure else None
+        request = json.loads(row["request"])
+        try:
+            return self._select_agent(
+                profile,
+                row["model"],
+                request.get("generation_provider"),
+                request.get("retrieval_provider"),
+            )
+        except RunConflict:
+            return None
+
+    def _select_agent(
+        self,
+        profile: InvestigationProfile,
+        model: str,
+        generation_provider: str | None,
+        retrieval_provider: str | None,
+    ) -> DocumentAgent:
+        agent = profile.models.get(model)
+        if agent is None:
+            raise RunConflict("invalid_model", 422)
+        if generation_provider is not None:
+            provider = self.generation_providers.get(model, {}).get(generation_provider)
+            if provider is None:
+                raise RunConflict("invalid_generation_provider", 422)
+            agent = provider.configure(agent)
+        if retrieval_provider is not None:
+            configure = self.retrieval_providers.get(retrieval_provider)
+            if configure is None:
+                raise RunConflict("invalid_retrieval_provider", 422)
+            agent = configure(agent)
+        return agent
 
     def create(
         self,
@@ -550,18 +588,16 @@ class InvestigationExecutor:
         selected: InvestigationProfile | None = None,
         source_key: str | None = None,
         retrieval_provider: str | None = None,
+        generation_provider: str | None = None,
     ) -> str:
         profile = selected or self.profiles.get(library_id)
         if profile is None:
             raise RunConflict("investigation_unavailable", 503)
-        agent = profile.models.get(model)
-        if agent is None:
-            raise RunConflict("invalid_model", 422)
-        if retrieval_provider is not None:
-            configure = self.retrieval_providers.get(retrieval_provider)
-            if configure is None:
-                raise RunConflict("invalid_retrieval_provider", 422)
-            agent = configure(agent)
+        agent = self._select_agent(profile, model, generation_provider, retrieval_provider)
+        settings = asdict(agent.settings)
+        if generation_provider is not None:
+            provider = self.generation_providers[model][generation_provider]
+            settings["generation_model_name"] = f"{provider.model_name} · {provider.name}"
         return self.store.create(
             key,
             query,
@@ -572,11 +608,12 @@ class InvestigationExecutor:
             created_by=created_by,
             actor=actor,
             audit_id=audit_id,
-            settings=asdict(agent.settings),
+            settings=settings,
             checkpoint=new_checkpoint(query, source_key=source_key),
             source_key=source_key,
             library_release=profile.version,
             check_release=self.historical_profile is not None,
             libraries=profile.libraries,
             retrieval_provider=retrieval_provider,
+            generation_provider=generation_provider,
         )

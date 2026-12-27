@@ -136,6 +136,33 @@ def test_catalog_adds_independent_responses_model_and_keeps_default(tmp_path: Pa
     assert "default-key" not in json.dumps(caps)
 
 
+def test_siliconflow_generation_reuses_key_and_keeps_public_model(tmp_path: Path) -> None:
+    env = tmp_path / ".env"
+    settings = (
+        "LLM_API_KEY=default-key\nLLM_BASE_URL=https://default.invalid\nLLM_MODEL_NAME=grok\n"
+    )
+    write_text(env, settings)
+    args = serve._parse_args(
+        ["--enable-agent", "--env", str(env), "--agent-model", "deepseek-v4.1-flash"]
+    )
+    retriever = FakeRetriever()
+    choices = serve._build_agent_models(args, retriever, index_identity="test")
+    assert serve._investigation_generation_providers(args, choices) == {}
+    write_text(env, settings + "SILICONFLOW_API_KEY=synthetic-siliconflow\n")
+    providers = serve._investigation_generation_providers(args, choices)
+    assert set(providers) == {"deepseek-v4.1-flash"}
+    original = choices["deepseek-v4.1-flash"]
+    alternate = providers["deepseek-v4.1-flash"]["siliconflow"].configure(original)
+    config = alternate.generator.config
+    assert config.endpoint == "https://api.siliconflow.cn/v1/chat/completions"
+    assert config.model == "deepseek-ai/DeepSeek-V4.1-Flash"
+    assert config.api_key == "synthetic-siliconflow"
+    assert original.generator.config.api_key == "default-key"
+    assert alternate.retriever is original.retriever
+    assert alternate.settings == original.settings
+    assert alternate.profile_fingerprint != original.profile_fingerprint
+
+
 def test_catalog_id_conflict_fails_before_agent_composition(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

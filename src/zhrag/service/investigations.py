@@ -36,6 +36,7 @@ class CreateRun(BaseModel):
     library_id: Annotated[str, Field(min_length=1, max_length=64)] | None = None
     source_key: Annotated[str, Field(min_length=1, max_length=2048)] | None = None
     retrieval_provider: Annotated[str, Field(min_length=1, max_length=64)] | None = None
+    generation_provider: Annotated[str, Field(min_length=1, max_length=64)] | None = None
 
 
 class RunCommand(BaseModel):
@@ -105,6 +106,7 @@ def _run_response(
         "query": row["query"],
         "source_key": state.source_key,
         "model": row["model"],
+        "generation_model_name": row["settings"].get("generation_model_name"),
         "status": row["status"],
         "reason": row["reason"],
         "version": row["version"],
@@ -229,6 +231,7 @@ def install_investigations(
                     audit_id=correlation(request),
                     selected=selected,
                     retrieval_provider=payload.retrieval_provider,
+                    generation_provider=payload.generation_provider,
                 )
             except RunConflict as exc:
                 if exc.code != "stale_library_release" or attempt:

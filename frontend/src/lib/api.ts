@@ -111,6 +111,7 @@ export async function createRun(
   libraryId?: string,
   sourceKey?: string,
   retrievalProvider?: string,
+  generationProvider?: string,
 ) {
   return durableRunSchema.parse(
     await runRequest('', signal, {
@@ -120,6 +121,7 @@ export async function createRun(
       library_id: libraryId === '__all__' ? undefined : libraryId,
       source_key: sourceKey,
       retrieval_provider: retrievalProvider,
+      generation_provider: generationProvider,
     }),
   );
 }
@@ -137,6 +139,7 @@ const runListSchema = z.object({
     z.object({
       id: z.string(),
       library_id: z.string().optional(),
+      generation_model_name: z.string().nullish(),
       all_libraries: z.boolean().default(false),
       query: z.string(),
       model: z.string(),
@@ -351,6 +354,7 @@ export async function investigate(
   model?: string,
   libraryId?: string,
   retrievalProvider?: string,
+  generationProvider?: string,
 ): Promise<Result> {
   const checkedResult = (result: Result) => {
     if (model && result.model !== model)
@@ -367,6 +371,7 @@ export async function investigate(
       query,
       model,
       retrieval_provider: retrievalProvider,
+      generation_provider: generationProvider,
       library_id: libraryId === '__all__' ? undefined : libraryId,
     }),
     signal,

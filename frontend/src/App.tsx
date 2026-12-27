@@ -49,6 +49,7 @@ import { LibraryAccess, SessionGate, type WorkbenchSession } from './components/
 import { LibraryAdminButton, LibraryWorkspace } from './components/LibraryImport';
 import { ClarificationPreview, InvestigationControls } from './components/InvestigationControls';
 import { InvestigationSourcePicker } from './components/InvestigationSourcePicker';
+import { InvestigationModelPicker } from './components/InvestigationModelPicker';
 import { ExecutionGraph } from './components/ExecutionGraph';
 import { CrossLibrarySearch } from './components/CrossLibrarySearch';
 import { QuickAnswers } from './components/QuickAnswers';
@@ -320,6 +321,7 @@ function Workbench({
     }
   });
   const [retrievalProvider, setRetrievalProvider] = useState('default');
+  const [generationProvider, setGenerationProvider] = useState<string>();
   const [scenario, setScenario] = useState<ScenarioId>('answered');
   const [query, setQuery] = useState<string>(shared ? '' : scenarios[0].question);
   const [investigationSource, setInvestigationSource] = useState<InvestigationSource>();
@@ -352,6 +354,7 @@ function Workbench({
         model?: string;
         sourceKey?: string;
         retrievalProvider?: string;
+        generationProvider?: string;
         id: string;
       }
     | undefined
@@ -368,6 +371,9 @@ function Workbench({
       (current.demo || mode === 'live') &&
       ['running', 'queued', 'resuming', 'pausing', 'cancelling'].includes(current.state));
   const selectedModel = caps?.agent_models.find((option) => option.id === model);
+  const selectedGenerationProvider = selectedModel?.generation_providers.find(
+    (option) => option.id === generationProvider,
+  );
   const providers = caps?.agent_retrieval_providers ?? [];
   const selectedProvider = providers.find((option) => option.id === retrievalProvider);
   const modelReady = !caps?.agent_models.length || !!selectedModel;
@@ -446,7 +452,7 @@ function Workbench({
                 id: item.id,
                 query: item.query,
                 model: item.model,
-                modelName: item.model,
+                modelName: item.generation_model_name ?? item.model,
                 started: item.created_at * 1000,
                 state: item.status,
                 demo: false,
@@ -590,12 +596,14 @@ function Workbench({
         createRequest.current?.query !== question ||
         createRequest.current?.model !== selectedModel?.id ||
         createRequest.current?.retrievalProvider !== selectedProvider?.id ||
+        createRequest.current?.generationProvider !== selectedGenerationProvider?.id ||
         createRequest.current?.sourceKey !== sourceKey
       )
         createRequest.current = {
           query: question,
           model: selectedModel?.id,
           retrievalProvider: selectedProvider?.id,
+          generationProvider: selectedGenerationProvider?.id,
           sourceKey,
           id: crypto.randomUUID(),
         };
@@ -610,6 +618,7 @@ function Workbench({
           libraryId,
           sourceKey,
           selectedProvider?.id,
+          selectedGenerationProvider?.id,
         );
         if (controller.signal.aborted) return;
         acceptPersistent(persistentRun(saved));
@@ -645,7 +654,11 @@ function Workbench({
       query: query.trim(),
       demo,
       model: demo ? undefined : selectedModel?.id,
-      modelName: demo ? undefined : selectedModel?.name,
+      modelName: demo
+        ? undefined
+        : selectedGenerationProvider
+          ? `${selectedGenerationProvider.model_name} · ${selectedGenerationProvider.name}`
+          : selectedModel?.name,
       started: Date.now(),
       state: 'running',
       progress: [],
@@ -673,6 +686,7 @@ function Workbench({
             run.model,
             libraryId,
             selectedProvider?.id,
+            selectedGenerationProvider?.id,
           );
       if (abort.signal.aborted) return;
       setAnswerEntering(true);
@@ -852,19 +866,15 @@ function Workbench({
   const modelControl = mode === 'live' && (!!caps?.agent_models.length || !!providers.length) && (
     <div className="model-control">
       {!!caps?.agent_models.length && (
-        <Select
-          label="调查模型"
-          value={model}
-          displayValue={
-            selectedModel?.name === 'DeepSeek V4.1 Flash' ? 'DeepSeek' : selectedModel?.name
-          }
-          side="top"
-          onChange={setModel}
+        <InvestigationModelPicker
+          models={caps.agent_models}
+          model={model}
+          generationProvider={selectedGenerationProvider?.id}
           disabled={busy || answerEntering || connection !== 'ready'}
-          options={caps.agent_models.map((option) => ({
-            value: option.id,
-            label: option.name,
-          }))}
+          onSelect={(id, provider) => {
+            setModel(id);
+            setGenerationProvider(provider);
+          }}
         />
       )}
       {!!providers.length && (
