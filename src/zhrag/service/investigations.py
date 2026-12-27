@@ -35,6 +35,7 @@ class CreateRun(BaseModel):
     model: Annotated[str, Field(min_length=1, max_length=120)] | None = None
     library_id: Annotated[str, Field(min_length=1, max_length=64)] | None = None
     source_key: Annotated[str, Field(min_length=1, max_length=2048)] | None = None
+    retrieval_provider: Annotated[str, Field(min_length=1, max_length=64)] | None = None
 
 
 class RunCommand(BaseModel):
@@ -227,6 +228,7 @@ def install_investigations(
                     actor=actor,
                     audit_id=correlation(request),
                     selected=selected,
+                    retrieval_provider=payload.retrieval_provider,
                 )
             except RunConflict as exc:
                 if exc.code != "stale_library_release" or attempt:

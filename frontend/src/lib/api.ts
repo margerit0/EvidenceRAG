@@ -110,6 +110,7 @@ export async function createRun(
   signal: AbortSignal,
   libraryId?: string,
   sourceKey?: string,
+  retrievalProvider?: string,
 ) {
   return durableRunSchema.parse(
     await runRequest('', signal, {
@@ -118,6 +119,7 @@ export async function createRun(
       request_id: requestId,
       library_id: libraryId === '__all__' ? undefined : libraryId,
       source_key: sourceKey,
+      retrieval_provider: retrievalProvider,
     }),
   );
 }
@@ -348,6 +350,7 @@ export async function investigate(
   onProgress: (event: Progress) => void,
   model?: string,
   libraryId?: string,
+  retrievalProvider?: string,
 ): Promise<Result> {
   const checkedResult = (result: Result) => {
     if (model && result.model !== model)
@@ -363,6 +366,7 @@ export async function investigate(
     body: JSON.stringify({
       query,
       model,
+      retrieval_provider: retrievalProvider,
       library_id: libraryId === '__all__' ? undefined : libraryId,
     }),
     signal,

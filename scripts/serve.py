@@ -54,6 +54,7 @@ from zhrag.service.observability import profile_fingerprint
 from zhrag.store import MilvusConfig, MilvusStore
 
 if TYPE_CHECKING:
+    from zhrag.investigation_executor import RetrievalProvider
     from zhrag.providers.model_catalog import AgentModelCandidate
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -357,6 +358,16 @@ def _build_agent(
 def _check_agent_models_enabled(args: argparse.Namespace) -> None:
     if args.agent_models and not args.enable_agent:
         raise ValueError("agent-model requires enable-agent")
+
+
+def _investigation_providers(args: argparse.Namespace) -> dict[str, RetrievalProvider]:
+    if not args.enable_agent:
+        return {}
+    from zhrag.providers.embedding import load_env  # noqa: PLC0415
+    from zhrag.service.investigation_providers import siliconflow_provider  # noqa: PLC0415
+
+    key = load_env(args.env).get("SILICONFLOW_API_KEY")
+    return {"siliconflow": siliconflow_provider(key)} if key else {}
 
 
 def _build_agent_models(
@@ -847,6 +858,7 @@ def _configure_app(args: argparse.Namespace, stack: ExitStack) -> tuple[ServiceI
             answerer=_build_answerer(args),
             agent=next(iter(models.values()), None),
             agent_models=models,
+            retrieval_providers=_investigation_providers(args),
             published_index_identity=snapshot,
         )
 
@@ -917,6 +929,7 @@ def _configure_app(args: argparse.Namespace, stack: ExitStack) -> tuple[ServiceI
         answerer=_build_answerer(args),
         published_index_identity=primary.snapshot,
         shared=shared,
+        retrieval_providers=_investigation_providers(args),
     )
 
 

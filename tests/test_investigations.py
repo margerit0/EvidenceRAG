@@ -23,6 +23,7 @@ from test_agent import (
     PREVIEW,
     READ,
     SEARCH,
+    InvestigationRetriever,
     PasswordRetriever,
     make_agent,
 )
@@ -159,6 +160,46 @@ def test_normal_result_and_attempts_are_durable(pg_case):
     assert (
         InvestigationStore(store.database).get(run_id)["response"] == store.get(run_id)["response"]
     )
+
+
+def test_provider_is_pinned_across_executor_restart(pg_case):
+    store = InvestigationStore(pg_case.database)
+    agent, _ = make_agent(SEARCH, READ, CLARIFY, ANSWER)
+    selected = InvestigationRetriever()
+
+    def configure(current):
+        return replace(current, retriever=selected, retrieval_identity="siliconflow")
+
+    profiles = {TEST_LIBRARY: InvestigationProfile("synthetic-snapshot-v1", {"fake": agent})}
+    providers = {"siliconflow": configure}
+    executor = InvestigationExecutor(
+        store, profiles, _AdmissionGate(1), retrieval_providers=providers
+    )
+    args = ("provider-key", "合成问题", "fake")
+    owner = {"created_by": pg_case.user_id, "library_id": TEST_LIBRARY}
+    with pytest.raises(RunConflict, match="invalid_retrieval_provider"):
+        executor.create(*args, **owner, retrieval_provider="unavailable")
+    run_id = executor.create(*args, **owner, retrieval_provider="siliconflow")
+    assert executor.create(*args, **owner, retrieval_provider="siliconflow") == run_id
+    with pytest.raises(RunConflict, match="idempotency_conflict"):
+        executor.create(*args, **owner)
+    run(store, configure(agent), run_id)
+    before = store.get(run_id)
+    assert before["status"] == "waiting_input"
+    command(store, run_id, "supplement", wait_id=before["wait_id"], text="合成版本甲")
+    restarted = InvestigationExecutor(
+        store, profiles, _AdmissionGate(1), retrieval_providers=providers
+    )
+    started = []
+    restarted._start_worker = lambda chosen, key, epoch: started.append((chosen, key, epoch))
+    restarted.tick()
+    [(chosen, key, epoch)] = started
+    assert chosen.retriever is selected and key == run_id
+    BoundaryExecution(
+        store, chosen, key, owner=restarted.owner, epoch=epoch, shutdown=threading.Event()
+    ).execute()
+    assert store.get(run_id)["status"] == "completed"
+    assert selected.queries and not agent.retriever.queries
 
 
 def test_clarify_supplement_preserves_evidence_ids_and_budget(pg_case):

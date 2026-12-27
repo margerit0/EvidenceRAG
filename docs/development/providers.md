@@ -1,8 +1,11 @@
 # 嵌入/重排供应商（`.env`，不入库）
 
-**不是 SiliconFlow**，是通过 `.env` 配置的 One Hub 中转站，[供应商调研 §4.5](../architecture/models.md#45-provider价格限流)里
-所有 SiliconFlow 特有的结论对它均未经验证。变量名是 `Embedding_API_KEY` /
+默认环境配置使用 One Hub 中转站，[供应商调研 §4.5](../architecture/models.md#45-provider价格限流)中
+SiliconFlow 特有的结论对该中转站均未经验证。变量名是 `Embedding_API_KEY` /
 `Embedding_BASE_URL` / `Embedding_MODEL_NAME`（ReRank_ 同理），注意**首字母大小写不规则**。
+
+文档调查另支持[按调查切换到硅基流动](../agent.md#启用服务)，通过本机 `.env` 的
+`SILICONFLOW_API_KEY` 启用。
 
 三个已实测的坑：
 
