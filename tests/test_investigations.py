@@ -36,6 +36,7 @@ from zhrag.generation_progress import GenerationRetry, emit_generation_retry
 from zhrag.identity import IdentityStore
 from zhrag.investigation_executor import (
     BoundaryExecution,
+    GenerationProvider,
     InvestigationExecutor,
     InvestigationProfile,
 )
@@ -200,6 +201,50 @@ def test_provider_is_pinned_across_executor_restart(pg_case):
     ).execute()
     assert store.get(run_id)["status"] == "completed"
     assert selected.queries and not agent.retriever.queries
+
+
+def test_generation_provider_survives_supplement_and_restart(pg_case):
+    store = InvestigationStore(pg_case.database)
+    agent, default = make_agent()
+    _, selected = make_agent(SEARCH, READ, CLARIFY, ANSWER)
+    selected.profile_fingerprint = "b" * 64
+
+    def configure(current):
+        return replace(current, generator=selected)
+
+    profiles = {TEST_LIBRARY: InvestigationProfile("synthetic-snapshot-v1", {"deepseek": agent})}
+    providers = {
+        "deepseek": {"siliconflow": GenerationProvider("硅基流动", "DeepSeek Flash", configure)}
+    }
+    executor = InvestigationExecutor(
+        store, profiles, _AdmissionGate(1), generation_providers=providers
+    )
+    args = ("generation-provider-key", "合成问题", "deepseek")
+    owner = {"created_by": pg_case.user_id, "library_id": TEST_LIBRARY}
+    with pytest.raises(RunConflict, match="invalid_generation_provider"):
+        executor.create(*args, **owner, generation_provider="unavailable")
+    run_id = executor.create(*args, **owner, generation_provider="siliconflow")
+    assert executor.create(*args, **owner, generation_provider="siliconflow") == run_id
+    with pytest.raises(RunConflict, match="idempotency_conflict"):
+        executor.create(*args, **owner)
+    run(store, configure(agent), run_id)
+    before = public_run(executor, run_id)
+    assert before["status"] == "waiting_input"
+    assert before["generation_model_name"] == "DeepSeek Flash · 硅基流动"
+    command(store, run_id, "supplement", wait_id=before["wait_id"], text="合成版本甲")
+    restarted = InvestigationExecutor(
+        store, profiles, _AdmissionGate(1), generation_providers=providers
+    )
+    started = []
+    restarted._start_worker = lambda chosen, key, epoch: started.append((chosen, key, epoch))
+    restarted.tick()
+    [(chosen, key, epoch)] = started
+    assert chosen.generator is selected and chosen.retriever is agent.retriever and key == run_id
+    BoundaryExecution(
+        store, chosen, key, owner=restarted.owner, epoch=epoch, shutdown=threading.Event()
+    ).execute()
+    assert store.get(run_id)["status"] == "completed"
+    assert len(selected.calls) == 4 and not default.calls
 
 
 def test_clarify_supplement_preserves_evidence_ids_and_budget(pg_case):

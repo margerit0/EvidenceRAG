@@ -60,6 +60,16 @@ LLM 地址和密钥的模型。`GET /api/capabilities` 的 `agent_models` 返回
 `retrieval_provider`。设为 `siliconflow` 可选择硅基流动，省略时使用默认配置。
 持久调查在创建时固定供应商，暂停恢复和补充信息沿用原选择。
 
+同一个 `SILICONFLOW_API_KEY` 也启用 DeepSeek V4.1 Flash 的生成供应商子菜单。
+打开模型菜单，悬停 DeepSeek 行，或点按该行，即可选择「默认供应商（.env）」或「硅基流动」。
+默认选项沿用该候选的现有配置，包括 `ATLAS_MODEL_CATALOG` 中独立配置的候选。
+硅基流动使用 Chat Completions 的 `deepseek-ai/DeepSeek-V4.1-Flash`，目前对应 1214 版，
+并采用硅基流动的默认推理参数。切换后，调查生成所用的问题和证据上下文会发给硅基流动。
+
+三个调查接口均接受可选的 `generation_provider`，设为 `siliconflow` 启用上述路由，
+省略则用默认配置。生成供应商和 `retrieval_provider` 可分别选择。创建持久调查时固定
+两个供应商和实际配置指纹，恢复时沿用创建记录。
+
 需要独立供应商时，在本地 `.env` 的 `ATLAS_MODEL_CATALOG` 中追加候选。密钥通过
 `key_env` 引用同一文件的环境变量，不能直接写入目录；例如先配置自己的
 `CAFECODE_API_KEY`，再添加以下一行（地址无需反斜杠转义）：

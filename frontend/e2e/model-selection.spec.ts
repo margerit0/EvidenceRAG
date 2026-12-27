@@ -8,6 +8,93 @@ const models = [
 ];
 
 for (const appearance of ['glacier', 'shanlan']) {
+  test(`DeepSeek generation provider submenu routes the selected model (${appearance})`, async ({
+    page,
+  }) => {
+    const desktop = appearance === 'glacier';
+    await page.setViewportSize({ width: desktop ? 1440 : 390, height: 844 });
+    await page.addInitScript((appearance) => {
+      localStorage.setItem('zhrag-appearance', appearance);
+      localStorage.setItem('zhrag-run-mode', 'live');
+      localStorage.setItem('zhrag-agent-model', 'deepseek-v4.1-flash-1017');
+    }, appearance);
+    await page.route('**/api/capabilities', (route) =>
+      route.fulfill({
+        json: {
+          agent_enabled: true,
+          agent_profile: 'synthetic',
+          agent_models: [
+            { id: 'grok', name: 'Grok' },
+            {
+              ...models[2],
+              generation_providers: [
+                { id: 'siliconflow', name: '硅基流动', model_name: 'DeepSeek V4.1 Flash 1214' },
+              ],
+            },
+          ],
+          agent_streaming: desktop,
+          agent_persistence: !desktop,
+          agent_retrieval_providers: [{ id: 'siliconflow', name: '硅基流动' }],
+          default_agent_model: 'grok',
+        },
+      }),
+    );
+    const path = desktop ? '/api/investigate/stream' : '/api/investigations';
+    await page.route(`**${path}`, (route) =>
+      route.fulfill({
+        status: route.request().method() === 'GET' ? 200 : 503,
+        json: { runs: [] },
+      }),
+    );
+    await page.goto('/workbench/');
+    const picker = page.getByRole('button', { name: '调查模型' });
+    await expect(picker).toContainText('DeepSeek V4.1 Flash 1017');
+    await picker.click();
+    const deepseek = page.getByRole('menuitem', { name: models[2].name });
+    if (desktop) {
+      await deepseek.hover();
+    } else {
+      await deepseek.click();
+    }
+    const defaultProvider = page.getByRole('menuitemradio', { name: '默认供应商（.env）' });
+    await expect(defaultProvider).toHaveAttribute('aria-checked', 'true');
+    const siliconflow = page.getByRole('menuitemradio', { name: '硅基流动' });
+    const submenu = await siliconflow.boundingBox();
+    expect(submenu!.x).toBeGreaterThanOrEqual(0);
+    expect(submenu!.x + submenu!.width).toBeLessThanOrEqual(desktop ? 1440 : 390);
+    await siliconflow.click();
+    await expect(picker).toContainText('硅基流动');
+    await expect(page.getByRole('combobox', { name: 'Embedding 和 Rerank 供应商' })).toContainText(
+      '检索 · 默认',
+    );
+    const question = page.getByRole('textbox', { name: '调查问题' });
+    const submit = page.getByRole('button', { name: '开始调查', exact: true });
+    async function submitQuestion(text: string) {
+      await question.fill(text);
+      const request = page.waitForRequest(
+        (request) => request.url().endsWith(path) && request.method() === 'POST',
+      );
+      await submit.click();
+      return (await request).postDataJSON();
+    }
+    const chosen = await submitQuestion('合成的 DeepSeek 供应商请求');
+    expect(chosen.model).toBe(models[2].id);
+    expect(chosen.generation_provider).toBe('siliconflow');
+    expect(chosen.retrieval_provider).toBeUndefined();
+    await expect(picker).toBeEnabled();
+    await picker.press('Enter');
+    await deepseek.focus();
+    await deepseek.press('ArrowRight');
+    await expect(siliconflow).toHaveAttribute('aria-checked', 'true');
+    await defaultProvider.press('Enter');
+    const fallback = await submitQuestion('合成的 DeepSeek 供应商请求');
+    expect(fallback.model).toBe(models[2].id);
+    expect(fallback.generation_provider).toBeUndefined();
+    if (!desktop) expect(fallback.request_id).not.toBe(chosen.request_id);
+  });
+}
+
+for (const appearance of ['glacier', 'shanlan']) {
   test(`retrieval provider is selected next to the model (${appearance})`, async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
     await page.addInitScript((appearance) => {

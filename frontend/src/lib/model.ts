@@ -87,16 +87,23 @@ export const progressSchema = z
     retry: retrySchema.nullish(),
   })
   .refine((event) => event.phase !== 'retrying' || !!event.retry);
+const namedOptionSchema = z.object({ id: z.string().min(1), name: z.string().min(1) });
 export const capabilitiesSchema = z.object({
   generation_enabled: z.boolean().default(false),
   agent_enabled: z.boolean(),
   agent_profile: z.string().nullable(),
   agent_streaming: z.boolean().default(false),
   agent_persistence: z.boolean().default(false),
-  agent_models: z.array(z.object({ id: z.string().min(1), name: z.string().min(1) })).default([]),
-  agent_retrieval_providers: z
-    .array(z.object({ id: z.string().min(1), name: z.string().min(1) }))
+  agent_models: z
+    .array(
+      namedOptionSchema.extend({
+        generation_providers: z
+          .array(namedOptionSchema.extend({ model_name: z.string().min(1) }))
+          .default([]),
+      }),
+    )
     .default([]),
+  agent_retrieval_providers: z.array(namedOptionSchema).default([]),
   default_agent_model: z.string().nullable().default(null),
 });
 export type Result = z.infer<typeof resultSchema>;
@@ -109,6 +116,7 @@ export const durableRunSchema = z.object({
   run_id: z.string(),
   query: z.string(),
   model: z.string(),
+  generation_model_name: z.string().nullish(),
   status: z.string(),
   reason: z.string(),
   version: z.number().int(),
@@ -136,7 +144,7 @@ export function persistentRun(value: DurableRun): Run {
     query: value.query,
     demo: false,
     model: value.model,
-    modelName: value.model,
+    modelName: value.generation_model_name ?? value.model,
     started: value.created_at * 1000,
     state:
       value.status === 'completed' || value.status === 'failed'

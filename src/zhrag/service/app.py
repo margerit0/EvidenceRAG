@@ -41,6 +41,7 @@ from zhrag.agent_progress import AgentProgress
 from zhrag.answering import PUBLIC_MESSAGES, Answerer, AnswerOutcome, AnswerStatus
 from zhrag.identity import AccessDenied, AuditEvent, Principal
 from zhrag.investigation_executor import (
+    GenerationProviders,
     InvestigationExecutor,
     InvestigationProfile,
     RetrievalProvider,
@@ -168,9 +169,19 @@ class SearchResponse(BaseModel):
     timings: TimingResponse
 
 
-class AgentModelResponse(BaseModel):
+class NamedOptionResponse(BaseModel):
     id: str
     name: str
+
+
+class GenerationProviderResponse(NamedOptionResponse):
+    model_name: str
+
+
+class AgentModelResponse(NamedOptionResponse):
+    generation_providers: list[GenerationProviderResponse] = Field(
+        default_factory=list, exclude_if=lambda value: not value
+    )
 
 
 class CapabilitiesResponse(BaseModel):
@@ -186,7 +197,7 @@ class CapabilitiesResponse(BaseModel):
     identity_required: bool = Field(default=False, exclude_if=lambda value: not value)
     agent_models: list[AgentModelResponse] = Field(default_factory=list)
     default_agent_model: str | None = None
-    agent_retrieval_providers: list[AgentModelResponse] = Field(
+    agent_retrieval_providers: list[NamedOptionResponse] = Field(
         default_factory=list, exclude_if=lambda value: not value
     )
 
@@ -198,6 +209,7 @@ class InvestigateRequest(BaseModel):
     library_id: Annotated[str, Field(min_length=1, max_length=64)] | None = None
     model: Annotated[str, Field(min_length=1, max_length=120)] | None = None
     retrieval_provider: Annotated[str, Field(min_length=1, max_length=64)] | None = None
+    generation_provider: Annotated[str, Field(min_length=1, max_length=64)] | None = None
 
 
 class AnswerBlockResponse(BaseModel):
@@ -459,6 +471,7 @@ def create_app(  # noqa: PLR0912, PLR0915
     agent: DocumentAgent | None = None,
     agent_models: Mapping[str, DocumentAgent] | None = None,
     retrieval_providers: Mapping[str, RetrievalProvider] | None = None,
+    generation_providers: GenerationProviders | None = None,
     trace_sink: TraceSink | None = None,
     published_index_identity: str | None = None,
     shared: SharedService | None = None,
@@ -505,6 +518,7 @@ def create_app(  # noqa: PLR0912, PLR0915
     if models and (agent is None or default_model is None):
         raise ValueError("the default agent must belong to the model choices")
     providers = dict(retrieval_providers or {}) if agent is not None else {}
+    generators = dict(generation_providers or {})
     model_labels = {
         "deepseek-v4.1-flash": "DeepSeek V4.1 Flash",
         "deepseek-v4.1-flash-1017": "DeepSeek V4.1 Flash 1017",
@@ -591,6 +605,7 @@ def create_app(  # noqa: PLR0912, PLR0915
                 historical_profile=resolve_profile,
                 library_ids=shared.libraries,
                 retrieval_providers=providers,
+                generation_providers=generators,
             )
             app.state.investigations = executor
             install_investigations(app, executor, shared)
@@ -636,12 +651,21 @@ def create_app(  # noqa: PLR0912, PLR0915
             agent_persistence=executor is not None,
             identity_required=shared is not None,
             agent_models=[
-                AgentModelResponse(id=name, name=model_labels.get(name.lower(), name))
+                AgentModelResponse(
+                    id=name,
+                    name=model_labels.get(name.lower(), name),
+                    generation_providers=[
+                        GenerationProviderResponse(
+                            id=provider_id, name=provider.name, model_name=provider.model_name
+                        )
+                        for provider_id, provider in generators.get(name, {}).items()
+                    ],
+                )
                 for name in models
             ],
             default_agent_model=default_model,
             agent_retrieval_providers=[
-                AgentModelResponse(id=name, name={"siliconflow": "硅基流动"}.get(name, name))
+                NamedOptionResponse(id=name, name={"siliconflow": "硅基流动"}.get(name, name))
                 for name in providers
             ],
         )
@@ -1033,6 +1057,20 @@ def create_app(  # noqa: PLR0912, PLR0915
                 None,
                 _error(422, "invalid_model", "The selected model is not available."),
             )
+        if payload.generation_provider is not None:
+            provider = generators.get(model or "", {}).get(payload.generation_provider)
+            if provider is None:
+                return (
+                    None,
+                    None,
+                    None,
+                    _error(
+                        422,
+                        "invalid_generation_provider",
+                        "The selected model provider is unavailable.",
+                    ),
+                )
+            active = provider.configure(active)
         if payload.retrieval_provider is not None:
             configure = providers.get(payload.retrieval_provider)
             if configure is None:
