@@ -765,7 +765,8 @@ test('admin imports, lists, removes and rolls back published documents in the wo
 
   async function chooseImportTarget() {
     await page.getByRole('button', { name: '资料管理' }).click();
-    await dialog.getByLabel('切换知识库').selectOption('team-handbook');
+    await dialog.getByRole('combobox', { name: '切换知识库' }).click();
+    await page.getByRole('option', { name: '团队手册库' }).click();
   }
 
   async function prepare(files: ReturnType<typeof file>[]) {
@@ -1081,7 +1082,8 @@ test('admin resumes and publishes two directory sources with the same filename',
 
   async function openIntake() {
     await page.getByRole('button', { name: '资料管理' }).click();
-    await dialog.getByLabel('切换知识库').selectOption('team-handbook');
+    await dialog.getByRole('combobox', { name: '切换知识库' }).click();
+    await page.getByRole('option', { name: '团队手册库' }).click();
     await openUpload();
   }
 
@@ -1452,7 +1454,8 @@ test('GitHub workbench captures a pinned original, publishes and isolates access
     ).toBe(204);
     await page.getByRole('button', { name: '资料管理' }).click();
     const dialog = page.getByRole('main', { name: '资料管理' });
-    await dialog.getByLabel('切换知识库').selectOption('team-handbook');
+    await dialog.getByRole('combobox', { name: '切换知识库' }).click();
+    await page.getByRole('option', { name: '团队手册库' }).click();
     await dialog.getByRole('button', { name: '来源更新' }).click();
     await dialog.getByRole('button', { name: '连接来源' }).click();
     const github = dialog.getByRole('region', { name: 'GitHub 接入' });
@@ -1476,6 +1479,8 @@ test('GitHub workbench captures a pinned original, publishes and isolates access
       .getByRole('button', { name: /policy\.md/ })
       .click();
     const file = dialog.getByRole('region', { name: '文件检查器' });
+    await file.getByRole('button', { name: '查看解析文本' }).click();
+    await expect(file.getByRole('region', { name: '解析文本' })).toContainText('B-41');
     const review = await file
       .getByRole('link', { name: '核对原件与解析结果' })
       .getAttribute('href');
@@ -1541,7 +1546,8 @@ test('Feishu workbench publishes Wiki and Drive after admin review and restores 
     ).toBe(204);
     await page.getByRole('button', { name: '资料管理' }).click();
     const dialog = page.getByRole('main', { name: '资料管理' });
-    await dialog.getByLabel('切换知识库').selectOption('team-handbook');
+    await dialog.getByRole('combobox', { name: '切换知识库' }).click();
+    await page.getByRole('option', { name: '团队手册库' }).click();
     const sourceList = dialog.getByRole('region', { name: '知识来源' });
     const feishu = dialog.getByRole('region', { name: '飞书接入' });
     async function connect(name: string, kind: 'wiki' | 'drive', root: string) {

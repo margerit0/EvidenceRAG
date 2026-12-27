@@ -60,6 +60,8 @@ export function Select({
   disabled,
   displayValue,
   side,
+  className,
+  contentClassName,
 }: {
   value: string;
   onChange: (value: string) => void;
@@ -68,6 +70,8 @@ export function Select({
   disabled?: boolean;
   displayValue?: string;
   side?: 'top' | 'bottom';
+  className?: string;
+  contentClassName?: string;
 }) {
   const [open, setOpen] = React.useState(false);
   const [present, setPresent] = React.useState(false);
@@ -119,7 +123,7 @@ export function Select({
     >
       <SelectPrimitive.Trigger
         ref={trigger}
-        className="select-trigger"
+        className={cn('select-trigger', className)}
         aria-label={label}
         style={{ pointerEvents: present ? 'auto' : undefined }}
         onPointerDown={(event) => {
@@ -155,7 +159,7 @@ export function Select({
           }}
         >
           <motion.div
-            className="select-content"
+            className={cn('select-content', contentClassName)}
             inert={!open}
             aria-hidden={!open || undefined}
             style={{ opacity: reveal, '--select-offset-progress': offset } as MotionStyle}

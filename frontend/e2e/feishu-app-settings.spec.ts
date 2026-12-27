@@ -195,7 +195,8 @@ test('late Feishu validation cannot populate a different library', async ({ page
   const state = await openSettings(page, { saveWait });
   await expect.poll(() => state.body()).toEqual({ app_secret: secret });
   await page.getByRole('button', { name: '返回资料库', exact: true }).click();
-  await page.getByLabel('切换知识库').selectOption('other');
+  await page.getByRole('combobox', { name: '切换知识库' }).click();
+  await page.getByRole('option', { name: '另一资料库' }).click();
   await page.getByRole('button', { name: '来源更新', exact: true }).click();
   await page.getByRole('button', { name: '连接来源', exact: true }).click();
   await page.getByText('连接飞书资料', { exact: true }).click();

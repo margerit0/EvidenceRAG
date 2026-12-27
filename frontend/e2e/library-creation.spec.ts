@@ -66,7 +66,7 @@ test('creating a library selects it and makes source configuration available', a
   await expect(state.dialog).toContainText('新知识库仅你可访问');
   await state.dialog.getByRole('button', { name: '创建知识库', exact: true }).click();
   await expect(state.dialog).not.toBeVisible();
-  await expect(page.getByLabel('切换知识库')).toHaveValue(created.id);
+  await expect(page.getByRole('combobox', { name: '切换知识库' })).toHaveText(created.name);
   await expect(page.getByRole('heading', { name: 'RagData', exact: true })).toBeVisible();
   await expect(page.getByRole('status')).toContainText('已创建 RagData，仅你可访问');
   expect(state.submissions).toHaveLength(1);
@@ -86,10 +86,12 @@ test('creation failure preserves the name and reuses its request when retried', 
   await state.dialog.getByRole('button', { name: '创建知识库', exact: true }).click();
   await expect(state.dialog.getByRole('alert')).toContainText('无法连接资料服务');
   await expect(state.dialog.getByLabel('知识库名称')).toHaveValue('RagData');
-  await expect(page.getByLabel('切换知识库')).toHaveValue(initial.id);
+  await expect(page.getByRole('combobox', { name: '切换知识库', includeHidden: true })).toHaveText(
+    initial.name,
+  );
   await state.dialog.getByRole('button', { name: '创建知识库', exact: true }).click();
   await expect(state.dialog).not.toBeVisible();
-  await expect(page.getByLabel('切换知识库')).toHaveValue(created.id);
+  await expect(page.getByRole('combobox', { name: '切换知识库' })).toHaveText(created.name);
   expect(state.submissions).toHaveLength(2);
   expect(state.submissions[0]).toEqual(state.submissions[1]);
 });
@@ -123,13 +125,13 @@ test('administrators without a readable library can still edit membership', asyn
   await dialog.getByRole('button', { name: '保存权限' }).click();
   await expect(dialog.getByRole('status')).toHaveText('权限已保存');
   await dialog.getByRole('button', { name: '关闭' }).click();
-  await expect(page.getByLabel('切换知识库')).toHaveValue(initial.id);
+  await expect(page.getByRole('combobox', { name: '切换知识库' })).toHaveText(initial.name);
 });
 
 test('an administrator can create the first accessible library', async ({ page }) => {
   const state = await openManagement(page, true);
   await state.dialog.getByRole('button', { name: '创建知识库', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'RagData', exact: true })).toBeVisible();
-  await expect(page.getByLabel('切换知识库')).toHaveValue(created.id);
+  await expect(page.getByRole('combobox', { name: '切换知识库' })).toHaveText(created.name);
   await expect(page.getByRole('button', { name: '上传资料', exact: true })).toBeEnabled();
 });

@@ -4,7 +4,9 @@ import {
   ArrowUp,
   ChevronRight,
   Clock3,
+  Download,
   ExternalLink,
+  FileText,
   FileWarning,
   Files,
   FolderUp,
@@ -1367,25 +1369,10 @@ export function DirectoryIngestion({
                     ))}
                   </ul>
                 )}
-                <div className="library-actions">
-                  {file.has_original && (
-                    <>
-                      <a
-                        className="text-link"
-                        href={filePath + '/review'}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                      >
-                        核对原件与解析结果 <ExternalLink size={14} />
-                      </a>
-                      <a className="text-link" href={filePath + '/original'}>
-                        下载原件
-                      </a>
-                    </>
-                  )}
+                <div className="library-actions library-file-actions">
                   {file.status === 'ready' && (
                     <Button
-                      variant="ghost"
+                      variant="outline"
                       size="sm"
                       disabled={unavailable}
                       onClick={() =>
@@ -1395,8 +1382,23 @@ export function DirectoryIngestion({
                         })
                       }
                     >
-                      查看解析文本
+                      <FileText size={14} aria-hidden="true" /> 查看解析文本
                     </Button>
+                  )}
+                  {file.has_original && (
+                    <>
+                      <a
+                        className="button button-ghost button-sm"
+                        href={filePath + '/review'}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                      >
+                        核对原件与解析结果 <ExternalLink size={14} aria-hidden="true" />
+                      </a>
+                      <a className="button button-ghost button-sm" href={filePath + '/original'}>
+                        <Download size={14} aria-hidden="true" /> 下载原件
+                      </a>
+                    </>
                   )}
                 </div>
                 {preview?.path === file.path && (

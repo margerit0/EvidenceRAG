@@ -264,7 +264,13 @@ test('late document responses cannot replace a new file or library selection', a
   const otherLate = delay('v2', 'upload:policy');
   await inventory.getByRole('button', { name: /制度.md/ }).click();
   await otherLate.requested;
-  await page.getByLabel('切换知识库').selectOption('other');
+  const libraryPicker = page.getByRole('combobox', { name: '切换知识库' });
+  await libraryPicker.press('Enter');
+  await expect(page.getByRole('option', { name: '合成资料库' })).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await expect(page.getByRole('option', { name: '另一资料库' })).toBeFocused();
+  await page.keyboard.press('Space');
+  await expect(libraryPicker).toContainText('另一资料库');
   await inventory.getByRole('button', { name: /其他.md/ }).click();
   await expect(inspector).toContainText('另一资料库的独立内容。');
   otherLate.release();

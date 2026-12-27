@@ -87,9 +87,6 @@
   min-width: 0;
   max-width: 100%;
 }
-.sl-library-title .library-actions select {
-  max-width: min(280px, 80vw);
-}
 .sl-release {
   padding: 4px 10px;
   background: var(--brand-soft);

@@ -222,7 +222,8 @@ test('M5 joint intake pilot recovers old originals and keeps isolation across re
     if (source === 'github' && round === 2) {
       await page.getByRole('button', { name: '资料管理' }).click();
       const dialog = page.getByRole('main', { name: '资料管理' });
-      await dialog.getByLabel('切换知识库').selectOption(library);
+      await dialog.getByRole('combobox', { name: '切换知识库' }).click();
+      await page.getByRole('option', { name: '团队手册库' }).click();
       await dialog.getByRole('button', { name: '来源更新' }).click();
       await dialog
         .getByRole('region', { name: 'GitHub 接入' })
