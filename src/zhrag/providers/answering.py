@@ -29,7 +29,17 @@ from zhrag.generation_progress import GenerationRetry, emit_generation_retry
 from zhrag.providers.chat import REASONING_EFFORTS, ChatClient, ChatConfig
 from zhrag.providers.http import MAX_RETRY_AFTER, RETRY_STATUS, Transport
 from zhrag.providers.model_identity import MODEL_IDENTITY_CONTRACT, model_names_match
-from zhrag.providers.streaming import STREAM_CONTRACT, STREAM_MAX_SECONDS, StreamingTransport
+from zhrag.providers.responses import (
+    RESPONSES_CONTRACT,
+    RESPONSES_REASONING_EFFORTS,
+    ResponsesClient,
+)
+from zhrag.providers.streaming import (
+    RESPONSES_STREAM_CONTRACT,
+    STREAM_CONTRACT,
+    STREAM_MAX_SECONDS,
+    StreamingTransport,
+)
 
 __all__ = ["MAX_RESPONSE_BYTES", "ChatAnswerGenerator"]
 
@@ -200,9 +210,21 @@ def _profile_fingerprint(
 ) -> str:
     canonical = json.dumps(
         {
-            "contract": "zhrag-chat-answer-v2",
+            "contract": "zhrag-responses-answer-v1"
+            if config.provider == "openai-responses"
+            else "zhrag-chat-answer-v2",
+            **(
+                {"provider_contract": RESPONSES_CONTRACT}
+                if config.provider == "openai-responses"
+                else {}
+            ),
             "endpoint": config.endpoint,
             "model": config.model,
+            **(
+                {"response_model": config.response_model}
+                if config.response_model is not None
+                else {}
+            ),
             "model_identity_contract": MODEL_IDENTITY_CONTRACT,
             "max_output_tokens": max_output_tokens,
             "timeout_seconds": timeout_seconds,
@@ -215,7 +237,12 @@ def _profile_fingerprint(
             "transport_retry_contract": TRANSPORT_RETRY_CONTRACT,
             "transport_contract": transport_contract,
             **(
-                {"stream_contract": STREAM_CONTRACT, "stream_max_seconds": STREAM_MAX_SECONDS}
+                {
+                    "stream_contract": RESPONSES_STREAM_CONTRACT
+                    if config.provider == "openai-responses"
+                    else STREAM_CONTRACT,
+                    "stream_max_seconds": STREAM_MAX_SECONDS,
+                }
                 if stream
                 else {}
             ),
@@ -269,7 +296,12 @@ class ChatAnswerGenerator:
         ):
             raise ValueError("max_response_bytes must be a positive integer")
 
-        if self.reasoning_effort is not None and self.reasoning_effort not in REASONING_EFFORTS:
+        allowed = (
+            RESPONSES_REASONING_EFFORTS
+            if self.config.provider == "openai-responses"
+            else REASONING_EFFORTS
+        )
+        if self.reasoning_effort is not None and self.reasoning_effort not in allowed:
             raise ValueError("invalid reasoning_effort")
         if self.timeout_seconds > 300:
             raise ValueError("timeout_seconds must not exceed 300")
@@ -294,7 +326,12 @@ class ChatAnswerGenerator:
         if self.transport is not None:
             return self.transport
         if self.stream:
-            return StreamingTransport(self.timeout_seconds, self.max_response_bytes)
+            return StreamingTransport(
+                self.timeout_seconds,
+                self.max_response_bytes,
+                provider=self.config.provider,
+                response_model=self.config.response_model,
+            )
 
         def transport(request: urllib.request.Request) -> bytes:
             return _bounded_urlopen(
@@ -348,7 +385,8 @@ class ChatAnswerGenerator:
 
     def generate(self, system: str, user: str) -> str:
         """Return provider text or one fixed, privacy-safe generation error."""
-        client = ChatClient(
+        client_type = ResponsesClient if self.config.provider == "openai-responses" else ChatClient
+        client = client_type(
             self.config,
             reasoning_effort=self.reasoning_effort,
             # Transport owns the linear schedule; do not multiply it by batch retries.
@@ -370,6 +408,6 @@ class ChatAnswerGenerator:
             code = "generation_timeout" if _is_timeout(exc) else "generation_failed"
             raise GenerationError(code) from None
 
-        if not model_names_match(self.config.model, reply.model):
+        if not model_names_match(self.config.response_model or self.config.model, reply.model):
             raise GenerationError("generation_failed")
         return reply.content

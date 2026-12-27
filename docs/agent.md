@@ -20,13 +20,15 @@ uv run --extra service --extra milvus --with milvus-lite==3.2.0 python scripts/s
 `--enable-generation`。`--enable-agent` 不能与仅支持限定查询的 `--query-cache` 同用。
 这些启动参数不是 Agent 真实效果验收记录。
 
-实验性 `--generation-stream` 默认关闭，服务和对照 CLI 均支持。开启后，chat 请求使用
+实验性 `--generation-stream` 默认关闭，服务和对照 CLI 均支持。开启后，Chat Completions 请求使用
 供应商 SSE，程序收齐正文、匹配模型标识及 `stop` / `[DONE]` 后才解析和执行动作；
 错误事件、截断、模型不符或结构异常均不发布部分结果。它不改变网页响应方式。
 流式合同进入生成器和 Agent 指纹；关闭时保持原非流式请求、指纹与重试行为。
 
 模型名校验在流式和非流式生成中统一只忽略 ASCII 字母大小写。版本、命名空间、标点、
-空格及非字符串仍不能混用，不自动删除前缀或映射其他模型。请求保留配置中的原拼写，
+空格及非字符串仍不能混用，不自动删除前缀或映射其他模型。供应商为同一模型返回不同
+标识时，可在目录显式配置 `response_model`；校验只接受该标识，指纹同时绑定请求与返回
+标识。请求保留配置中的原拼写，
 流式组装保留首次返回的模型名，并继续校验后续帧。身份校验合同
 `ascii-case-insensitive-v1` 纳入两种生成器指纹，流式合同升级为 `chat-sse-direct-v2`，
 因此本次升级后的指纹与旧版不同。`stop` / `[DONE]`、截断及响应大小校验保持有效。
@@ -46,6 +48,29 @@ LLM 地址和密钥的模型。`GET /api/capabilities` 的 `agent_models` 返回
 切换或回退；最终结果的 `model` 与 `agent_profile` 标明选定的配置。
 `GET /api/capabilities` 增加 `agent_enabled` 与 `agent_profile`。
 原 `/api/search` 与 `/api/ask` 分别保留独立检索、单轮问答语义。
+
+需要独立供应商时，在本地 `.env` 的 `ATLAS_MODEL_CATALOG` 中追加候选。密钥通过
+`key_env` 引用同一文件的环境变量，不能直接写入目录；例如先配置自己的
+`CAFECODE_API_KEY`，再添加以下一行（地址无需反斜杠转义）：
+
+```dotenv
+ATLAS_MODEL_CATALOG='[{"model":"deepseek-v4.1-flash-1017","provider":"openai-responses","base_url":"https://www.cafeshop.ai/v1","key_env":"CAFECODE_API_KEY","max_tokens":null,"reasoning_effort":"xhigh","response_model":"deepseek-v4-1-flash-1017"}]'
+```
+
+目录按顺序加入默认模型和命令行候选之后，支持 `openai-chat-completions` 与
+`openai-responses`。省略 `max_tokens` / `reasoning_effort` 时继承启动参数，显式
+`null` 时省略对应请求字段。Chat Completions 推理强度仍为 minimal / low / medium /
+high；Responses 另支持 none 与 xhigh。目录无效、缺少引用的密钥或模型 ID 冲突时
+启动失败，不调用供应商，不回显配置值。
+
+CafeCode 本机连通性检查中返回 `deepseek-v4-1-flash-1017`，因此示例明确绑定该返回
+标识；请求与工作台 ID 仍为 `deepseek-v4.1-flash-1017`。其他供应商应按实际合同配置，
+不依赖模糊名称归一化。
+
+Responses 发送 `store: false`，使用 `/v1/responses`；开启流式时必须收到包含完整
+助手输出的 `response.completed` 后才解析动作。未完成、只含推理、拒绝或供应商工具
+调用均返回既有生成错误，预算、取消与重试保持原规则。新增目录只影响调查候选，
+单轮问答继续使用 `LLM_*` 默认配置。修改 `.env` 后需要重启后端。
 
 响应包含：
 

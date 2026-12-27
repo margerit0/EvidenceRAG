@@ -21,7 +21,7 @@ from contextlib import ExitStack
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from threading import Lock
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 from psycopg import Error as DatabaseError
 
@@ -52,6 +52,9 @@ from zhrag.service.access import LibraryRuntime, SharedService
 from zhrag.service.app import ServiceInfo, create_app
 from zhrag.service.observability import profile_fingerprint
 from zhrag.store import MilvusConfig, MilvusStore
+
+if TYPE_CHECKING:
+    from zhrag.providers.model_catalog import AgentModelCandidate
 
 ROOT = Path(__file__).resolve().parent.parent
 ARTIFACTS = ROOT / "indexes" / "tidb"
@@ -290,6 +293,7 @@ def _build_agent(
     *,
     index_identity: str,
     model: str | None = None,
+    candidate: AgentModelCandidate | None = None,
 ) -> DocumentAgent | None:
     if not args.enable_agent:
         return None
@@ -329,10 +333,14 @@ def _build_agent(
     return DocumentAgent(
         retriever,
         ChatAnswerGenerator(
-            ChatConfig.from_env(load_env(args.env), model=model),
-            max_output_tokens=args.generation_max_tokens,
+            candidate.config if candidate else ChatConfig.from_env(load_env(args.env), model=model),
+            max_output_tokens=candidate.max_output_tokens
+            if candidate
+            else args.generation_max_tokens,
             timeout_seconds=min(args.generation_timeout, args.agent_max_seconds),
-            reasoning_effort=args.generation_reasoning_effort,
+            reasoning_effort=candidate.reasoning_effort
+            if candidate
+            else args.generation_reasoning_effort,
             # Defaults to one attempt; optional retries are explicit and fingerprinted.
             max_retries=args.agent_generation_retries,
             stream=args.generation_stream,
@@ -360,16 +368,29 @@ def _build_agent_models(
     _agent_settings(args)
     from zhrag.providers.chat import ChatConfig  # noqa: PLC0415
     from zhrag.providers.embedding import load_env  # noqa: PLC0415
+    from zhrag.providers.model_catalog import load_model_catalog  # noqa: PLC0415
 
-    config = ChatConfig.from_env(load_env(args.env))
+    env = load_env(args.env)
+    config = ChatConfig.from_env(env)
+    catalog = load_model_catalog(
+        env,
+        default_max_output_tokens=args.generation_max_tokens,
+        default_reasoning_effort=args.generation_reasoning_effort,
+    )
     models = dict.fromkeys([config.model, *args.agent_models])
     if any(not name.strip() or name != name.strip() or len(name) > 120 for name in models):
         raise ValueError("agent-model must be a nonempty model ID of at most 120 characters")
+    if any(candidate.config.model in models for candidate in catalog):
+        raise ValueError("ATLAS_MODEL_CATALOG model ID conflicts with an existing agent model")
     result = {}
     for name in models:
         agent = _build_agent(args, retriever, index_identity=index_identity, model=name)
         assert agent is not None
         result[name] = agent
+    for candidate in catalog:
+        agent = _build_agent(args, retriever, index_identity=index_identity, candidate=candidate)
+        assert agent is not None
+        result[candidate.config.model] = agent
     return result
 
 

@@ -4,6 +4,7 @@ import { demoScript } from '../src/lib/demo';
 const models = [
   { id: 'deepseek-v4.1-flash', name: 'DeepSeek V4.1 Flash' },
   { id: 'z-ai/glm-5.3', name: 'GLM 5.3' },
+  { id: 'deepseek-v4.1-flash-1017', name: 'DeepSeek V4.1 Flash 1017' },
 ];
 
 for (const width of [1440, 390]) {
@@ -143,4 +144,39 @@ test('unavailable saved model falls back to advertised default without submittin
   await page.getByRole('option', { name: '连接服务', exact: true }).click();
   await expect(page.getByRole('combobox', { name: '调查模型' })).toContainText('DeepSeek');
   expect(posts).toEqual([]);
+});
+
+test('catalog candidate submits its public model ID and displays its name', async ({ page }) => {
+  await page.route('**/api/**', (route) => route.abort());
+  await page.route('**/api/capabilities', (route) =>
+    route.fulfill({
+      json: {
+        agent_enabled: true,
+        agent_profile: 'default',
+        agent_streaming: true,
+        agent_models: models,
+        default_agent_model: models[0].id,
+      },
+    }),
+  );
+  const requests: string[] = [];
+  await page.route('**/api/investigate/stream', (route) => {
+    const model = route.request().postDataJSON().model as string;
+    requests.push(model);
+    const result = demoScript('answered', 'synthetic-catalog').result;
+    return route.fulfill({
+      contentType: 'text/event-stream',
+      body: `event: result\ndata: ${JSON.stringify({ run_id: 'synthetic-catalog', response: { ...result, model, agent_profile: 'catalog-profile' } })}\n\n`,
+    });
+  });
+  await page.goto('/workbench/');
+  await page.getByRole('combobox', { name: '运行模式' }).click();
+  await page.getByRole('option', { name: '连接服务', exact: true }).click();
+  await page.getByRole('combobox', { name: '调查模型' }).click();
+  await page.getByRole('option', { name: models[2].name, exact: true }).click();
+  await page.getByRole('textbox', { name: '调查问题' }).fill('合成目录模型调查');
+  await page.getByRole('button', { name: '开始调查', exact: true }).click();
+  await expect(page.locator('.answer-status')).toContainText('已生成答案');
+  await expect(page.locator('.data-tag')).toContainText(models[2].name);
+  expect(requests).toEqual([models[2].id]);
 });

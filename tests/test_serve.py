@@ -12,6 +12,7 @@ from types import ModuleType
 from typing import Any, cast
 
 import pytest
+from fastapi.testclient import TestClient
 
 from conftest import TEST_LIBRARY
 from test_service import FakeRetriever
@@ -38,6 +39,88 @@ def load_script() -> ModuleType:
 
 
 serve = load_script()
+
+
+def test_catalog_adds_independent_responses_model_and_keeps_default(tmp_path: Path) -> None:
+    fake = FakeRetriever()
+    env = tmp_path / ".env"
+    write_text(
+        env,
+        "LLM_API_KEY=default-key\nLLM_BASE_URL=https://default.invalid\nLLM_MODEL_NAME=first\n"
+        "SYNTHETIC_API_KEY=other-key\nATLAS_MODEL_CATALOG='"
+        + json.dumps(
+            [
+                {
+                    "model": "deepseek-v4.1-flash-1017",
+                    "provider": "openai-responses",
+                    "base_url": "https://other.invalid/v1",
+                    "key_env": "SYNTHETIC_API_KEY",
+                    "max_tokens": None,
+                    "reasoning_effort": "xhigh",
+                    "response_model": "deepseek-v4-1-flash-1017",
+                }
+            ]
+        )
+        + "'\n",
+    )
+    args = serve._parse_args(
+        ["--enable-agent", "--env", str(env), "--agent-model", "second", "--generation-stream"]
+    )
+    choices = serve._build_agent_models(args, fake, index_identity="test")
+    assert list(choices) == ["first", "second", "deepseek-v4.1-flash-1017"]
+    default = choices["first"].generator
+    assert default.config.api_key == "default-key"
+    assert default.config.endpoint == "https://default.invalid/v1/chat/completions"
+    assert default.max_output_tokens == 2048 and default.reasoning_effort is None
+    other = choices["deepseek-v4.1-flash-1017"].generator
+    assert other.config.api_key == "other-key"
+    assert other.config.endpoint == "https://other.invalid/v1/responses"
+    assert other.config.provider == "openai-responses"
+    assert other.max_output_tokens is None and other.reasoning_effort == "xhigh"
+    assert other.stream is True and other.transport is None
+    assert all(agent.retriever is fake for agent in choices.values())
+    with TestClient(serve.create_app(fake, agent=choices["first"], agent_models=choices)) as client:
+        caps = client.get("/api/capabilities").json()
+    assert caps["default_agent_model"] == "first"
+    assert caps["agent_models"][-1] == {
+        "id": "deepseek-v4.1-flash-1017",
+        "name": "DeepSeek V4.1 Flash 1017",
+    }
+    assert "other-key" not in json.dumps(caps)
+    assert "default-key" not in json.dumps(caps)
+
+
+def test_catalog_id_conflict_fails_before_agent_composition(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env = tmp_path / ".env"
+    write_text(
+        env,
+        "LLM_API_KEY=default-key\nLLM_BASE_URL=https://default.invalid\nLLM_MODEL_NAME=first\n"
+        "ATLAS_MODEL_CATALOG="
+        + json.dumps(
+            [
+                {
+                    "model": "first",
+                    "provider": "openai-responses",
+                    "base_url": "https://other.invalid/v1",
+                    "key_env": "LLM_API_KEY",
+                }
+            ]
+        )
+        + "\n",
+    )
+
+    def forbidden(*_args: Any, **_kwargs: Any) -> None:
+        raise AssertionError("invalid catalog must fail before composing agents")
+
+    monkeypatch.setattr(serve, "_build_agent", forbidden)
+    with pytest.raises(ValueError, match="conflicts"):
+        serve._build_agent_models(
+            serve._parse_args(["--enable-agent", "--env", str(env)]),
+            FakeRetriever(),
+            index_identity="test",
+        )
 
 
 def test_model_choices_are_explicit_and_keep_default_credentials(tmp_path: Path) -> None:
