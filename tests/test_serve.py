@@ -22,7 +22,9 @@ from zhrag.investigation_store import InvestigationStore
 from zhrag.io_utils import write_json, write_jsonl, write_text
 from zhrag.lexical import build_sparse_index, write_sparse_index
 from zhrag.providers.direct import DIRECT_CONTRACT, DirectTransport
+from zhrag.service.access import LibraryRuntime
 from zhrag.service.app import _AdmissionGate
+from zhrag.service.investigation_scope import LibraryRetriever, all_library_profile
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "scripts" / "serve.py"
@@ -39,6 +41,50 @@ def load_script() -> ModuleType:
 
 
 serve = load_script()
+
+
+@pytest.mark.parametrize("no_rerank", [False, True])
+def test_siliconflow_clients_reuse_index_and_embedding_contract(tmp_path, no_rerank):
+    env = tmp_path / "synthetic.env"
+    write_text(
+        env,
+        "LLM_API_KEY=synthetic\nLLM_BASE_URL=https://chat.invalid\nLLM_MODEL_NAME=chat\n"
+        "Embedding_API_KEY=synthetic\nEmbedding_BASE_URL=https://embed.invalid\n"
+        f"Embedding_MODEL_NAME={serve.EMBEDDING_MODEL}\n"
+        "ReRank_API_KEY=synthetic\nReRank_BASE_URL=https://rerank.invalid\n"
+        "ReRank_MODEL_NAME=default-reranker\nSILICONFLOW_API_KEY=synthetic-siliconflow\n",
+    )
+    args = serve._parse_args(
+        ["--enable-agent", "--env", str(env), *(["--no-rerank"] if no_rerank else [])]
+    )
+    retriever, _ = serve._build_retriever(args, state=None, index=None, store=FakeStore())
+    agent = serve._build_agent(args, retriever, index_identity="synthetic-index")
+    configure = serve._investigation_providers(args)["siliconflow"]
+    profile = all_library_profile(
+        {"library": LibraryRuntime(retriever, "synthetic-index", {"chat": agent})}
+    )
+    selected = configure(agent)
+    scoped = configure(profile.models["chat"]).retriever
+    assert isinstance(scoped, LibraryRetriever)
+    for candidate in (selected.retriever, scoped.retrievers["library"]):
+        assert candidate.store is retriever.store
+        assert candidate.sparse_encoder is retriever.sparse_encoder
+        assert candidate.settings is retriever.settings
+        dense = candidate.dense_encoder
+        assert (dense.prompt, dense.dimensions) == (retriever.dense_encoder.prompt, 4096)
+        assert dense.client.config.model == serve.EMBEDDING_MODEL
+        assert dense.client.config.url == "https://api.siliconflow.cn/v1/embeddings"
+        assert dense.client.config.key == "synthetic-siliconflow"
+        if no_rerank:
+            assert candidate.reranker is retriever.reranker
+        else:
+            assert candidate.reranker.instruction == retriever.reranker.instruction
+            assert candidate.reranker.client.http.url == "https://api.siliconflow.cn/v1/rerank"
+            assert candidate.reranker.client.http.key == "synthetic-siliconflow"
+            assert candidate.reranker.client.config.model == "Qwen/Qwen3-Reranker-8B"
+    assert selected.generator is agent.generator
+    assert selected.profile_fingerprint != agent.profile_fingerprint
+    assert selected.profile_fingerprint == configure(agent).profile_fingerprint
 
 
 def test_catalog_adds_independent_responses_model_and_keeps_default(tmp_path: Path) -> None:

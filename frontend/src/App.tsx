@@ -319,6 +319,7 @@ function Workbench({
       return '';
     }
   });
+  const [retrievalProvider, setRetrievalProvider] = useState('default');
   const [scenario, setScenario] = useState<ScenarioId>('answered');
   const [query, setQuery] = useState<string>(shared ? '' : scenarios[0].question);
   const [investigationSource, setInvestigationSource] = useState<InvestigationSource>();
@@ -346,7 +347,14 @@ function Workbench({
   const [createError, setCreateError] = useState('');
   const [pendingControls, setPendingControls] = useState(0);
   const createRequest = useRef<
-    { query: string; model?: string; sourceKey?: string; id: string } | undefined
+    | {
+        query: string;
+        model?: string;
+        sourceKey?: string;
+        retrievalProvider?: string;
+        id: string;
+      }
+    | undefined
   >(undefined);
   const formRef = useRef<HTMLFormElement>(null);
   const timelineRef = useRef<HTMLDivElement>(null);
@@ -360,6 +368,8 @@ function Workbench({
       (current.demo || mode === 'live') &&
       ['running', 'queued', 'resuming', 'pausing', 'cancelling'].includes(current.state));
   const selectedModel = caps?.agent_models.find((option) => option.id === model);
+  const providers = caps?.agent_retrieval_providers ?? [];
+  const selectedProvider = providers.find((option) => option.id === retrievalProvider);
   const modelReady = !caps?.agent_models.length || !!selectedModel;
   const calls = invocations(current?.progress ?? []);
   const latest = calls.at(-1);
@@ -579,11 +589,13 @@ function Workbench({
       if (
         createRequest.current?.query !== question ||
         createRequest.current?.model !== selectedModel?.id ||
+        createRequest.current?.retrievalProvider !== selectedProvider?.id ||
         createRequest.current?.sourceKey !== sourceKey
       )
         createRequest.current = {
           query: question,
           model: selectedModel?.id,
+          retrievalProvider: selectedProvider?.id,
           sourceKey,
           id: crypto.randomUUID(),
         };
@@ -597,6 +609,7 @@ function Workbench({
           controller.signal,
           libraryId,
           sourceKey,
+          selectedProvider?.id,
         );
         if (controller.signal.aborted) return;
         acceptPersistent(persistentRun(saved));
@@ -652,7 +665,15 @@ function Workbench({
       };
       const result = demo
         ? await playDemo(scenario, id, abort.signal, receive)
-        : await investigate(run.query, streaming, abort.signal, receive, run.model, libraryId);
+        : await investigate(
+            run.query,
+            streaming,
+            abort.signal,
+            receive,
+            run.model,
+            libraryId,
+            selectedProvider?.id,
+          );
       if (abort.signal.aborted) return;
       setAnswerEntering(true);
       update(id, (row) => ({
@@ -828,22 +849,38 @@ function Workbench({
       onAccessLost={shared.onAccessLost}
     />
   );
-  const modelControl = mode === 'live' && !!caps?.agent_models.length && (
+  const modelControl = mode === 'live' && (!!caps?.agent_models.length || !!providers.length) && (
     <div className="model-control">
-      <Select
-        label="调查模型"
-        value={model}
-        displayValue={
-          selectedModel?.name === 'DeepSeek V4.1 Flash' ? 'DeepSeek' : selectedModel?.name
-        }
-        side="top"
-        onChange={setModel}
-        disabled={busy || answerEntering || connection !== 'ready'}
-        options={caps.agent_models.map((option) => ({
-          value: option.id,
-          label: option.name,
-        }))}
-      />
+      {!!caps?.agent_models.length && (
+        <Select
+          label="调查模型"
+          value={model}
+          displayValue={
+            selectedModel?.name === 'DeepSeek V4.1 Flash' ? 'DeepSeek' : selectedModel?.name
+          }
+          side="top"
+          onChange={setModel}
+          disabled={busy || answerEntering || connection !== 'ready'}
+          options={caps.agent_models.map((option) => ({
+            value: option.id,
+            label: option.name,
+          }))}
+        />
+      )}
+      {!!providers.length && (
+        <Select
+          label="Embedding 和 Rerank 供应商"
+          value={selectedProvider?.id ?? 'default'}
+          displayValue={`检索 · ${selectedProvider?.name ?? '默认'}`}
+          side="top"
+          onChange={setRetrievalProvider}
+          disabled={busy || answerEntering || connection !== 'ready'}
+          options={[
+            { value: 'default', label: '默认（.env）' },
+            ...providers.map((option) => ({ value: option.id, label: option.name })),
+          ]}
+        />
+      )}
     </div>
   );
   const cannotStart =
@@ -1330,9 +1367,7 @@ function Workbench({
                             }
                           }}
                         />
-                        <div
-                          className={`composer-actions ${mode === 'live' && caps?.agent_models.length ? 'has-model' : ''}`}
-                        >
+                        <div className={`composer-actions ${modelControl ? 'has-model' : ''}`}>
                           <span className={`input-hint ${query.length > 1800 ? 'is-count' : ''}`}>
                             {query.length > 1800 ? `${query.length}/2000` : '⌘ / Ctrl + Enter'}
                           </span>

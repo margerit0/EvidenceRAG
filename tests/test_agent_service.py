@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import threading
+from dataclasses import replace
 from typing import Any, cast
 
 import httpx
@@ -45,6 +46,33 @@ def test_http_answer_sources_events_and_optional_capability() -> None:
     assert body["usage"]["model_calls"] == 3
     assert body["agent_profile"] == capabilities["agent_profile"]
     assert body["events"][-1]["outcome"] == "answered"
+
+
+@pytest.mark.parametrize("route", ["/api/investigate", "/api/investigate/stream"])
+def test_request_investigation_uses_only_the_selected_provider(route: str) -> None:
+    default, selected = FakeRetriever(), FakeRetriever()
+    agent = DocumentAgent(default, ScriptedGenerator(SEARCH, ABSTAIN, SEARCH, ABSTAIN), "default")
+    client = TestClient(
+        create_app(
+            cast(Any, default),
+            agent=agent,
+            retrieval_providers={
+                "siliconflow": lambda current: replace(
+                    current, retriever=selected, retrieval_identity="siliconflow"
+                )
+            },
+        )
+    )
+    assert client.get("/api/capabilities").json()["agent_retrieval_providers"] == [
+        {"id": "siliconflow", "name": "硅基流动"}
+    ]
+    invalid = client.post(route, json={"query": "q", "retrieval_provider": "unknown"})
+    assert invalid.status_code == 422 and invalid.json()["code"] == "invalid_retrieval_provider"
+    assert not default.queries and not selected.queries
+    assert client.post(route, json={"query": "q", "retrieval_provider": "siliconflow"}).is_success
+    assert selected.queries and not default.queries
+    assert client.post(route, json={"query": "q"}).is_success
+    assert len(selected.queries) == len(default.queries) == 1
 
 
 def test_http_failure_preserves_evidence_and_releases_admission() -> None:

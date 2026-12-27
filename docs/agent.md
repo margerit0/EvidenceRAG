@@ -44,10 +44,21 @@ uv run --extra service --extra milvus --with milvus-lite==3.2.0 python scripts/s
 默认模型来自 `LLM_MODEL_NAME`，启动时通过可重复的 `--agent-model` 添加共用当前
 LLM 地址和密钥的模型。`GET /api/capabilities` 的 `agent_models` 返回模型 ID／显示名称，
 `default_agent_model` 返回默认 ID，均不包含密钥。未知模型在调用依赖之前返回
-422 / `invalid_model`。一次请求固定一个 Agent，所有模型共用检索器与并发预算，不自动
-切换或回退；最终结果的 `model` 与 `agent_profile` 标明选定的配置。
+422 / `invalid_model`。一次请求固定一个 Agent，所有模型共用并发预算。最终结果的
+`model` 与 `agent_profile` 标明选定的配置。
 `GET /api/capabilities` 增加 `agent_enabled` 与 `agent_profile`。
 原 `/api/search` 与 `/api/ask` 分别保留独立检索、单轮问答语义。
+
+调查输入框的模型旁可选择 embedding 和 rerank 供应商。「默认（.env）」沿用
+`Embedding_*` 和 `ReRank_*`。在服务端 `.env` 设置 `SILICONFLOW_API_KEY` 并重启后，
+下拉菜单会显示「硅基流动」。该选项使用相同的 Qwen3 Embedding 8B 和 4096 维向量查询
+已发布索引，并在启用重排时用 Qwen3 Reranker 8B 对候选段落打分。
+选择后，查询和用于重排的候选段落会发送给硅基流动。
+
+`agent_retrieval_providers` 公布已配置的可选供应商 ID 和名称。
+`/api/investigate`、`/api/investigate/stream` 和 `/api/investigations` 接受可选的
+`retrieval_provider`。设为 `siliconflow` 可选择硅基流动，省略时使用默认配置。
+持久调查在创建时固定供应商，暂停恢复和补充信息沿用原选择。
 
 需要独立供应商时，在本地 `.env` 的 `ATLAS_MODEL_CATALOG` 中追加候选。密钥通过
 `key_env` 引用同一文件的环境变量，不能直接写入目录；例如先配置自己的

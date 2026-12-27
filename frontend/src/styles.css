@@ -307,6 +307,9 @@ main {
   min-width: 127px;
 }
 .model-control {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
   margin-left: auto;
   min-width: 0;
 }

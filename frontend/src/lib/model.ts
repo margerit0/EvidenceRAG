@@ -94,6 +94,9 @@ export const capabilitiesSchema = z.object({
   agent_streaming: z.boolean().default(false),
   agent_persistence: z.boolean().default(false),
   agent_models: z.array(z.object({ id: z.string().min(1), name: z.string().min(1) })).default([]),
+  agent_retrieval_providers: z
+    .array(z.object({ id: z.string().min(1), name: z.string().min(1) }))
+    .default([]),
   default_agent_model: z.string().nullable().default(null),
 });
 export type Result = z.infer<typeof resultSchema>;

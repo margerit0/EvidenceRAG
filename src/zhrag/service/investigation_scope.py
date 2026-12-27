@@ -3,14 +3,14 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import replace
 
 from zhrag.access_control import check_access
 from zhrag.identity import Principal
 from zhrag.investigation_executor import InvestigationProfile
 from zhrag.investigation_store import RunConflict, fingerprint, json_text
-from zhrag.retrieval.online import OnlineRetrievalResult, RankedPassage
+from zhrag.retrieval.online import OnlineRetrievalResult, OnlineRetriever, RankedPassage
 from zhrag.service.access import LibraryRuntime, SharedService
 
 PREFIX = "all-libraries:"
@@ -30,20 +30,29 @@ def select_all(shared: SharedService, actor: Principal) -> dict[str, LibraryRunt
 
 
 class LibraryRetriever:
-    def __init__(self, libraries: Mapping[str, LibraryRuntime]):
+    def __init__(
+        self,
+        libraries: Mapping[str, LibraryRuntime],
+        *,
+        configure: Callable[[OnlineRetriever], OnlineRetriever] | None = None,
+    ):
         self.libraries = dict(sorted(libraries.items()))
+        self.retrievers = {
+            key: configure(item.retriever) if configure else item.retriever
+            for key, item in self.libraries.items()
+        }
 
     def retrieve(self, query: str) -> OnlineRetrievalResult:
         results = []
         candidates: list[tuple[str, RankedPassage]] = []
         profiles = {
-            (item.retriever.settings.rerank_enabled, item.retriever.settings.rerank_profile)
-            for item in self.libraries.values()
+            (item.settings.rerank_enabled, item.settings.rerank_profile)
+            for item in self.retrievers.values()
         }
         compare_scores = len(profiles) == 1 and next(iter(profiles))[0]
         for library_id, runtime in self.libraries.items():
             check_access()
-            result = runtime.retriever.retrieve(query)
+            result = self.retrievers[library_id].retrieve(query)
             results.append(result)
             for row in result.passages:
                 passage = row.passage
@@ -74,9 +83,7 @@ class LibraryRetriever:
             )
         )
         # Keep each library's best candidate so one library cannot hide all others.
-        limit = max(
-            len(self.libraries), next(iter(self.libraries.values())).retriever.settings.output_limit
-        )
+        limit = max(len(self.libraries), next(iter(self.retrievers.values())).settings.output_limit)
         best: dict[str, RankedPassage] = {}
         for library_id, row in candidates:
             best.setdefault(library_id, row)

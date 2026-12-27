@@ -6,6 +6,7 @@ without repeating the external call. Uncommitted call outcomes are never retried
 
 from __future__ import annotations
 
+import json
 import threading
 import time
 import uuid
@@ -25,6 +26,8 @@ from zhrag.generation_progress import GenerationRetry, observe_generation_retrie
 from zhrag.identity import Principal
 from zhrag.investigation_store import InvestigationStore, LeaseLost, RunConflict
 from zhrag.tokens import estimate_tokens
+
+type RetrievalProvider = Callable[[DocumentAgent], DocumentAgent]
 
 
 class Admission(Protocol):
@@ -351,10 +354,12 @@ class InvestigationExecutor:
         *,
         historical_profile: Callable[[str, str | None, str], InvestigationProfile] | None = None,
         library_ids: Container[str] | None = None,
+        retrieval_providers: Mapping[str, RetrievalProvider] | None = None,
     ):
         self.store, self.profiles, self.admission = store, dict(profiles), admission
         self.historical_profile = historical_profile
         self.library_ids = library_ids
+        self.retrieval_providers = dict(retrieval_providers or {})
         self.owner = uuid.uuid4().hex
         self.stop = threading.Event()
         self.lock = threading.Lock()
@@ -419,8 +424,8 @@ class InvestigationExecutor:
             if not self.admission.try_acquire():
                 break
             run_id = row["id"]
-            agent = profile.models.get(row["model"])
             try:
+                agent = self._saved_agent(profile, row)
                 epoch = self.store.claim(
                     run_id, self.owner, agent.profile_fingerprint if agent else "", profile.snapshot
                 )
@@ -514,13 +519,23 @@ class InvestigationExecutor:
         profile = self.historical_profile(
             saved["library_id"], saved["library_release"], saved["snapshot"]
         )
-        agent = profile.models.get(saved["model"])
+        agent = self._saved_agent(profile, saved)
         if (
             not agent
             or profile.snapshot != saved["snapshot"]
             or agent.profile_fingerprint != saved["profile"]
         ):
             raise RunConflict("snapshot_or_model_mismatch")
+
+    def _saved_agent(
+        self, profile: InvestigationProfile, row: dict[str, Any]
+    ) -> DocumentAgent | None:
+        agent = profile.models.get(row["model"])
+        provider = json.loads(row["request"]).get("retrieval_provider")
+        if provider is None or agent is None:
+            return agent
+        configure = self.retrieval_providers.get(provider)
+        return configure(agent) if configure else None
 
     def create(
         self,
@@ -534,6 +549,7 @@ class InvestigationExecutor:
         audit_id: str | None = None,
         selected: InvestigationProfile | None = None,
         source_key: str | None = None,
+        retrieval_provider: str | None = None,
     ) -> str:
         profile = selected or self.profiles.get(library_id)
         if profile is None:
@@ -541,6 +557,11 @@ class InvestigationExecutor:
         agent = profile.models.get(model)
         if agent is None:
             raise RunConflict("invalid_model", 422)
+        if retrieval_provider is not None:
+            configure = self.retrieval_providers.get(retrieval_provider)
+            if configure is None:
+                raise RunConflict("invalid_retrieval_provider", 422)
+            agent = configure(agent)
         return self.store.create(
             key,
             query,
@@ -557,4 +578,5 @@ class InvestigationExecutor:
             library_release=profile.version,
             check_release=self.historical_profile is not None,
             libraries=profile.libraries,
+            retrieval_provider=retrieval_provider,
         )

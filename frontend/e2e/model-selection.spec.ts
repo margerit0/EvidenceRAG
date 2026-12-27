@@ -7,6 +7,57 @@ const models = [
   { id: 'deepseek-v4.1-flash-1017', name: 'DeepSeek V4.1 Flash 1017' },
 ];
 
+for (const appearance of ['glacier', 'shanlan']) {
+  test(`retrieval provider is selected next to the model (${appearance})`, async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.addInitScript((appearance) => {
+      localStorage.setItem('zhrag-appearance', appearance);
+      localStorage.setItem('zhrag-run-mode', 'live');
+    }, appearance);
+    await page.route('**/api/capabilities', (route) =>
+      route.fulfill({
+        json: {
+          agent_enabled: true,
+          agent_profile: 'synthetic',
+          agent_models: models,
+          default_agent_model: models[0].id,
+          agent_retrieval_providers: [{ id: 'siliconflow', name: '硅基流动' }],
+          agent_persistence: appearance === 'shanlan',
+        },
+      }),
+    );
+    const path = appearance === 'shanlan' ? '/api/investigations' : '/api/investigate';
+    await page.route(`**${path}`, (route) =>
+      route.fulfill({
+        status: route.request().method() === 'GET' ? 200 : 503,
+        json: { runs: [] },
+      }),
+    );
+    await page.goto('/workbench/');
+    const model = page.getByRole('combobox', { name: '调查模型' });
+    const provider = page.getByRole('combobox', { name: 'Embedding 和 Rerank 供应商' });
+    await expect(model).toBeVisible();
+    await expect(provider).toContainText('检索 · 默认');
+    await provider.click();
+    await expect(page.getByRole('option', { name: '默认（.env）' })).toBeVisible();
+    await page.getByRole('option', { name: '硅基流动' }).click();
+    await expect(provider).toContainText('检索 · 硅基流动');
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(
+      true,
+    );
+
+    await page.getByRole('textbox', { name: '调查问题' }).fill('原创供应商切换问题');
+    const submitted = page.waitForRequest(
+      (request) => request.url().endsWith(path) && request.method() === 'POST',
+    );
+    await page.getByRole('button', { name: '开始调查', exact: true }).click();
+    expect((await submitted).postDataJSON()).toMatchObject({
+      model: models[0].id,
+      retrieval_provider: 'siliconflow',
+    });
+  });
+}
+
 for (const width of [1440, 390]) {
   for (const theme of ['light', 'dark'] as const) {
     test(`model selection routes each run and preserves history (${width}, ${theme})`, async ({

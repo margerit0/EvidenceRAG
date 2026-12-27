@@ -40,7 +40,11 @@ from zhrag.agent import AGENT_MESSAGES, DocumentAgent
 from zhrag.agent_progress import AgentProgress
 from zhrag.answering import PUBLIC_MESSAGES, Answerer, AnswerOutcome, AnswerStatus
 from zhrag.identity import AccessDenied, AuditEvent, Principal
-from zhrag.investigation_executor import InvestigationExecutor, InvestigationProfile
+from zhrag.investigation_executor import (
+    InvestigationExecutor,
+    InvestigationProfile,
+    RetrievalProvider,
+)
 from zhrag.investigation_store import InvestigationStore
 from zhrag.io_utils import read_text
 from zhrag.retrieval.online import OnlineRetrievalResult, OnlineRetriever, StageTimings
@@ -182,6 +186,9 @@ class CapabilitiesResponse(BaseModel):
     identity_required: bool = Field(default=False, exclude_if=lambda value: not value)
     agent_models: list[AgentModelResponse] = Field(default_factory=list)
     default_agent_model: str | None = None
+    agent_retrieval_providers: list[AgentModelResponse] = Field(
+        default_factory=list, exclude_if=lambda value: not value
+    )
 
 
 class InvestigateRequest(BaseModel):
@@ -190,6 +197,7 @@ class InvestigateRequest(BaseModel):
     query: Annotated[str, Field(min_length=1, max_length=QUERY_MAX_LENGTH)]
     library_id: Annotated[str, Field(min_length=1, max_length=64)] | None = None
     model: Annotated[str, Field(min_length=1, max_length=120)] | None = None
+    retrieval_provider: Annotated[str, Field(min_length=1, max_length=64)] | None = None
 
 
 class AnswerBlockResponse(BaseModel):
@@ -450,6 +458,7 @@ def create_app(  # noqa: PLR0912, PLR0915
     answerer: Answerer | None = None,
     agent: DocumentAgent | None = None,
     agent_models: Mapping[str, DocumentAgent] | None = None,
+    retrieval_providers: Mapping[str, RetrievalProvider] | None = None,
     trace_sink: TraceSink | None = None,
     published_index_identity: str | None = None,
     shared: SharedService | None = None,
@@ -495,6 +504,7 @@ def create_app(  # noqa: PLR0912, PLR0915
     default_model = next((name for name, value in models.items() if value is agent), None)
     if models and (agent is None or default_model is None):
         raise ValueError("the default agent must belong to the model choices")
+    providers = dict(retrieval_providers or {}) if agent is not None else {}
     model_labels = {
         "deepseek-v4.1-flash": "DeepSeek V4.1 Flash",
         "deepseek-v4.1-flash-1017": "DeepSeek V4.1 Flash 1017",
@@ -580,6 +590,7 @@ def create_app(  # noqa: PLR0912, PLR0915
                 app.state.admission,
                 historical_profile=resolve_profile,
                 library_ids=shared.libraries,
+                retrieval_providers=providers,
             )
             app.state.investigations = executor
             install_investigations(app, executor, shared)
@@ -629,6 +640,10 @@ def create_app(  # noqa: PLR0912, PLR0915
                 for name in models
             ],
             default_agent_model=default_model,
+            agent_retrieval_providers=[
+                AgentModelResponse(id=name, name={"siliconflow": "硅基流动"}.get(name, name))
+                for name in providers
+            ],
         )
 
     @app.exception_handler(RequestValidationError)
@@ -1018,6 +1033,18 @@ def create_app(  # noqa: PLR0912, PLR0915
                 None,
                 _error(422, "invalid_model", "The selected model is not available."),
             )
+        if payload.retrieval_provider is not None:
+            configure = providers.get(payload.retrieval_provider)
+            if configure is None:
+                return (
+                    None,
+                    None,
+                    None,
+                    _error(
+                        422, "invalid_retrieval_provider", "The selected provider is not available."
+                    ),
+                )
+            active = configure(active)
         if not app.state.admission.try_acquire():
             return (
                 None,

@@ -170,6 +170,7 @@ class InvestigationStore:
         audit_id: str | None = None,
         source_key: str | None = None,
         libraries: Mapping[str, tuple[str, str | None]] | None = None,
+        retrieval_provider: str | None = None,
     ) -> str:
         scopes = dict(libraries or {library_id: (snapshot, library_release)})
         requested = {"query": query, "model": model, "library_id": library_id}
@@ -177,6 +178,8 @@ class InvestigationStore:
             requested["scope"] = "all_libraries"
         if source_key is not None:
             requested["source_key"] = source_key
+        if retrieval_provider is not None:
+            requested["retrieval_provider"] = retrieval_provider
         request = json_text(requested)
         run_id = uuid.uuid4().hex
         with self.database.transaction() as db:
@@ -578,7 +581,7 @@ class InvestigationStore:
     def pending(self) -> list[dict[str, Any]]:
         with self.database.transaction() as db:
             return db.execute(
-                "SELECT id, model, library_id, library_release, snapshot FROM runs "
+                "SELECT id, model, library_id, library_release, snapshot, request FROM runs "
                 "WHERE status IN ('queued','resuming') "
                 "AND owner IS NULL ORDER BY created_at, id"
             ).fetchall()
